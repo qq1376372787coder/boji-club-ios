@@ -127,6 +127,13 @@ apply_signing_variant() {
       # 而是直接用我们装进钥匙串的证书和描述文件。
       # SPM 包目标是它们自己工程里的，不受这个 pbxproj 影响。
       LC_ALL=C sed -i.bak 's|CODE_SIGN_STYLE = Automatic;|CODE_SIGN_STYLE = Manual;|g' "$PBXPROJ"
+      # 手动签名必须同时有 CODE_SIGN_IDENTITY：
+      # 工程里若没写（或者只写了 sdk 条件形式），Xcode 会退回去找
+      # "iOS Development"，runner 钥匙串里没有这个证书，于是报
+      # No signing certificate "iOS Development" found。
+      # 先把已有的身份设置清干净（避免同一 target 出现重复键），
+      # 再按 bundle id 统一补上身份 + 描述文件。
+      LC_ALL=C sed -i.bak -E 's|"?CODE_SIGN_IDENTITY(\[[^]]*\])?"? = "[^"]*";[[:space:]]*||g' "$PBXPROJ"
       if [[ -f "$SIGN_MAP_FILE" ]]; then
         while IFS='|' read -r map_bundle map_profile || [[ -n "$map_bundle" ]]; do
           map_bundle="${map_bundle%%[[:space:]]*}"
@@ -136,7 +143,7 @@ apply_signing_variant() {
           if [[ -z "$map_bundle" || "$map_bundle" == \#* ]]; then
             continue
           fi
-          LC_ALL=C sed -i.bak "s|PRODUCT_BUNDLE_IDENTIFIER = $map_bundle;|PRODUCT_BUNDLE_IDENTIFIER = $map_bundle; PROVISIONING_PROFILE_SPECIFIER = \"$map_profile\";|g" "$PBXPROJ"
+          LC_ALL=C sed -i.bak "s|PRODUCT_BUNDLE_IDENTIFIER = $map_bundle;|PRODUCT_BUNDLE_IDENTIFIER = $map_bundle; CODE_SIGN_IDENTITY = \"Apple Distribution\"; PROVISIONING_PROFILE_SPECIFIER = \"$map_profile\";|g" "$PBXPROJ"
         done < "$SIGN_MAP_FILE"
       fi
       log "签名变体 ${variant}: pbxproj 改为手动签名并按 config/ios-sign.env 填描述文件"
@@ -211,7 +218,7 @@ for variant in "${SIGN_VARIANTS[@]}"; do
     ARCHIVE_OK=1
     break
   fi
-  if grep -qE "conflicting provisioning settings|Terminating app due to uncaught exception|requires a development team|No signing certificate|Your team has no devices|Provisioning profile .* doesn.t" "$LOG_DIR/archive.log"; then
+  if grep -qE "conflicting provisioning settings|Terminating app due to uncaught exception|requires a development team|requires a provisioning profile|No signing certificate|Your team has no devices|Provisioning profile .* doesn.t" "$LOG_DIR/archive.log"; then
     warn "签名变体 ${variant} 失败，换下一种变体重试"
     continue
   fi
