@@ -51,10 +51,14 @@ sed -e "s/__TEAM_ID__/$TEAM_ID/g" \
     "$ROOT_DIR/config/export.options.template.plist" > "$exportOptions"
 
 # bash 3.2（macOS 自带）下空数组展开会触发 unbound variable，用 ${arr[@]+...} 保护
-# TEAM_ID 为空时不传 DEVELOPMENT_TEAM：用 API Key 自动签名时由钥匙决定团队
+# 默认不传 DEVELOPMENT_TEAM：工程 pbxproj 里已经写死团队（GYFUN6MZ9J），
+# 命令行传会强加给 SPM 包目标（它们没有对应描述文件），会报
+# "conflicting provisioning settings ... automatically signed for development"。
+# 需要覆盖时才设 IOS_SHIP_PASS_TEAM=1。
 teamFlags=()
-if [[ -n "$TEAM_ID" ]]; then
+if [[ "${IOS_SHIP_PASS_TEAM:-0}" == "1" && -n "${TEAM_ID:-}" ]]; then
   teamFlags=(DEVELOPMENT_TEAM="$TEAM_ID")
+  log "按 IOS_SHIP_PASS_TEAM=1 显式传 DEVELOPMENT_TEAM=$TEAM_ID"
 fi
 
 versionOverride=()
@@ -77,7 +81,6 @@ xcodebuild archive \
   -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
   ${teamFlags[@]+"${teamFlags[@]}"} \
   CODE_SIGN_STYLE=Automatic \
-  CODE_SIGN_IDENTITY="Apple Distribution" \
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   ${versionOverride[@]+"${versionOverride[@]}"} \
   2>&1 | tee "$LOG_DIR/archive.log"
