@@ -315,7 +315,9 @@ struct WorkoutView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // background 的第一个参数是 ShapeStyle：必须给一个样式，
         // 否则闭包会被当成 ShapeStyle，报 "cannot conform to 'ShapeStyle'"。
-        .background(Color.clear, ignoresSafeAreaEdges: []) {
+        // 另外 SwiftUI 还有 content 在 ignoresSafeAreaEdges 之前的重载，
+        // trailing closure 会判成多余闭包，所以这里显式写 content: 标签。
+        .background(Color.clear, ignoresSafeAreaEdges: [], content: {
             GeometryReader { proxy in
                 Color.clear
                     .onAppear {
