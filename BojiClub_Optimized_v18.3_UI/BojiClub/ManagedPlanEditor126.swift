@@ -2,6 +2,15 @@ import SwiftUI
 import UIKit
 import CryptoKit
 
+/// Swift 6.2 起 `Array.remove(at:)` 与 `RangeReplaceableCollection.remove(at:)` 的签名撞车：
+/// 结果被丢弃、又落在泛型闭包里（例如 `withAnimation { … }`）时编译器会报
+/// “ambiguous use of 'remove(at:)'”。这里套一层泛型上下文，候选只剩协议扩展那一个。
+private func bojiRemoveElementAt<T: RangeReplaceableCollection>(_ collection: T, at index: T.Index) -> T {
+    var copy = collection
+    _ = copy.remove(at: index)
+    return copy
+}
+
 struct PlanEditDay126: Identifiable {
     let id: String
     var date: String
@@ -488,7 +497,9 @@ struct ManagedPlanEditor126: View {
                             } label: { Label("替换为其他动作", systemImage: "arrow.triangle.2.circlepath") }
                             Divider()
                             Button(role: .destructive) {
-                                withAnimation(BojiDS3.Motion.quick(false)) { rows[i].exercises.remove(at: e) }
+                                withAnimation(BojiDS3.Motion.quick(false)) {
+                                    rows[i].exercises = bojiRemoveElementAt(rows[i].exercises, at: e)
+                                }
                             } label: { Label("删除动作", systemImage: "trash") }
                         } label: {
                             Image(systemName: "ellipsis.circle")
@@ -507,7 +518,9 @@ struct ManagedPlanEditor126: View {
 
                 VStack(spacing: 8) {
                     ForEach(rows[i].exercises[e].sets.indices, id: \.self) { s in
-                        let removeSet: (() -> Void)? = editable ? { rows[i].exercises[e].sets.remove(at: s) } : nil
+                        let removeSet: (() -> Void)? = editable ? {
+                            rows[i].exercises[e].sets = bojiRemoveElementAt(rows[i].exercises[e].sets, at: s)
+                        } : nil
                         if rows[i].exercises[e].sets[s].durationSeconds == nil {
                             PlanSetValueRow(
                                 index: s,
