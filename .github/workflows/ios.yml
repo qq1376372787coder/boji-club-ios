@@ -135,7 +135,9 @@ jobs:
         run: bash scripts/upload.sh
 
       - name: 加入 TestFlight 群组
-        if: ${{ env.MODE == 'ship' && env.BETA_GROUP != '' }}
+        # 群组名优先取 dispatch 输入 / 仓库变量；两者都空时 testflight.sh 会回落到
+        # config/ios-ship.env 里的 BETA_GROUP，所以这里不再因为变量为空就跳过。
+        if: ${{ env.MODE == 'ship' }}
         run: |
           set -euo pipefail
           source build/metadata.env
