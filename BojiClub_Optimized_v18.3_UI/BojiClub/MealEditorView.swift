@@ -3268,15 +3268,17 @@ struct B183LiveWaveform: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active)) { context in
             Canvas { ctx, size in
                 let t = context.date.timeIntervalSinceReferenceDate
-                let amp = size.height * 0.42 * CGFloat(max(0.08, min(1, level)))
+                let levelClamped: Float = max(0.08, min(1, level))
+                let amp = size.height * 0.42 * CGFloat(levelClamped)
                 var path = Path()
                 let steps = Int(size.width / 3)
                 for i in 0...steps {
                     let x = CGFloat(i) / CGFloat(steps) * size.width
                     let p = Double(i) / Double(steps)
                     // 两端收窄的包络，中间最高。
-                    let envelope = sin(p * .pi)
-                    let y = size.height / 2 + CGFloat(sin(p * 18 + t * 6) * 0.6 + sin(p * 7 - t * 4) * 0.4) * amp * CGFloat(envelope)
+                    let envelope: Double = sin(p * .pi)
+                    let wave: Double = sin(p * 18 + t * 6) * 0.6 + sin(p * 7 - t * 4) * 0.4
+                    let y: CGFloat = size.height / 2 + CGFloat(wave) * amp * CGFloat(envelope)
                     if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
                 }
                 ctx.stroke(path, with: .color(.red.opacity(0.85)), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
