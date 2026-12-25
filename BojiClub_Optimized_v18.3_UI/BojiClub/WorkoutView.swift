@@ -331,7 +331,7 @@ struct WorkoutView: View {
                         if abs(viewportBottomInset - bottom) > 0.5 { viewportBottomInset = bottom }
                     }
             }
-        }
+        })
         .bojiOnChange(of: consoleHeight) { _, height in updateConsoleReserve(height) }
         .onAppear { updateConsoleReserve(consoleHeight) }
         // BUILD179 #6：离开训练页时一定收起键盘，避免工具条残留到别的页面。
