@@ -661,7 +661,7 @@ struct BojiRecordsDashboard: View {
     /// BUILD170：记录页里直接打开某天的日报 / 周报。
     @State private var recordsReport: RecordsReportRoute?
 
-    private var chartAccent: Color { theme.kind == .minimalLab ? Color.primary : theme.accent }
+    private var chartAccent: Color { theme.kind == .minimalLab ? BojiColor.timerAccent : theme.accent }
 
     private struct RecordsReportRoute: Identifiable, Hashable {
         enum Kind { case daily, weekly }
@@ -718,6 +718,7 @@ struct BojiRecordsDashboard: View {
     @State private var showingRunLaunchFromRecords = false
     @State private var showTrainingVolumeDetail = false
     @State private var trainingDetailFocus: BojiTrainingDetailFocus = .overview
+    @State private var trainingDetailInitialTab: Int = 0
     @State private var showTrainingLoadDetail = false
     @State private var activeHealthMetricDetail: BojiHealthMetricDetailKind? = nil
     @State private var showTrainingTrendDetail = false
@@ -1069,6 +1070,11 @@ struct BojiRecordsDashboard: View {
                 }
             }
             .overlay { recordsPanelScrim }
+            // BUILD219：底部柔和渐隐雾化底，防止时间轴美食照片与卡片滚过悬浮记餐条和 Tab 栏时透叠杂乱。
+            .overlay(alignment: .bottom) {
+                BojiProgressiveBottomFade()
+                    .frame(height: category == "饮食" ? 132 : 92)
+            }
             // BUILD195 #8：饮食页的「记一餐」浮在拇指区；往下滑时缩成一个相机圆钮。
             .overlay(alignment: .bottom) {
                 // v18：iOS 26 上这条已经放进系统 Tab 栏附件位（BojiStudioV3 的 BojiTrainingCapsuleHost），这里就不再叠一层。
@@ -1292,7 +1298,7 @@ struct BojiRecordsDashboard: View {
             .toolbar(.hidden, for: .tabBar)
         }
         .navigationDestination(isPresented: $showWeightHistory196) {
-            BojiWeightHistoryPage196()
+            BojiWeightHistoryPage196(initialDate: selectedDate)
                 .clubPushDestination132()
                 .toolbar(.hidden, for: .tabBar)
         }
@@ -1331,7 +1337,8 @@ struct BojiRecordsDashboard: View {
                     timeScope: timeScope,
                     dayLog: dayLog,
                     selectedDate: selectedDate,
-                    initialFocus: trainingDetailFocus
+                    initialFocus: trainingDetailFocus,
+                    initialTab: trainingDetailInitialTab
                 )
             }
             .clubPushDestination132()
@@ -1538,6 +1545,10 @@ struct BojiRecordsDashboard: View {
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     Color.clear.frame(height: 52).id("records-top-\(item)").accessibilityHidden(true)
+
+                    if timeScope == .day {
+                        BojiRecordsWeekQuickStrip219(category: item, selectedDate: $selectedDate, target: target)
+                    }
 
                     switch item {
                     case "训练":
@@ -2033,6 +2044,29 @@ struct BojiRecordsDashboard: View {
         if timeScope == .day, dayLog.hasConfirmedTraining, !visible.contains("train_overview") {
             todaySessionList
         }
+        // BUILD219：训练一级页新增「耗能分布条」与「近 14 周打卡热力墙」，轻点直达三视图训练明细工作台。
+        if !trainingInsightsCollapsed {
+            let effortRange = timeScope == .day
+                ? BojiTimeScope.week.resolve(anchor: selectedDate, customStart: customStartDate, customEnd: customEndDate)
+                : range
+            let effortItems = BojiWorkoutRecordCollector219.collect(store: store, keys: effortRange.keys)
+            if !effortItems.isEmpty {
+                Button {
+                    BojiHaptics.tick()
+                    trainingDetailFocus = .overview
+                    trainingDetailInitialTab = 1
+                    showTrainingVolumeDetail = true
+                } label: {
+                    BojiTrainingEffortBar219(items: effortItems, title: timeScope == .day ? "本周耗能分布" : "耗能分布")
+                }
+                .buttonStyle(.bojiTap)
+            }
+            BojiTrainingHeatmap14WCard219(store: store, anchorDate: selectedDate) {
+                trainingDetailFocus = .overview
+                trainingDetailInitialTab = 2
+                showTrainingVolumeDetail = true
+            }
+        }
     }
 
     @ViewBuilder
@@ -2186,6 +2220,7 @@ struct BojiRecordsDashboard: View {
                     Button {
                         BojiHaptics.tick()
                         trainingDetailFocus = .overview
+                        trainingDetailInitialTab = 0
                         showTrainingVolumeDetail = true
                     } label: {
                         HStack(spacing: 3) {
@@ -2309,6 +2344,7 @@ struct BojiRecordsDashboard: View {
                     Button {
                         BojiHaptics.tick()
                         trainingDetailFocus = .overview
+                        trainingDetailInitialTab = 0
                         showTrainingVolumeDetail = true
                     } label: {
                         HStack(spacing: 3) {
@@ -2326,6 +2362,7 @@ struct BojiRecordsDashboard: View {
                     Button {
                         BojiHaptics.tick()
                         trainingDetailFocus = .overview
+                        trainingDetailInitialTab = 0
                         showTrainingVolumeDetail = true
                     } label: {
                         BojiBentoMetricCell(
@@ -2339,6 +2376,7 @@ struct BojiRecordsDashboard: View {
                     Button {
                         BojiHaptics.tick()
                         trainingDetailFocus = .overview
+                        trainingDetailInitialTab = 0
                         showTrainingVolumeDetail = true
                     } label: {
                         BojiBentoMetricCell(
@@ -3915,17 +3953,42 @@ struct BojiRecordsDashboard: View {
             hiddenAllCardsPlaceholder(section: .body)
         } else {
             // BUILD180：新卡片没有数据时整张不渲染，这里先过滤掉，不留空位（b180BodyStore 更新会触发重算）。
-            // 拖拽只调整看得见的卡片之间的顺序，没数据的卡片保留原位置（setVisibleOrder）。
-            let shown = visible.filter {
+            // BUILD219：当日活动圆环全为「—」无实际数据时，不霸占首屏第一张，自动退后让「体重 / 能量账本 / 心肺适能」先展示。
+            let shownBase = visible.filter {
                 B180BodyCards.hasContent($0, date: selectedDate, healthEnabled: health.enabled, health: health)
             }
+            let ringsHasTodayData: Bool = {
+                guard let week = B180BodyInsightsStore.shared.insights(for: selectedDate)?.ringsWeek else { return false }
+                if let today = week.first(where: { ClubDates.calendar.isDate($0.date, inSameDayAs: selectedDate) }) {
+                    return today.move > 0 || today.exercise > 0 || today.stand > 0
+                }
+                return false
+            }()
+            let ringsOriginalIndex = shownBase.firstIndex(of: "body_rings")
+            let ringsDemoted = !ringsHasTodayData && (ringsOriginalIndex ?? 99) < 2 && shownBase.count > 2
+            let shown: [String] = {
+                guard ringsDemoted, let idx = ringsOriginalIndex else {
+                    return shownBase
+                }
+                var reordered = shownBase
+                reordered.remove(at: idx)
+                reordered.append("body_rings")
+                return reordered
+            }()
             // BUILD183 #6：每张小卡都是独立的一项，整宽 / 半宽混排（两列流式），每张都能单独长按拖动。
             B183ReorderableBento(
                 ids: shown,
                 spacing: 10,
                 // v18：方卡全部改成健康摘要行（整宽一行一个），不再两列混排。
                 span: { _ in 2 },
-                onCommit: { layoutStore.setVisibleOrder($0, in: .body) }
+                onCommit: { committed in
+                    var restored = committed
+                    if ringsDemoted, let origIdx = ringsOriginalIndex, restored.last == "body_rings" {
+                        restored.removeLast()
+                        restored.insert("body_rings", at: min(origIdx, restored.count))
+                    }
+                    layoutStore.setVisibleOrder(restored, in: .body)
+                }
             ) { cardID in
                 if B180BodyBento.tileIDs.contains(cardID) {
                     if let metric = B183BodyMetric.tile(cardID: cardID) {
@@ -4181,55 +4244,51 @@ struct BojiRecordsDashboard: View {
                     .buttonStyle(.bojiTap)
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline, spacing: 3) {
-                            Text(latest.map { String(format: "%.1f", $0) } ?? "—")
-                                .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(latest == nil ? BojiColor.zeroValueInk : BojiColor.textPrimary)
-                                .contentTransition(.numericText())
-                            Text("kg")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(BojiColor.textSecondary)
-                        }
-                        if let delta {
-                            let down = delta < -0.05, up = delta > 0.05
-                            Label((delta > 0 ? "+" : "") + String(format: "%.1f kg", delta), systemImage: down ? "arrow.down.right" : up ? "arrow.up.right" : "arrow.right")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(BojiColor.textPrimary)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(BojiColor.subtleSurface, in: Capsule())
-                        }
-                        Spacer(minLength: 0)
-                        if let span, delta != nil {
-                            Text("近 \(span) 天")
-                                .font(.caption)
-                                .foregroundStyle(BojiColor.textTertiary)
-                        }
-                    }
-
-                    if let reading, latest != nil {
-                        Button {
-                            BojiHaptics.selection()
-                            showWeightHistory196 = true
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(reading.caption)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
+                Button {
+                    BojiHaptics.selection()
+                    showWeightHistory196 = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                Text(latest.map { String(format: "%.1f", $0) } ?? "—")
+                                    .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(latest == nil ? BojiColor.zeroValueInk : BojiColor.textPrimary)
+                                    .contentTransition(.numericText())
+                                Text("kg")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(BojiColor.textSecondary)
                             }
-                            .font(.caption)
-                            .foregroundStyle(BojiColor.textTertiary)
+                            if let delta {
+                                let down = delta < -0.05, up = delta > 0.05
+                                Label((delta > 0 ? "+" : "") + String(format: "%.1f kg", delta), systemImage: down ? "arrow.down.right" : up ? "arrow.up.right" : "arrow.right")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(BojiColor.textPrimary)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(BojiColor.subtleSurface, in: Capsule())
+                            }
+                            Spacer(minLength: 0)
+                            if let span, delta != nil {
+                                Text("近 \(span) 天")
+                                    .font(.caption)
+                                    .foregroundStyle(BojiColor.textTertiary)
+                            }
                         }
-                        .buttonStyle(.bojiTap)
-                        .accessibilityHint("查看全部体重记录")
-                    } else if latest == nil {
-                        Text("还没有体重记录")
-                            .font(.caption)
-                            .foregroundStyle(BojiColor.textTertiary)
+
+                        HStack(spacing: 3) {
+                            Text(reading?.caption ?? (latest == nil ? "还没有体重记录，点此查看体重档案" : "查看体重趋势与明细"))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        .font(.caption)
+                        .foregroundStyle(BojiColor.timerAccent)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("查看体重趋势与全部记录")
                 if let suspect {
                     weightSuspectRow(suspect)
                 }
@@ -5637,6 +5696,7 @@ struct BojiTrainingVolumeSheet: View {
     let dayLog: DayLog
     let selectedDate: Date
     let initialFocus: BojiTrainingDetailFocus
+    var initialTab: Int = 0
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var health: HealthDataService
     @Environment(\.dismiss) private var dismiss
@@ -5763,31 +5823,266 @@ struct BojiTrainingVolumeSheet: View {
         return "比\(periodWord)\(diff > 0 ? "多" : "少") \(format(abs(diff), metric)) \(metric.unit)"
     }
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                headline
-                chartSection
-                muscleSection
-                topExercisesSection
-                newRecordsSection
-                dailySection
+    private enum TrainingWorkbenchMode219: Int, CaseIterable, Identifiable {
+        case overview = 0
+        case timeline = 1
+        case calendar = 2
+        var id: Int { rawValue }
+        var symbol: String {
+            switch self {
+            case .overview: return "square.grid.2x2"
+            case .timeline: return "list.bullet.below.rectangle"
+            case .calendar: return "calendar"
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 32)
+        }
+        var label: String {
+            switch self {
+            case .overview: return "统计总览"
+            case .timeline: return "时间轴"
+            case .calendar: return "月历"
+            }
+        }
+    }
+
+    @State private var workbenchMode: TrainingWorkbenchMode219 = .overview
+    @State private var timelineAnchor: Date = Date()
+    @State private var calendarDate: Date = Date()
+    @State private var showSearch = false
+    @State private var searchQuery = ""
+    @State private var inspectedSession: BojiWorkoutRecordItem219?
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    if showSearch && workbenchMode != .calendar {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(BojiColor.textSecondary)
+                            TextField("搜索动作部位、训练名称或地点…", text: $searchQuery)
+                                .font(.subheadline)
+                            if !searchQuery.isEmpty {
+                                Button {
+                                    searchQuery = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(BojiColor.textTertiary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(BojiColor.borderHairline, lineWidth: 0.6)
+                        )
+                    }
+
+                    switch workbenchMode {
+                    case .overview:
+                        overviewContent
+                    case .timeline:
+                        BojiTrainingTimelineView219(
+                            anchorDate: $timelineAnchor,
+                            searchQuery: searchQuery,
+                            onSelectSession: { inspectedSession = $0 }
+                        )
+                    case .calendar:
+                        BojiTrainingEffortCalendarView219(
+                            selectedDate: $calendarDate,
+                            onSelectSession: { inspectedSession = $0 }
+                        )
+                    }
+
+                    Color.clear.frame(height: 122).accessibilityHidden(true)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+            }
+            .modifier(SoftTopScrollEdge())
+
+            // 底部柔和渐隐衬底 + 悬浮液态玻璃操作台与三视图切换栏
+            BojiProgressiveBottomFade()
+                .frame(height: 126)
+
+            workbenchBottomDock
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
         }
         .background(Color.appBackground.ignoresSafeArea())
-        .navigationTitle("训练")
+        .navigationTitle("训练记录")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             focus = initialFocus
+            timelineAnchor = selectedDate
+            calendarDate = selectedDate
+            workbenchMode = TrainingWorkbenchMode219(rawValue: initialTab) ?? .overview
             if initialFocus == .sets { metric = .sets }
         }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
+        }
+        .fullScreenCover(item: $inspectedSession, onDismiss: {
+            BojiWorkoutRecordCollector219.invalidate()
+        }) { item in
+            ClubWorkoutSummaryView(
+                date: item.date,
+                sessionID: item.sessionID,
+                isFreshFinish: false,
+                onEditWorkout: nil,
+                onCloseWorkout: { inspectedSession = nil }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var overviewContent: some View {
+        let periodItems = BojiWorkoutRecordCollector219.collect(store: store, keys: range.keys)
+        let recentAll = BojiWorkoutRecordCollector219.collect(store: store)
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filteredRecent = q.isEmpty
+            ? Array(recentAll.prefix(6))
+            : recentAll.filter { $0.title.lowercased().contains(q) || $0.shortTag.lowercased().contains(q) }
+
+        if q.isEmpty {
+            headline
+            chartSection
+            BojiTrainingEffortBar219(items: periodItems, title: "耗能分布")
+            BojiTrainingHeatmap14WCard219(store: store, anchorDate: selectedDate) {
+                withAnimation(.snappy(duration: 0.25)) { workbenchMode = .calendar }
+            }
+            muscleSection
+            topExercisesSection
+            newRecordsSection
+        }
+
+        if !filteredRecent.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    sectionTitle(q.isEmpty ? "最近训练" : "搜索结果")
+                    Spacer()
+                    if q.isEmpty {
+                        Button("全部时间轴") {
+                            BojiHaptics.selection()
+                            withAnimation(.snappy(duration: 0.25)) { workbenchMode = .timeline }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BojiColor.timerAccent)
+                    }
+                }
+                VStack(spacing: 10) {
+                    ForEach(filteredRecent) { item in
+                        Button {
+                            BojiHaptics.tick()
+                            inspectedSession = item
+                        } label: {
+                            HStack(spacing: 12) {
+                                Capsule()
+                                    .fill(item.effortTier.color)
+                                    .frame(width: 4, height: 34)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.title)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(BojiColor.textPrimary)
+                                        .lineLimit(1)
+                                    HStack(spacing: 8) {
+                                        Text(ClubDates.calendar.isDateInToday(item.date) ? "今天" : ClubDates.label(item.date, format: "M月d日"))
+                                        Text("\(item.durationMinutes) 分钟")
+                                        if item.volumeKG > 0 {
+                                            Text("\(Int(item.volumeKG.rounded())) kg")
+                                        } else {
+                                            Text("\(item.calories) 千卡")
+                                        }
+                                    }
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(BojiColor.textSecondary)
+                                }
+                                Spacer(minLength: 6)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(BojiColor.textTertiary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(BojiColor.borderHairline, lineWidth: 0.6)
+                            )
+                        }
+                        .buttonStyle(.bojiTap)
+                    }
+                }
+            }
+        }
+    }
+
+    private var workbenchBottomDock: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                if workbenchMode == .calendar {
+                    Button {
+                        BojiHaptics.selection()
+                        withAnimation(.snappy(duration: 0.25)) { calendarDate = Date() }
+                    } label: {
+                        Label("回到今天", systemImage: "calendar.circle")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .padding(.horizontal, 16)
+                            .frame(height: 40)
+                            .bojiLiquidGlass(in: Capsule(), interactive: true)
+                    }
+                    .buttonStyle(.bojiTap)
+                } else {
+                    Button {
+                        BojiHaptics.selection()
+                        withAnimation(.snappy(duration: 0.22)) {
+                            showSearch.toggle()
+                            if !showSearch { searchQuery = "" }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: showSearch ? "xmark" : "magnifyingglass")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(showSearch ? "收起搜索" : "搜索训练")
+                                .font(.system(size: 13.5, weight: .semibold))
+                        }
+                        .foregroundStyle(showSearch ? BojiColor.timerAccent : BojiColor.textPrimary)
+                        .padding(.horizontal, 16)
+                        .frame(height: 40)
+                        .bojiLiquidGlass(in: Capsule(), interactive: true)
+                    }
+                    .buttonStyle(.bojiTap)
+                }
+            }
+
+            HStack(spacing: 6) {
+                ForEach(TrainingWorkbenchMode219.allCases) { mode in
+                    let active = workbenchMode == mode
+                    Button {
+                        guard workbenchMode != mode else { return }
+                        BojiHaptics.selection()
+                        withAnimation(.snappy(duration: 0.26)) { workbenchMode = mode }
+                    } label: {
+                        Image(systemName: mode.symbol)
+                            .font(.system(size: 16, weight: active ? .bold : .medium))
+                            .foregroundStyle(active ? BojiColor.timerAccent : BojiColor.textSecondary)
+                            .frame(width: 58, height: 38)
+                            .background(active ? BojiColor.timerAccent.opacity(0.14) : Color.clear, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(mode.label)
+                }
+            }
+            .padding(4)
+            .bojiLiquidGlass(in: Capsule(), interactive: true)
         }
     }
 
@@ -5832,7 +6127,7 @@ struct BojiTrainingVolumeSheet: View {
             )
             .cornerRadius(3)
             .foregroundStyle(scrubbed.map { ClubDates.calendar.isDate($0, equalTo: point.date, toGranularity: timeScope == .year || range.dates.count > 45 ? .month : .day) } ?? true
-                             ? BojiColor.textPrimary : BojiColor.textPrimary.opacity(0.25))
+                             ? BojiColor.timerAccent : BojiColor.timerAccent.opacity(0.25))
         }
         .chartYScale(domain: 0...(peak * 1.15))
         .chartYAxis {
@@ -5867,7 +6162,7 @@ struct BojiTrainingVolumeSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 sectionTitle("练到的肌群")
                 HStack(alignment: .center, spacing: 20) {
-                    B180MuscleHeatMap(sets: sets, tint: BojiColor.brandAccent, showsBack: true, animated: false)
+                    B180MuscleHeatMap(sets: sets, tint: BojiColor.timerAccent, showsBack: true, animated: false)
                         .frame(width: 150, height: 150)
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(Array(top), id: \.muscle) { item in

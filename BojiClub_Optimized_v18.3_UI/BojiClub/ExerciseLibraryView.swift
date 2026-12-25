@@ -270,6 +270,7 @@ struct ExerciseLibraryView: View {
     @State private var primaryOffset = 0
     @State private var queryTicket = UUID()
     @State private var loadedQueryKey: String? = nil
+    @State private var cachedPickerGroups: [PickerGroup] = []
     @State private var selected: LibraryExercise?
     @State private var loading = false
     @State private var error: String?
@@ -306,6 +307,11 @@ struct ExerciseLibraryView: View {
         presentedLibrary
             .clubKeyboardDone()
             .bojiOnChange(of: store.stateVersion, initial: true) { _, _ in rebuildExerciseStats() }
+        .bojiOnChange(of: pickerGroupVersionKey, initial: true) { _, _ in rebuildPickerGroups() }
+    }
+
+    private var pickerGroupVersionKey: String {
+        "\(section)|\(pickerCategory)|\(bodyPart)|\(equipmentFilter)|\(query)|\(favoritesRaw)|\(items.count)|\(total)|\(loadedQueryKey ?? "")|\(store.stateVersion)"
     }
 
     private var libraryContent: some View {
@@ -770,15 +776,6 @@ struct ExerciseLibraryView: View {
         selectionAction?(item)
     }
 
-    private var pickerItems: [LibraryExercise] {
-        if section == "我的动作" { return personalItems.map(\.libraryItem) }
-        if pickerCategory == "收藏" { return filteredItems.filter { favoriteIDs.contains($0.id) } }
-        let favorites = favoriteIDs
-        return query.isEmpty
-            ? filteredItems.filter { favorites.contains($0.id) } + filteredItems.filter { !favorites.contains($0.id) }
-            : filteredItems
-    }
-
     // MARK: - BUILD183 #16：动作库重做（大标题 + 原生搜索 + 可点的人形 + 两列大图卡 + 底部浮动「已选」托盘）
     // 选择逻辑（pick / selectionAction / selectedIDs）、自建动作编辑一行不改，只换视图层。
 
@@ -798,7 +795,7 @@ struct ExerciseLibraryView: View {
                 if query.isEmpty, pickerCategory == "推荐", !recentFrequentExercises.isEmpty {
                     recentStrip
                 }
-                ForEach(groupedPickerItems, id: \.title) { group in
+                ForEach(cachedPickerGroups, id: \.title) { group in
                     Section {
                         if listLayout {
                             LazyVStack(spacing: 8) {
@@ -821,7 +818,35 @@ struct ExerciseLibraryView: View {
                         .foregroundStyle(BojiColor.textPrimary)
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.appBackground.opacity(0.96))
+                        .background {
+                            ZStack {
+                                Rectangle()
+                                    .fill(.ultraThinMaterial)
+                                    .mask(
+                                        LinearGradient(
+                                            stops: [
+                                                .init(color: .black, location: 0.0),
+                                                .init(color: .black, location: 0.72),
+                                                .init(color: .clear, location: 1.0)
+                                            ],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: Color.appBackground.opacity(0.86), location: 0.0),
+                                        .init(color: Color.appBackground.opacity(0.58), location: 0.72),
+                                        .init(color: Color.appBackground.opacity(0.0), location: 1.0)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            }
+                            .padding(.horizontal, -18)
+                            .padding(.bottom, -8)
+                            .allowsHitTesting(false)
+                        }
                     }
                 }
                 pickerStatus
@@ -829,6 +854,7 @@ struct ExerciseLibraryView: View {
             .padding(.horizontal, 18)
             .padding(.bottom, selecting && !selectedIDs.isEmpty ? 110 : 28)
         }
+        .modifier(SoftTopScrollEdge())
         .scrollDismissesKeyboard(.immediately)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜动作、肌群、器械")
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -1008,27 +1034,37 @@ struct ExerciseLibraryView: View {
         let items: [LibraryExercise]
     }
 
-    /// 按部位分组（组标题吸顶）。选了具体部位时只有一组，数量用服务端的总数。
-    private var groupedPickerItems: [PickerGroup] {
-        let list = pickerItems
-        guard !list.isEmpty else { return [] }
-        if section == "我的动作" { return [PickerGroup(title: "我的自建", count: list.count, items: list)] }
-        if pickerCategory == "收藏" { return [PickerGroup(title: "收藏", count: list.count, items: list)] }
-        if !query.isEmpty { return [PickerGroup(title: "搜索结果", count: list.count, items: list)] }
-        if !bodyPart.isEmpty { return [PickerGroup(title: partTitle, count: max(total, list.count), items: list)] }
-        var order: [String] = []
+    private static let canonicalGroupOrder = ["收藏", "胸", "背", "肩", "手臂", "大腿", "臀", "小腿", "核心", "有氧"]
+
+    /// 按部位分组并缓存（避免每次点选动作勾选都重算全量 1,337 条分组）。
+    private func rebuildPickerGroups() {
+        let favorites = favoriteIDs
+        let list: [LibraryExercise] = {
+            if section == "我的动作" { return personalItems.map(\.libraryItem) }
+            if pickerCategory == "收藏" { return filteredItems.filter { favorites.contains($0.id) } }
+            return query.isEmpty
+                ? filteredItems.filter { favorites.contains($0.id) } + filteredItems.filter { !favorites.contains($0.id) }
+                : filteredItems
+        }()
+        guard !list.isEmpty else { cachedPickerGroups = []; return }
+        if section == "我的动作" { cachedPickerGroups = [PickerGroup(title: "我的自建", count: list.count, items: list)]; return }
+        if pickerCategory == "收藏" { cachedPickerGroups = [PickerGroup(title: "收藏", count: list.count, items: list)]; return }
+        if !query.isEmpty { cachedPickerGroups = [PickerGroup(title: "搜索结果", count: list.count, items: list)]; return }
+        if !bodyPart.isEmpty { cachedPickerGroups = [PickerGroup(title: partTitle, count: max(total, list.count), items: list)]; return }
         var buckets: [String: [LibraryExercise]] = [:]
+        var extraOrder: [String] = []
         for item in list {
-            let key = favoriteIDs.contains(item.id) ? "收藏" : partName(item.bodyPart)
-            if buckets[key] == nil { order.append(key) }
+            let key = favorites.contains(item.id) ? "收藏" : partName(item.bodyPart)
+            if buckets[key] == nil && !Self.canonicalGroupOrder.contains(key) { extraOrder.append(key) }
             buckets[key, default: []].append(item)
         }
-        return order.map { PickerGroup(title: $0, count: buckets[$0]?.count ?? 0, items: buckets[$0] ?? []) }
+        let orderedKeys = (Self.canonicalGroupOrder + extraOrder).filter { buckets[$0] != nil }
+        cachedPickerGroups = orderedKeys.map { PickerGroup(title: $0, count: buckets[$0]?.count ?? 0, items: buckets[$0] ?? []) }
     }
 
     @ViewBuilder private var pickerStatus: some View {
-        let list = pickerItems
-        if loading && list.isEmpty && section == "推荐动作" {
+        let isEmptyList = cachedPickerGroups.isEmpty
+        if loading && isEmptyList && section == "推荐动作" {
             ClubLoadingSkeleton(title: "正在加载动作…", rows: 3).padding(.top, 8)
         }
         if let error, section == "推荐动作" {
@@ -1039,7 +1075,7 @@ struct ExerciseLibraryView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 20)
         }
-        if !loading && error == nil && list.isEmpty {
+        if !loading && error == nil && isEmptyList {
             VStack(spacing: 10) {
                 Image(systemName: pickerCategory == "收藏" ? "star" : "magnifyingglass")
                     .font(.system(size: 28)).foregroundStyle(BojiColor.textTertiary)
@@ -1056,7 +1092,7 @@ struct ExerciseLibraryView: View {
                 .disabled(loading)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 12)
-                .onAppear { if query.isEmpty && !loading { Task { await fetchPage(reset: false) } } }
+                .onAppear { if !loading { Task { await fetchPage(reset: false) } } }
         }
     }
 
@@ -1317,14 +1353,16 @@ struct ExerciseLibraryView: View {
     private func fetchPage(reset: Bool) async {
         let selectedKey = currentQueryKey
         if !reset && (loading || loadedQueryKey != selectedKey) { return }
-        if reset { queryTicket = UUID(); loadedQueryKey = nil; items = []; total = 0; primaryOffset = 0 }
+        if reset { queryTicket = UUID(); loadedQueryKey = nil; primaryOffset = 0 }
         let ticket = queryTicket
         let start = Date()
         loading = true; error = nil
         defer { if ticket == queryTicket { loading = false } }
         let words = ExerciseLibraryAPI.lookupQueries(for: query)
-        let offset = primaryOffset
-        let local = try? await Catalog215.shared.page(words, part: bodyPart, type: trainingType, equipment: equipmentFilter, limit: 40, offset: offset)
+        let offset = reset ? 0 : primaryOffset
+        // BUILD219：全部 1,337 个动作已打包在本机 Catalog215 内存中，直接一次取全量匹配结果（由 LazyVGrid 虚拟化懒渲染），
+        // 彻底避免只取前 40 条再按部位拆分导致「核心只显示 3 个」以及「收藏漏显示」的假象；仅在退回远程接口时分页。
+        let local = try? await Catalog215.shared.page(words, part: bodyPart, type: trainingType, equipment: equipmentFilter, limit: 10_000, offset: offset)
         guard ticket == queryTicket, selectedKey == currentQueryKey, !Task.isCancelled else { return }
         var result = local
         if local == nil || (local?.total == 0 && !query.isEmpty && equipmentFilter.isEmpty) {
@@ -1332,12 +1370,24 @@ struct ExerciseLibraryView: View {
             result = remote ?? local
         }
         guard ticket == queryTicket, selectedKey == currentQueryKey, !Task.isCancelled else { return }
-        guard let page = result else { error = "动作库暂时无法连接，请重试。"; return }
-        var seen = Set(items.map(\.id))
-        items.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
-        primaryOffset += page.items.count
-        total = items.count + (page.items.isEmpty ? 0 : max(0,page.total - primaryOffset))
+        guard let page = result else {
+            if reset { items = []; total = 0; rebuildPickerGroups() }
+            error = "动作库暂时无法连接，请重试。"
+            return
+        }
+        if reset {
+            var seen = Set<String>()
+            items = page.items.filter { seen.insert($0.id).inserted }
+            primaryOffset = page.items.count
+            total = max(items.count, page.total)
+        } else {
+            var seen = Set(items.map(\.id))
+            items.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
+            primaryOffset += page.items.count
+            total = items.count + (page.items.isEmpty ? 0 : max(0, page.total - primaryOffset))
+        }
         loadedQueryKey = selectedKey
+        rebuildPickerGroups()
         Timing215.log("library",start)
         Task(priority: .utility) { await Catalog215.shared.refresh() }
     }

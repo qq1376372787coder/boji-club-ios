@@ -374,8 +374,8 @@ struct BojiSenseAboutView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 aboutSection(
-                    title: "它能做什么",
-                    text: "戴上 Apple Watch 训练时，手表采用去重力纯线性加速度与相位感知陀螺仪主轴算法自动判组与计次（弯举、推肩、高位下拉、坐姿划船、侧平举、前平举、绳索下压支持高精度自动计次，卧推、深蹲、划船等给出参考次数并支持表冠微调；组间休息 15 秒后提前开练下一组也能自动识别承接）。腿举、平板支撑等手腕几乎不动的动作请手动记录。戴着支持头部追踪的 AirPods（AirPods Pro / Max / 3 代 / 4 代），可用自然轻点头确认、摇头取消（低头看表不误触）；跑步时前 25 秒自动学习抬头基线并监测低头与步频衰减。"
+                    title: "BOJI Q1.0 能做什么",
+                    text: "戴上 Apple Watch 训练时，端侧动作识别模型 \(BojiQ1ModelIdentity.shortTitle) 通过四元数重力对齐坐标系、个人发力指纹自学习与 VBT 末段掉速分析自动判组与计次（弯举、推肩、高位下拉、坐姿划船、侧平举、前平举、绳索下压支持高精度自动计次；卧推、深蹲等给出参考次数并在你确认或微调后自动校准个人指纹；组间休息 15 秒后提前开练也能无缝承接）。腿举、平板支撑等手腕静止类动作如实标为手动记录，避免误报。戴着支持头部追踪的 AirPods（AirPods Pro / Max / 3 代 / 4 代），可用自然轻点头确认、摇头取消（低头看表不误触）；跑步时前 25 秒自动学习抬头基线并监测低头与步频衰减。"
                 )
                 aboutSection(
                     title: "数据怎么用",
@@ -666,7 +666,7 @@ struct BojiWearablesHubView: View {
                 .clubSettingsRowChrome()
                 .listRowSeparator(.hidden)
             } footer: {
-                Text("手表：自动识别组数、识别效果、配对教程都在 Apple Watch 里；耳机：点头确认和跑姿提醒在 AirPods 里。")
+                Text("手表：\(BojiQ1ModelIdentity.displayTitle)、个人发力指纹、自动识别与配对教程都在 Apple Watch 里；耳机：点头确认和跑姿提醒在 AirPods 里。")
             }
         }
         .clubSettingsListChrome()

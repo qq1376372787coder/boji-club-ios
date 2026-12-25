@@ -977,6 +977,7 @@ enum BojiRestFormat {
 private struct RestHeartRateIndicator: View {
     let bpm: Int
     let recovered: Bool
+    var compact: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -986,49 +987,52 @@ private struct RestHeartRateIndicator: View {
 
     var body: some View {
         let activePulse = bpm > 30 && !reduceMotion && scenePhase == .active
-        HStack(spacing: 5) {
+        HStack(spacing: compact ? 4 : 5) {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !activePulse)) { context in
                 let scale = activePulse ? heartbeatScale(at: context.date) : 1.0
                 ZStack {
                     if activePulse {
                         Image(systemName: "heart.fill")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: compact ? 11 : 13, weight: .semibold))
                             .foregroundStyle(heartColor.opacity(max(0, (scale - 1.0) * 1.4)))
                             .scaleEffect(1.0 + (scale - 1.0) * 1.9)
                     }
                     Image(systemName: "heart.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: compact ? 11 : 13, weight: .semibold))
                         .foregroundStyle(heartColor)
                         .scaleEffect(scale)
                 }
-                .frame(width: 16, height: 16)
+                .frame(width: compact ? 14 : 16, height: compact ? 14 : 16)
             }
 
             if recovered {
                 if bpm > 30 {
-                    Text("\(bpm) bpm  心率已回落，可提前开始")
-                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    Text(compact ? "\(bpm) bpm 已回落" : "\(bpm) bpm  心率已回落，可提前开始")
+                        .font(.system(size: compact ? 11.5 : 13, weight: .semibold).monospacedDigit())
                         .foregroundStyle(BojiColor.emerald)
                         .contentTransition(.numericText())
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                 } else {
-                    Text("心率已回落，可提前开始")
-                        .font(.system(size: 13, weight: .semibold))
+                    Text(compact ? "心率已回落" : "心率已回落，可提前开始")
+                        .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
                         .foregroundStyle(BojiColor.emerald)
                         .lineLimit(1)
                 }
             } else {
                 Text("\(bpm) bpm")
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(BojiColor.textPrimary)
+                    .font(.system(size: compact ? 12 : 13, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(compact ? BojiColor.heartPulse : BojiColor.textPrimary)
                     .contentTransition(.numericText())
                     .animation(.easeOut(duration: 0.2), value: bpm)
-                Text("实时心率")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(BojiColor.textTertiary)
+                if !compact {
+                    Text("实时心率")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(BojiColor.textTertiary)
+                }
             }
         }
+        .fixedSize(horizontal: compact, vertical: false)
         .accessibilityElement(children: .combine)
     }
 
@@ -1071,7 +1075,7 @@ enum WorkoutPage219: Int, CaseIterable, Hashable {
 
 /// 底部无边框渐隐毛玻璃悬浮操作台（常态三胶囊 ⇄ 休息态紧凑玻璃条 + 右侧跳过圆钮 + 底部三图标页签）。
 struct WorkoutFloatingDock219: View {
-    static let dockReserveHeight: CGFloat = 132
+    static let dockReserveHeight: CGFloat = 158
 
     @Binding var activePage: WorkoutPage219
     let showActions: Bool
@@ -1245,7 +1249,40 @@ struct WorkoutFloatingDock219: View {
 
     /// 将 4Hz TimelineView 严格隔离在倒计时文本和进度底光两个微子视图内，避免下拉 Menu 和按钮被每秒重算 4 次导致抖动。
     private func restMorphRow(_ rest: WorkoutRestContext) -> some View {
-        HStack(spacing: 10) {
+        let smartReason: String? = (rest.isSmart && rest.reasonSummary?.isEmpty == false) ? rest.reasonSummary : nil
+        let showHeart = rest.heartRecovered || rest.heartRate > 30
+
+        return VStack(spacing: 7) {
+            if smartReason != nil || showHeart {
+                HStack(spacing: 8) {
+                    if let smartReason {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(BojiColor.timerAccent)
+                            Text(smartReason)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(BojiColor.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+
+                    if showHeart {
+                        RestHeartRateIndicator(bpm: rest.heartRate, recovered: rest.heartRecovered, compact: true)
+                    }
+                }
+                .padding(.horizontal, 13)
+                .frame(height: 30)
+                .frame(maxWidth: .infinity)
+                .bojiLiquidGlass(in: Capsule(), interactive: false)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            HStack(spacing: 10) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Menu {
@@ -1306,31 +1343,11 @@ struct WorkoutFloatingDock219: View {
                             onEditNext()
                         }
                     } label: {
-                        if rest.heartRecovered {
-                            HStack(spacing: 4) {
-                                Image(systemName: "heart.fill")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(BojiColor.emerald)
-                                Text(rest.heartRate > 30 ? "\(rest.heartRate) bpm 心率已回落" : "心率已回落")
-                                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(BojiColor.emerald)
-                                    .lineLimit(1)
-                            }
-                        } else {
-                            HStack(spacing: 5) {
-                                Text(rest.nextTitle ?? "即将进入下一组")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(BojiColor.textPrimary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                if rest.heartRate > 30 {
-                                    Text("\(rest.heartRate) bpm")
-                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(BojiColor.heartPulse)
-                                        .fixedSize()
-                                }
-                            }
-                        }
+                        Text(rest.nextTitle ?? "即将进入下一组")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     .buttonStyle(.plain)
                 }
@@ -1380,8 +1397,9 @@ struct WorkoutFloatingDock219: View {
             }
             .buttonStyle(.bojiTap)
             .accessibilityLabel("跳过休息，开始下一组")
+            }
+            .clubGlassGroup(spacing: 10)
         }
-        .clubGlassGroup(spacing: 10)
     }
 
     private func compactAdjustKey(_ title: String, action: @escaping () -> Void) -> some View {
@@ -1571,6 +1589,7 @@ struct WorkoutMiniMusicCapsule219: View {
 /// 左负一页：训练音乐控制台（无缝复用 BojiMusicCenter + 站内选歌 + 第三方音乐 App 快捷入口）。
 struct WorkoutMusicPage219: View {
     let sessionID: UUID?
+    var topInset: CGFloat = 0
 
     @ObservedObject private var music = BojiMusicCenter.shared
     @State private var showPicker = false
@@ -1738,6 +1757,7 @@ struct WorkoutMusicPage219: View {
                 Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + 52).accessibilityHidden(true)
             }
             .padding(ClubUI.pageInset)
+            .padding(.top, topInset)
         }
         .onAppear { music.start() }
         .sheet(isPresented: $showPicker) { BojiMusicPickerSheet() }
@@ -1766,6 +1786,7 @@ struct WorkoutStatsPage219: View {
     let fallbackStart: Date?
     let bodyKG: Double?
     let watchSync: BojiWatchSyncService?
+    var topInset: CGFloat = 0
     let onJumpToExercise: (UUID) -> Void
 
     @ObservedObject private var prMarks = BojiPRMarks196.shared
@@ -1920,6 +1941,7 @@ struct WorkoutStatsPage219: View {
                 Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + 52).accessibilityHidden(true)
             }
             .padding(ClubUI.pageInset)
+            .padding(.top, topInset)
         }
     }
 

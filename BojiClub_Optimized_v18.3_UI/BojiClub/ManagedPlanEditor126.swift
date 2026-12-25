@@ -283,7 +283,8 @@ struct ManagedPlanEditor126: View {
             .task {
                 guard loading else { return }
                 owner = store.editingAccountID
-                await store.syncNow()
+                // BUILD219：最多等待 3 秒拉取最新云端状态；4G 弱网或后台上传较慢时立刻用本机已有计划秒开编辑页，同步继续在后台跑。
+                await store.syncBrieflyForPlanOpen(timeoutSeconds: 3)
                 guard owner == store.editingAccountID, !Task.isCancelled else { dismiss(); return }
                 baseline = store.state.days
                 rows = PlanEditRules126.draft(plan: plan, days: baseline)

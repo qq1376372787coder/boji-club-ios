@@ -633,7 +633,7 @@ struct BojiNutritionPlate197: View {
             BojiHaptics.selection()
             onTap(n)
         } label: {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 4) {
                     Text(name(n))
                         .font(.system(size: 13, weight: .medium))
@@ -645,11 +645,11 @@ struct BojiNutritionPlate197: View {
                     if isOK || isOver {
                         Circle()
                             .fill(isOver ? BojiDietLuminousPalette.over : BojiSemantic.success)
-                            .frame(width: 5.5, height: 5.5)
+                            .frame(width: 6, height: 6)
                     }
                 }
 
-                HStack(alignment: .firstTextBaseline, spacing: 1.5) {
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
                     Text(bojiGrams196(act))
                         .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(mealsCount == 0 ? BojiColor.textTertiary : BojiColor.textPrimary)
@@ -658,7 +658,7 @@ struct BojiNutritionPlate197: View {
                         .minimumScaleFactor(0.7)
 
                     Text("/\(bojiGrams196(tgt))g")
-                        .font(.system(size: 11, weight: .regular).monospacedDigit())
+                        .font(.system(size: 11.5, weight: .regular).monospacedDigit())
                         .foregroundStyle(BojiColor.textTertiary)
                         .lineLimit(1)
                 }
@@ -676,11 +676,10 @@ struct BojiNutritionPlate197: View {
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.32), value: clamped)
-                .frame(height: 4)
-                // v18：「还差 58g」这一行删掉——进度条已经说明了，超标 / 达标由右上角的色点提示。
+                .frame(height: 4.5)
             }
             .padding(.horizontal, 15)
-            .padding(.vertical, 14)
+            .padding(.vertical, 15)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }

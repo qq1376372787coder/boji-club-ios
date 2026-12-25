@@ -187,8 +187,7 @@ struct BojiStageModeIndicator: View {
     @AppStorage(BojiStagePins.key) private var stagePinsRaw = ""
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 5) {
+        HStack(spacing: 5) {
                 ForEach(BojiStagePins.decode(stagePinsRaw)) { item in
                     // BUILD184 #1：环形距离，跨过首尾时胶囊在两头之间淡出淡入。
                     let closeness = max(0, 1 - abs(item.ringDelta(to: progress.value)))
@@ -222,10 +221,12 @@ struct BojiStageModeIndicator: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("舞台画廊")
             }
-            .onLongPressGesture(minimumDuration: 0.4) {
-                BojiHaptics.latch()
-                onOpenGallery()
-            }
+        .onLongPressGesture(minimumDuration: 0.4) {
+            BojiHaptics.latch()
+            onOpenGallery()
+        }
+        // BUILD219：舞台名浮标改挂在 overlay 上并用普通 ultraThinMaterial，避免 iOS 26 液态玻璃淡出时在黑胶 12 点位置残留空暗胶囊，且圆点行不再上下跳动。
+        .overlay(alignment: .top) {
             if showName {
                 HStack(spacing: 6) {
                     Image(systemName: mode.symbol).font(.system(size: 11, weight: .semibold))
@@ -233,9 +234,12 @@ struct BojiStageModeIndicator: View {
                 }
                 .foregroundStyle(BojiColor.textPrimary)
                 .padding(.horizontal, 12)
-                .frame(height: 28)
-                .b180Control(Capsule())
-                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                .frame(height: 26)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(BojiColor.borderHairline, lineWidth: 0.6))
+                .fixedSize()
+                .offset(y: 26)
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 .allowsHitTesting(false)
             }
         }
@@ -261,13 +265,16 @@ struct BojiVinylLayout {
 
     init(size: CGSize) {
         showsCapsule = size.height >= 196
-        let capsuleSpace: CGFloat = showsCapsule ? 60 : 0
-        let maxD = min(size.height - capsuleSpace - 6, size.width * 0.64)
+        let capsuleGap: CGFloat = size.height >= 260 ? 18 : 14
+        let capsuleSpace: CGFloat = showsCapsule ? (capsuleGap + 44) : 0
+        let maxD = min(size.height - capsuleSpace - 12, size.width * 0.68)
         discR = max(46, maxD / 2)
-        center = CGPoint(x: size.width / 2 - discR * 0.14, y: discR + 3)
+        let totalContentHeight = discR * 2 + capsuleSpace
+        let topOffset = max(6, (size.height - totalContentHeight) * 0.46)
+        center = CGPoint(x: size.width / 2 - discR * 0.14, y: topOffset + discR)
         pivot = CGPoint(x: center.x + discR * 1.04, y: center.y - discR * 0.78)
         armLength = discR * 1.46
-        capsuleCenterY = center.y + discR + 14 + 22
+        capsuleCenterY = center.y + discR + capsuleGap + 22
     }
 
     /// 唱臂从「竖直向下」顺时针转 phi 度时，唱针的位置。
@@ -451,34 +458,36 @@ struct BojiVinylStage: View {
 
             // BUILD183 #3：唱片后面的长方形玻璃底座去掉（位置也不对）。只保留背后的封面色氛围光。
 
-            // 唱盘金属沿 + 投影
-            Circle()
-                .fill(LinearGradient(colors: [Color(white: scheme == .dark ? 0.34 : 0.88), Color(white: scheme == .dark ? 0.18 : 0.72)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: l.discR * 2 + 10, height: l.discR * 2 + 10)
-                .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.22), radius: l.discR * 0.16, x: l.discR * 0.04, y: l.discR * 0.12)
-                .position(l.center)
-                .allowsHitTesting(false)
+            // 唱盘金属沿 + 黑胶唱片 + 固定反光统一放进同一个居中 ZStack，彻底锁死同心几何，杜绝切页/尺寸微调时黑胶偏心错位。
+            ZStack(alignment: .center) {
+                Circle()
+                    .fill(LinearGradient(colors: [Color(white: scheme == .dark ? 0.34 : 0.88), Color(white: scheme == .dark ? 0.18 : 0.72)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: l.discR * 2 + 10, height: l.discR * 2 + 10)
+                    .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.22), radius: l.discR * 0.16, x: l.discR * 0.04, y: l.discR * 0.12)
+                    .allowsHitTesting(false)
 
-            BojiVinylSpinHost(
-                face: AnyView(face(diameter: l.discR * 2)),
-                spinning: spinning,
-                secondsPerRev: secondsPerRev,
-                accessibilityValue: labelCaption,
-                onTap: tapDisc,
-                onDoubleTap: flip,
-                onScratch: scratch
-            )
-            .frame(width: l.discR * 2, height: l.discR * 2)
-            .scaleEffect(x: flipScale, y: 1)
-            .position(l.center)
-
-            // 固定不转的反光：只有唱片在转，高光不动，才像真的。
-            Circle()
-                .fill(AngularGradient(colors: [.clear, .white.opacity(0.13), .clear, .clear, .clear, .white.opacity(0.09), .clear, .clear], center: .center, angle: .degrees(-30)))
+                BojiVinylSpinHost(
+                    diameter: l.discR * 2,
+                    face: AnyView(face(diameter: l.discR * 2)),
+                    spinning: spinning,
+                    secondsPerRev: secondsPerRev,
+                    accessibilityValue: labelCaption,
+                    onTap: tapDisc,
+                    onDoubleTap: flip,
+                    onScratch: scratch
+                )
                 .frame(width: l.discR * 2, height: l.discR * 2)
                 .scaleEffect(x: flipScale, y: 1)
-                .position(l.center)
-                .allowsHitTesting(false)
+
+                // 固定不转的反光：只有唱片在转，高光不动，才像真的。
+                Circle()
+                    .fill(AngularGradient(colors: [.clear, .white.opacity(0.13), .clear, .clear, .clear, .white.opacity(0.09), .clear, .clear], center: .center, angle: .degrees(-30)))
+                    .frame(width: l.discR * 2, height: l.discR * 2)
+                    .scaleEffect(x: flipScale, y: 1)
+                    .allowsHitTesting(false)
+            }
+            .frame(width: l.discR * 2 + 10, height: l.discR * 2 + 10)
+            .position(l.center)
 
             speedPlate(l)
 
@@ -619,8 +628,8 @@ struct BojiVinylFace: View {
     var body: some View {
         ZStack {
             Canvas { ctx, size in
-                let radius = size.width / 2
-                let c = CGPoint(x: radius, y: radius)
+                let radius = min(size.width, size.height) / 2
+                let c = CGPoint(x: size.width / 2, y: size.height / 2)
                 func ring(_ r: CGFloat) -> Path { Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)) }
                 ctx.fill(ring(radius), with: .radialGradient(Gradient(colors: [Color(white: 0.14), Color(white: 0.06), Color(white: 0.025)]), center: c, startRadius: radius * 0.4, endRadius: radius))
                 let outer = radius * 0.95, inner = radius * 0.44
@@ -654,7 +663,7 @@ struct BojiVinylFace: View {
             }
             label
         }
-        .frame(width: diameter, height: diameter)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .environment(\.colorScheme, scheme)
         .accessibilityHidden(true)
     }
@@ -1029,6 +1038,7 @@ struct BojiMusicConnectSheet: View {
 // MARK: 唱片的系统图层宿主：旋转、搓碟、单击 / 双击都在 UIKit 里处理，不触发 SwiftUI 每帧重算。
 
 struct BojiVinylSpinHost: UIViewRepresentable {
+    let diameter: CGFloat
     let face: AnyView
     let spinning: Bool
     /// 视觉转速：几秒转一圈。
@@ -1041,6 +1051,7 @@ struct BojiVinylSpinHost: UIViewRepresentable {
     func makeUIView(context: Context) -> BojiVinylSpinView {
         let view = BojiVinylSpinView()
         view.host.rootView = face
+        view.syncHostGeometry(explicitDiameter: diameter)
         return view
     }
 
@@ -1050,8 +1061,13 @@ struct BojiVinylSpinHost: UIViewRepresentable {
         view.onDoubleTap = onDoubleTap
         view.onScratch = onScratch
         view.accessibilityValue = accessibilityValue
-        view.syncHostGeometry()
+        view.syncHostGeometry(explicitDiameter: diameter)
         view.setSpinning(spinning, secondsPerRev: secondsPerRev)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: BojiVinylSpinView, context: Context) -> CGSize? {
+        let d = max(1, diameter)
+        return CGSize(width: d, height: d)
     }
 
     static func dismantleUIView(_ view: BojiVinylSpinView, coordinator: ()) {
@@ -1188,23 +1204,41 @@ final class BojiVinylSpinView: UIView, UIGestureRecognizerDelegate {
         syncHostGeometry()
     }
 
-    func syncHostGeometry() {
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        let targetBounds = CGRect(origin: .zero, size: bounds.size)
-        let targetCenter = CGPoint(x: bounds.midX, y: bounds.midY)
-        // rotatorView 带旋转变换：只能设 bounds + center，不能设 frame。
+    func syncHostGeometry(explicitDiameter: CGFloat? = nil) {
+        let width = bounds.width > 0 ? bounds.width : (explicitDiameter ?? 0)
+        let height = bounds.height > 0 ? bounds.height : (explicitDiameter ?? 0)
+        guard width > 0, height > 0 else { return }
+        let targetBounds = CGRect(origin: .zero, size: CGSize(width: width, height: height))
+        let targetCenter = CGPoint(x: bounds.width > 0 ? bounds.midX : width / 2,
+                                   y: bounds.height > 0 ? bounds.midY : height / 2)
+        let sizeChanged = rotatorView.bounds.size != targetBounds.size || host.view.bounds.size != targetBounds.size
+        // 关闭隐式 CoreAnimation 过渡，防止旋转中的 rotatorView 在尺寸变化时 bounds/center 滞后引发黑胶偏心错位。
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if rotatorView.layer.anchorPoint != CGPoint(x: 0.5, y: 0.5) {
+            rotatorView.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        }
         if rotatorView.bounds != targetBounds {
             rotatorView.bounds = targetBounds
         }
         if rotatorView.center != targetCenter {
             rotatorView.center = targetCenter
         }
-        // host.view 相对 rotatorView 始终为单位矩阵，frame 永远严格贴合，杜绝切歌/封面更新后偏心。
+        // host.view 相对 rotatorView 始终为单位矩阵，显式同步 bounds + center + layoutIfNeeded 杜绝脱离 VC 后的左上角偏心。
         if host.view.transform != .identity {
             host.view.transform = .identity
         }
-        if host.view.frame != targetBounds {
-            host.view.frame = targetBounds
+        if host.view.bounds != targetBounds {
+            host.view.bounds = targetBounds
+        }
+        let hostCenter = CGPoint(x: targetBounds.midX, y: targetBounds.midY)
+        if host.view.center != hostCenter {
+            host.view.center = hostCenter
+        }
+        CATransaction.commit()
+        if sizeChanged {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
         }
     }
 

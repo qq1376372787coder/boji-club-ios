@@ -80,6 +80,23 @@ struct MealVoiceConfirmSheet196: View {
     @State private var showDetail = false
     @State private var saved = false
     @State private var editingComponentID: String?
+    @State private var includeHydration = false
+    @State private var hydrationTouched = false
+    @State private var customHydrationML: Int? = nil
+
+    private var hydrationEstimate: MealBeverageHydration219.Estimate? {
+        guard stage == .ready, !ClubDates.isFuture(draft.date) else { return nil }
+        return MealBeverageHydration219.estimate(
+            mealName: draft.name,
+            components: draft.components,
+            fraction: draft.fraction,
+            totalCalories: draft.calories
+        )
+    }
+
+    private var hasRecentManualWater: Bool {
+        MealBeverageHydration219.hasRecentManualWater(in: store.log(for: draft.date).diet218)
+    }
 
     init(route: MealVoiceDraftRoute196, onSaved: (() -> Void)? = nil, onDismiss: @escaping () -> Void) {
         self.route = route
@@ -95,6 +112,23 @@ struct MealVoiceConfirmSheet196: View {
                 transcriptRow
                 chipsRow
                 macroStrip
+                if let est = hydrationEstimate {
+                    MealHydrationLinkRow219(
+                        estimate: est,
+                        hasRecentManualWater: hasRecentManualWater,
+                        isEnabled: Binding(
+                            get: { includeHydration },
+                            set: { newVal in
+                                hydrationTouched = true
+                                includeHydration = newVal
+                            }
+                        ),
+                        customML: $customHydrationML,
+                        isToday: ClubDates.calendar.isDateInToday(draft.date),
+                        compact: true,
+                        onLogWaterOnly: est.isPureWaterOnly ? { commitWaterOnly(est) } : nil
+                    )
+                }
                 if !ai.routingConsentGranted {
                     FeatureAuthorizationNotice(topic: .cloudAI, detail: "开启云端 AI 后，可以把这段描述识别成一餐。也可以展开详情手动记录。")
                 } else if case .failed(let message) = stage {
@@ -126,7 +160,7 @@ struct MealVoiceConfirmSheet196: View {
                 }
             }
         }
-        .presentationDetents(draft.components.count >= 4 ? [.height(460), .large] : [.height(380), .large])
+        .presentationDetents(sheetDetents)
         .presentationDragIndicator(.visible)
         .bojiSheetRadius(BojiDS3.Radius.cover)
         .bojiSheetBackground(.regularMaterial)
@@ -134,7 +168,28 @@ struct MealVoiceConfirmSheet196: View {
         .bojiOnChange(of: ai.routingConsentGranted) { _, allowed in
             if allowed { startRecognition() }
         }
+        .bojiOnChange(of: hydrationEstimate) { oldEst, newEst in
+            guard let newEst else {
+                includeHydration = false
+                customHydrationML = nil
+                return
+            }
+            if oldEst?.effectiveML != newEst.effectiveML {
+                customHydrationML = nil
+            }
+            if !hydrationTouched {
+                includeHydration = newEst.defaultEnabled && !hasRecentManualWater
+            }
+        }
         .onDisappear { pollTask?.cancel() }
+    }
+
+    private var sheetDetents: Set<PresentationDetent> {
+        if let est = hydrationEstimate {
+            let base: CGFloat = est.isPureWaterOnly ? 510 : (draft.components.count >= 4 ? 520 : 460)
+            return [.height(base), .large]
+        }
+        return draft.components.count >= 4 ? [.height(460), .large] : [.height(380), .large]
     }
 
     // MARK: 顶部：餐别 + 时间
@@ -370,13 +425,46 @@ struct MealVoiceConfirmSheet196: View {
         }
         BojiHaptics.success()
         for id in handled { ai.markConsumed(id) }
-        // BUILD196-fix 已知限制：撤销只调用公开的 `removeMeal`，不会把 jobID 从 appliedAIJobs 里移出
-        // （那需要改 AppStore.swift 内部状态，本次因工具限制未执行，见 impl-meal.md）。
-        // 效果上撤销仍然会把这条记录从饮食记录里删掉；唯一的差异是撤销后不能用同一条识别任务再保存一次。
         let finalMealID = meal.sourceAIJobID != nil ? BojiStableID.uuid(for: "meal/\(meal.sourceAIJobID!)") : meal.id
+        var linkedWaterML: Int? = nil
+        if includeHydration, let est = hydrationEstimate {
+            let ml = max(10, min(5000, customHydrationML ?? est.effectiveML))
+            if store.recordLinkedMealWater219(mealID: finalMealID, ml: ml, label: est.sourceLabel, time: Date(), on: draft.date) {
+                linkedWaterML = ml
+            }
+        }
         let undoDate = draft.date
-        BojiToastCenter.shared.show("已记录 \(meal.name)", detail: "\(Int(meal.calories.rounded())) 千卡", kind: .record, duration: 6, actionTitle: "撤销") {
+        let kcalText = "\(Int(meal.calories.rounded())) 千卡"
+        let detail = linkedWaterML.map { "\(kcalText)  已计饮水 +\($0) ml" } ?? kcalText
+        BojiToastCenter.shared.show("已记录 \(meal.name)", detail: detail, kind: .record, duration: 6, actionTitle: "撤销") {
             store.removeMeal(finalMealID, on: undoDate)
+        }
+        onSaved?()
+        dismiss()
+        onDismiss()
+    }
+
+    private func commitWaterOnly(_ est: MealBeverageHydration219.Estimate) {
+        guard stage == .ready, !saved else { return }
+        let ml = max(10, min(5000, customHydrationML ?? est.effectiveML))
+        let previousTotal = store.log(for: draft.date).diet218?.total ?? 0
+        let goal = DietSchedule218(store.state.days).plan(draft.date).goal
+        guard let entry = store.recordPureWaterFromRecognition219(ml: ml, label: est.sourceLabel, time: Date(), on: draft.date) else {
+            let reason = store.takeMessage(fallback: "饮水未保存，请重试。")
+            BojiToastCenter.shared.show("保存未完成", detail: reason, kind: .info, duration: 4)
+            return
+        }
+        saved = true
+        if let jobID = draft.sourceJobID { ai.markConsumed(jobID) }
+        let newTotal = store.log(for: draft.date).diet218?.total ?? (previousTotal + ml)
+        BojiHaptics.waterDrop(reachedGoal: goal > 0 && previousTotal < goal && newTotal >= goal)
+        let undoDate = draft.date
+        let owner = store.editingAccountID
+        BojiToastCenter.shared.show("已记入饮水 +\(ml) ml", detail: est.sourceLabel, kind: .record, duration: 6, actionTitle: "撤销") {
+            guard let owner else { return }
+            var removed = entry
+            removed.deleted = true
+            _ = store.recordWater218(removed, on: undoDate, owner: owner, replacing: entry)
         }
         onSaved?()
         dismiss()

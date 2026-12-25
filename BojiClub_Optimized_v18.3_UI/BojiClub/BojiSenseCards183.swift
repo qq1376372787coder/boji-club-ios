@@ -112,7 +112,9 @@ struct B183WristWaveform: View {
                     let p = Double(i) / Double(steps)
                     var y = mid
                     if active && !reduceMotion {
-                        y += CGFloat(sin(p * 40 + t * 9) * 2.2 + sin(p * 13 - t * 5) * 1.6)
+                        let primaryWave: Double = sin(p * 40.0 + t * 9.0) * 2.2
+                        let secondaryWave: Double = sin(p * 13.0 - t * 5.0) * 1.6
+                        y += CGFloat(primaryWave + secondaryWave)
                         if let peak = peakProgress {
                             // 波峰从右往左滚过去。
                             let center = 1.0 - peak

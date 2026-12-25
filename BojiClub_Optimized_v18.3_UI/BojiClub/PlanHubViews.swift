@@ -776,8 +776,6 @@ struct PlanDaySummaryCard: View {
     @State private var confirmModify = false
     @State private var confirmDelete = false
     /// BUILD188 #2：删除成功后卡片顶部 2 秒的一行说明。只是文字，不能点（原来的「撤销」胶囊整颗可点，容易误触）。
-    /// #19：日历下的动作清单可展开全部。
-    @State private var showAllExercises = false
     /// BUILD169：「今天休息，后面顺延」的顺延预填。
     @State private var shiftRestRoute: ShiftRestRoute?
     /// BUILD169：「只做一部分」选动作。
@@ -947,7 +945,6 @@ struct PlanDaySummaryCard: View {
                  ? "已完成的 \(completedSetCount) 组也会删掉，不能恢复。"
                  : "这天安排的动作会删掉，不能恢复。")
         }
-        .bojiOnChange(of: ClubDates.key(date)) { _, _ in showAllExercises = false }
     }
 
     @ViewBuilder private var dayContent: some View {
@@ -1115,57 +1112,319 @@ struct PlanDaySummaryCard: View {
         }
     }
 
+    /// 方案 A：肌群双面热力图仪表 + 部位进度胶囊 + 动作示范缩略图横滑卡带（零冗长纯文字折叠）。
     @ViewBuilder private var exerciseList: some View {
         let entries = PlanCalendarDay.liveExercises(day)
-        let row = summarySize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
         if !entries.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
+            let isFutureDay = ClubDates.isFuture(date)
+            let totalSets = entries.reduce(0) { $0 + $1.sets.count }
+            let doneSets = entries.reduce(0) { $0 + $1.sets.filter(\.validCompletion).count }
+            let allComplete = !isFutureDay && totalSets > 0 && doneSets >= totalSets
+            let progressRatio = totalSets > 0 ? min(1.0, Double(doneSets) / Double(totalSets)) : 0
+            let completedHeat = B180MuscleHeatMap.sets(from: entries)
+            let plannedHeat = Self.plannedMuscleSets(from: entries)
+            let displayHeat = (!isFutureDay && !completedHeat.isEmpty) ? completedHeat : plannedHeat
+            let heatTint: Color = allComplete ? BojiColor.emerald : BojiColor.timerAccent
+            let breakdowns = Self.muscleBreakdowns(from: entries)
+
+            VStack(alignment: .leading, spacing: 12) {
+                // 上半区：肌群解剖热力图 + 总完成度环形仪表 + 部位胶囊（整块轻点直达训练/记录）
                 Button {
-                    BojiHaptics.tick()
                     openDayDetailFromList()
                 } label: {
-                    VStack(alignment: .leading, spacing: 9) {
-                        ForEach(showAllExercises ? Array(entries) : Array(entries.prefix(5))) { exercise in
-                            row {
-                                let actual = exercise.sets.filter(\.validCompletion).count
-                                let complete = !exercise.sets.isEmpty && actual == exercise.sets.count
-                                Image(systemName: complete ? "checkmark.circle.fill" : actual > 0 ? "circle.lefthalf.filled" : "circle")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(complete ? BojiColor.emerald : BojiColor.textTertiary)
-                                Text(exercise.displayName)
-                                    .bojiFont(.body)
-                                    .foregroundStyle(BojiColor.textPrimary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .multilineTextAlignment(.leading)
-                                if !summarySize.isAccessibilitySize { Spacer(minLength: 8) }
-                                Text(ClubDates.isFuture(date) ? "\(exercise.sets.count) 组" : "\(actual)/\(exercise.sets.count) 组")
-                                    .bojiFont(.label, monospacedDigits: true)
-                                    .foregroundStyle(complete ? BojiColor.emerald : BojiColor.textSecondary)
+                    Group {
+                        if summarySize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 12) {
+                                summaryHeroMetrics(
+                                    isFutureDay: isFutureDay,
+                                    doneSets: doneSets,
+                                    totalSets: totalSets,
+                                    allComplete: allComplete,
+                                    progressRatio: progressRatio,
+                                    entriesCount: entries.count,
+                                    breakdowns: breakdowns
+                                )
+                            }
+                        } else {
+                            HStack(alignment: .center, spacing: 14) {
+                                if !displayHeat.isEmpty {
+                                    B180MuscleHeatMap(sets: displayHeat, tint: heatTint, showsBack: true, animated: false)
+                                        .frame(width: 102, height: 84)
+                                } else {
+                                    ZStack {
+                                        Circle()
+                                            .stroke(BojiColor.textPrimary.opacity(0.08), lineWidth: 5)
+                                        Circle()
+                                            .trim(from: 0, to: isFutureDay ? 0.25 : progressRatio)
+                                            .stroke(heatTint, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                                            .rotationEffect(.degrees(-90))
+                                        Image(systemName: entries.allSatisfy(\.isCardioExercise) ? "figure.run" : "dumbbell.fill")
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundStyle(heatTint)
+                                    }
+                                    .frame(width: 62, height: 62)
+                                    .frame(width: 82)
+                                }
+
+                                summaryHeroMetrics(
+                                    isFutureDay: isFutureDay,
+                                    doneSets: doneSets,
+                                    totalSets: totalSets,
+                                    allComplete: allComplete,
+                                    progressRatio: progressRatio,
+                                    entriesCount: entries.count,
+                                    breakdowns: breakdowns
+                                )
                             }
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(BojiColor.borderHairline, lineWidth: 0.6)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
-                .buttonStyle(.bojiTapRow)
-                if entries.count > 5 {
-                    Button {
-                        BojiHaptics.tick()
-                        withAnimation(summaryReduceMotion ? nil : .snappy(duration: 0.25)) { showAllExercises.toggle() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(showAllExercises ? "收起" : "展开其余 \(entries.count - 5) 个动作")
-                            Image(systemName: showAllExercises ? "chevron.up" : "chevron.down")
+                .buttonStyle(BojiPressableButtonStyle(scale: 0.985))
+
+                // 下半区：动作示范图横滑卡带（按外层卡片边距完整贴边出血，看图认动作，卡片高度恒定紧凑）
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 10) {
+                        ForEach(entries) { exercise in
+                            exerciseThumbTile(exercise, isFutureDay: isFutureDay)
                         }
-                        .bojiFont(.label)
-                        .foregroundStyle(BojiColor.textSecondary)
-                        .frame(minHeight: 32)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.bojiTap)
+                    .padding(.horizontal, BojiSpace.cardInset)
+                    .padding(.vertical, 1)
+                }
+                .padding(.horizontal, -BojiSpace.cardInset)
+            }
+        }
+    }
+
+    private struct MusclePartProgress: Identifiable {
+        let name: String
+        let done: Int
+        let total: Int
+        var id: String { name }
+        var isComplete: Bool { total > 0 && done >= total }
+    }
+
+    private static func plannedMuscleSets(from exercises: [Exercise]) -> [String: Int] {
+        var result: [String: Int] = [:]
+        for ex in exercises where !ex.isCardioExercise {
+            let count = ex.sets.filter { $0.setKind != .warmup }.count
+            let fallback = max(count, ex.sets.count)
+            guard fallback > 0 else { continue }
+            let key = ex.muscle.isEmpty ? "全身" : ex.muscle
+            result[key, default: 0] += fallback
+        }
+        return result
+    }
+
+    private static func muscleBreakdowns(from exercises: [Exercise]) -> [MusclePartProgress] {
+        var order: [String] = []
+        var totals: [String: (done: Int, total: Int)] = [:]
+        for ex in exercises {
+            let raw = ex.isCardioExercise ? "有氧" : (ex.muscle.isEmpty ? "综合" : ex.muscle)
+            let label = raw.split(whereSeparator: { "、,/ ".contains($0) }).first.map(String.init) ?? raw
+            if totals[label] == nil { order.append(label) }
+            let d = ex.sets.filter(\.validCompletion).count
+            let t = ex.sets.count
+            let cur = totals[label] ?? (0, 0)
+            totals[label] = (cur.done + d, cur.total + t)
+        }
+        return order.map { key in
+            let v = totals[key] ?? (0, 0)
+            return MusclePartProgress(name: key, done: v.done, total: v.total)
+        }
+        .sorted { $0.total != $1.total ? $0.total > $1.total : $0.name < $1.name }
+    }
+
+    @ViewBuilder
+    private func summaryHeroMetrics(
+        isFutureDay: Bool,
+        doneSets: Int,
+        totalSets: Int,
+        allComplete: Bool,
+        progressRatio: Double,
+        entriesCount: Int,
+        breakdowns: [MusclePartProgress]
+    ) -> some View {
+        let accent: Color = allComplete ? BojiColor.emerald : BojiColor.timerAccent
+        let percent = Int((progressRatio * 100).rounded())
+
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .center, spacing: 10) {
+                if !isFutureDay {
+                    ZStack {
+                        Circle()
+                            .stroke(BojiColor.textPrimary.opacity(0.09), lineWidth: 3.5)
+                        Circle()
+                            .trim(from: 0, to: progressRatio)
+                            .stroke(accent, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        if allComplete {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(BojiColor.emerald)
+                        } else {
+                            Text("\(percent)%")
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(BojiColor.textPrimary)
+                                .minimumScaleFactor(0.75)
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    if isFutureDay {
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            Text("计划 \(totalSets)")
+                                .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(BojiColor.textPrimary)
+                            Text("组")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(BojiColor.textSecondary)
+                        }
+                        Text("共 \(entriesCount) 个动作，覆盖 \(max(1, breakdowns.count)) 个部位")
+                            .font(.caption2)
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .lineLimit(1)
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text("\(doneSets)")
+                                .font(.system(size: 21, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(allComplete ? BojiColor.emerald : BojiColor.textPrimary)
+                                .contentTransition(.numericText())
+                            Text("/\(totalSets) 组")
+                                .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(BojiColor.textSecondary)
+                        }
+                        Text(allComplete ? "本场目标已全部达成" : (doneSets > 0 ? "进行中，轻点查看全部动作" : "准备就绪，按肌群依次开练"))
+                            .font(.caption2)
+                            .foregroundStyle(allComplete ? BojiColor.emerald : BojiColor.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            if !breakdowns.isEmpty {
+                let visibleParts = Array(breakdowns.prefix(3))
+                let extraParts = max(0, breakdowns.count - visibleParts.count)
+                HStack(spacing: 6) {
+                    ForEach(visibleParts) { part in
+                        let dotColor: Color = (!isFutureDay && part.isComplete) ? BojiColor.emerald : BojiColor.timerAccent
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(dotColor)
+                                .frame(width: 5, height: 5)
+                            Text(isFutureDay ? "\(part.name) \(part.total)组" : "\(part.name) \(part.done)/\(part.total)")
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(BojiColor.textPrimary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(BojiColor.cardSurface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(BojiColor.borderHairline, lineWidth: 0.5))
+                    }
+                    if extraParts > 0 {
+                        Text("+\(extraParts)")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(BojiColor.cardSurface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(BojiColor.borderHairline, lineWidth: 0.5))
+                    }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func exerciseThumbTile(_ exercise: Exercise, isFutureDay: Bool) -> some View {
+        let total = exercise.sets.count
+        let actual = exercise.sets.filter(\.validCompletion).count
+        let complete = !isFutureDay && total > 0 && actual >= total
+        let ratio = total > 0 ? min(1.0, Double(actual) / Double(total)) : 0
+        let barColor: Color = complete ? BojiColor.emerald : BojiColor.timerAccent
+
+        return Button {
+            openDayDetailFromList()
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .topTrailing) {
+                    PlanSummaryExerciseThumb219(exercise: exercise)
+                        .frame(width: 108, height: 76)
+                        .background(Color.white)
+                        .clipped()
+
+                    Group {
+                        if complete {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(BojiColor.emerald)
+                                .background(Circle().fill(Color.white).padding(1.5))
+                        } else if !isFutureDay && actual > 0 {
+                            ZStack {
+                                Circle().fill(Color.white.opacity(0.92))
+                                Circle().stroke(BojiColor.timerAccent.opacity(0.22), lineWidth: 2)
+                                Circle()
+                                    .trim(from: 0, to: ratio)
+                                    .stroke(BojiColor.timerAccent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                            }
+                            .frame(width: 16, height: 16)
+                        }
+                    }
+                    .padding(6)
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(exercise.displayName)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 5) {
+                        GeometryReader { barGeo in
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(BojiColor.textPrimary.opacity(0.08))
+                                Capsule()
+                                    .fill(barColor)
+                                    .frame(width: max(isFutureDay ? 0 : (actual > 0 ? 4 : 0), barGeo.size.width * (isFutureDay ? 0 : ratio)))
+                            }
+                        }
+                        .frame(height: 3.5)
+
+                        Text(isFutureDay ? "\(total)组" : "\(actual)/\(total)")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(complete ? BojiColor.emerald : BojiColor.textSecondary)
+                            .fixedSize()
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 8)
+                .frame(width: 108, alignment: .leading)
+            }
+            .background(BojiColor.subtleSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(complete ? BojiColor.emerald.opacity(0.38) : BojiColor.borderHairline, lineWidth: complete ? 0.9 : 0.6)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(BojiPressableButtonStyle(scale: 0.96))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(exercise.displayName)，" + (isFutureDay ? "\(total) 组" : "已完成 \(actual) / \(total) 组"))
     }
 
     // MARK: BUILD169：「调整安排」改为按意图分的菜单
@@ -1640,5 +1899,33 @@ struct PartialWorkoutSheet: View {
         }
         BojiHaptics.success()
         onStart()
+    }
+}
+
+/// BUILD219：训练日卡片横滑动作卡的示范缩略图（优先用记录自带图，缺失时按动作 ID / 名称从本机或远端词库补齐）。
+private struct PlanSummaryExerciseThumb219: View {
+    let exercise: Exercise
+    @State private var resolved: String?
+
+    var body: some View {
+        BojiThumbImage(
+            urlString: ExerciseMediaPolicy.thirdPartyDemoEnabled ? (resolved ?? exercise.imageURL) : nil,
+            fallback: exercise.displayName,
+            isCardio: exercise.isCardioExercise
+        )
+        .task(id: "\(exercise.customExerciseID?.uuidString ?? "")|\(exercise.libraryID ?? "")|\(exercise.displayName)") {
+            guard exercise.customExerciseID == nil, ExerciseMediaPolicy.thirdPartyDemoEnabled else {
+                resolved = nil
+                return
+            }
+            if let existing = exercise.imageURL, !existing.isEmpty {
+                resolved = existing
+                return
+            }
+            resolved = nil
+            let fetched = await ExerciseMediaRepository.shared.thumbnail(for: exercise)
+            guard !Task.isCancelled else { return }
+            resolved = fetched
+        }
     }
 }

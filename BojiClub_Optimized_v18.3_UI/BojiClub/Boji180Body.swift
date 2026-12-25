@@ -963,6 +963,8 @@ struct B180SleepCard: View {
             }
             .accessibilityElement(children: .combine)
 
+            sleepWeekMoonStrip(insights.sleepNights)
+
             if !segments.isEmpty {
                 B180Hypnogram(segments: segments, start: night.start, end: night.end)
                     .frame(height: 118)
@@ -974,6 +976,60 @@ struct B180SleepCard: View {
                 scheduleSection(insights.sleepNights)
             }
         }
+    }
+
+    /// 近 7 天睡眠月相圆环条（深蓝夜色月相风格，直观展示一周睡眠时长达标情况）。
+    private func sleepWeekMoonStrip(_ nights: [B180SleepNight]) -> some View {
+        let cal = ClubDates.calendar
+        let week = BojiWorkoutRecordCollector219.mondayWeek(containing: date)
+        let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+        let byDay: [String: B180SleepNight] = Dictionary(
+            nights.map { (ClubDates.key($0.date), $0) },
+            uniquingKeysWith: { a, b in a.asleepHours >= b.asleepHours ? a : b }
+        )
+
+        return HStack(spacing: 4) {
+            ForEach(Array(week.enumerated()), id: \.offset) { idx, day in
+                let key = ClubDates.key(day)
+                let night = byDay[key]
+                let isSelected = cal.isDate(day, inSameDayAs: date)
+                let hours = night?.asleepHours ?? 0
+                let ratio = min(1.0, max(0.0, hours / 8.0))
+                VStack(spacing: 4) {
+                    ZStack {
+                        Circle()
+                            .fill(Color(red: 0.12, green: 0.14, blue: 0.25).opacity(hours > 0 ? 0.92 : 0.16))
+                        if hours > 0 {
+                            Circle()
+                                .trim(from: 0, to: ratio)
+                                .stroke(B180BodyPalette.sleepCore, style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .padding(1.5)
+                            Text(String(format: "%.0f", hours.rounded()))
+                                .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.white)
+                        } else {
+                            Image(systemName: "moon.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(BojiColor.textTertiary.opacity(0.6))
+                        }
+                    }
+                    .frame(width: 30, height: 30)
+                    .overlay {
+                        if isSelected {
+                            Circle()
+                                .stroke(BojiColor.timerAccent, lineWidth: 1.5)
+                                .padding(-2.5)
+                        }
+                    }
+                    Text(weekdays[idx % 7])
+                        .font(.system(size: 10, weight: isSelected ? .bold : .medium))
+                        .foregroundStyle(isSelected ? BojiColor.timerAccent : BojiColor.textTertiary)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private func stageLegend(_ segments: [B180SleepSegment]) -> some View {

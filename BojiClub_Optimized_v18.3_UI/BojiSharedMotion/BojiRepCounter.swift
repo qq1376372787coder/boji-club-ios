@@ -11,6 +11,19 @@ struct BojiRepCountResult: Equatable, Sendable {
     var repTimestamps: [TimeInterval]
     var confidence: Double
     var tempoSecondsPerRep: Double?
+    /// BOJI Q1.0：每次动作的耗时序列（秒），用于计算末段掉速与发力稳定性。
+    var repDurations: [Double] = []
+    /// BOJI Q1.0：VBT 速度衰减比例（0...0.95），对比前段最快基准与最后 2 次平均耗时。
+    var velocityLossRatio: Double? = nil
+    /// BOJI Q1.0：节律一致性评分（0...1）。
+    var consistencyScore: Double = 0
+    /// BOJI Q1.0：本次计次是否融合了用户个人发力指纹模板。
+    var usedPersonalTemplate: Bool = false
+
+    var isNearFailure: Bool {
+        (velocityLossRatio ?? 0) >= 0.25 && reps >= 4
+    }
+
     var isConfident: Bool {
         confidence >= 0.55 && reps >= 1
     }
@@ -77,16 +90,25 @@ extension BojiRepCounterParameters {
 
 final class BojiRepCounter: Sendable {
     let parameters: BojiRepCounterParameters
+    let personalTemplate: BojiQ1PersonalTemplate?
 
-    init(parameters: BojiRepCounterParameters = .standard) {
-        self.parameters = parameters.sanitized
+    init(
+        parameters: BojiRepCounterParameters = .standard,
+        personalTemplate: BojiQ1PersonalTemplate? = nil
+    ) {
+        self.personalTemplate = personalTemplate
+        if let personalTemplate {
+            self.parameters = personalTemplate.calibratedParameters(from: parameters)
+        } else {
+            self.parameters = parameters.sanitized
+        }
     }
 
-    /// 对一组运动样本执行去重力主轴投影、相位感知多传感器选择与零相位峰谷闭环计次。
+    /// 对一组运动样本执行世界系重力对齐主轴投影、个人指纹匹配与零相位峰谷闭环计次，并输出 VBT 末段掉速指标。
     /// - Parameters:
     ///   - samples: 动作期间采集的原始 IMU 样本（建议采样率 25~50Hz）
     ///   - sampleRateHz: 采样频率
-    /// - Returns: 识别到的真实次数、时间戳、平均节奏与置信度
+    /// - Returns: 识别到的真实次数、时间戳、平均节奏、末段掉速与置信度
     func countReps(
         samples: [BojiSenseMotionSample],
         sampleRateHz: Double = 50.0
@@ -97,17 +119,27 @@ final class BojiRepCounter: Sendable {
 
         let n = samples.count
 
-        // 1. 优先使用去重力纯线性加速度向量 (ux, uy, uz)，旧样本自动回退到 (ax, ay, az)
+        // 1. BOJI Q1.0：优先使用四元数世界坐标系线性加速度 (wx, wy, wz) 消除手腕翻转干扰，旧样本自动回退。
         var linVecs: [(Double, Double, Double)] = []
         var gyroVecs: [(Double, Double, Double)] = []
+        var verticalSeries: [Double] = []
         linVecs.reserveCapacity(n)
         gyroVecs.reserveCapacity(n)
+        verticalSeries.reserveCapacity(n)
+        var hasVerticalCount = 0
         for s in samples {
-            linVecs.append(s.linearAccelVector)
+            linVecs.append(s.worldLinearAccelVector)
             gyroVecs.append((s.gx, s.gy, s.gz))
+            if let vz = s.verticalAccel {
+                verticalSeries.append(vz)
+                hasVerticalCount += 1
+            } else {
+                verticalSeries.append(0)
+            }
         }
+        let hasWorldVertical = hasVerticalCount >= (n * 3) / 4
 
-        // 2. 分别提取线性加速度主轴与角速度主轴（避免旋转动作中 1g 重力分量与 90° 相位差互相抵消）
+        // 2. 分别提取世界系线性加速度主轴与角速度主轴（避免旋转动作中 1g 重力分量与 90° 相位差互相抵消）
         let (projAs, _) = Self.projectDominantPCA(linVecs)
         let (projGsRaw, gyroTrace) = Self.projectDominantPCA(gyroVecs)
         let projGs = projGsRaw.map { $0 * 0.30 }
@@ -126,9 +158,7 @@ final class BojiRepCounter: Sendable {
         let normG = sqrt(normG2)
         let corrAG = (normA > 1e-5 && normG > 1e-5 && gyroTrace > 0.06) ? (dotAG / (normA * normG)) : 0.0
 
-        // 3. 相位感知融合/择优：
-        // - 同相/反相强相关 (|r| >= 0.45)：按符号对齐加权增强；
-        // - 存在 90° 相位差（弯举、侧平举、绳索划船等）：比较两路有符号自相关 × 信噪比，择优主通道。
+        // 3. BOJI Q1.0 相位感知多通道择优：综合比较世界系主轴、角速度主轴与真实竖直通道（垂直推拉类 SNR 显著更高）。
         let raw1D: [Double]
         if abs(corrAG) >= 0.45, normA > 1e-5, normG > 1e-5 {
             let sign = corrAG >= 0 ? 1.0 : -1.0
@@ -136,17 +166,47 @@ final class BojiRepCounter: Sendable {
             for i in 0..<n {
                 fused[i] = projAs[i] + sign * projGs[i] * 0.45
             }
-            raw1D = fused
-        } else if gyroTrace > 0.06 {
+            if hasWorldVertical {
+                let step = sampleRateHz >= 40 ? 2 : 1
+                let effRate = sampleRateHz / Double(step)
+                let decF = stride(from: 0, to: n, by: step).map { fused[$0] }
+                let decV = stride(from: 0, to: n, by: step).map { verticalSeries[$0] }
+                let (rf, rmsF) = Self.bestSignedAutocorrelation(decF, sampleRateHz: effRate)
+                let (rv, rmsV) = Self.bestSignedAutocorrelation(decV, sampleRateHz: effRate)
+                let preferVertical = (personalTemplate?.verticalDominance ?? 0) >= 0.58
+                let boost = preferVertical ? 1.08 : 1.0
+                if rv * min(1.0, rmsV / 0.08) * boost > rf * min(1.0, rmsF / 0.08) * 1.06 && rmsV >= 0.045 {
+                    raw1D = verticalSeries
+                } else {
+                    raw1D = fused
+                }
+            } else {
+                raw1D = fused
+            }
+        } else if gyroTrace > 0.06 || hasWorldVertical {
             let step = sampleRateHz >= 40 ? 2 : 1
             let effRate = sampleRateHz / Double(step)
             let decA = stride(from: 0, to: n, by: step).map { projAs[$0] }
             let decG = stride(from: 0, to: n, by: step).map { projGs[$0] }
             let (ra, rmsA) = Self.bestSignedAutocorrelation(decA, sampleRateHz: effRate)
             let (rg, rmsG) = Self.bestSignedAutocorrelation(decG, sampleRateHz: effRate)
-            let scoreA = ra * min(1.0, rmsA / 0.08)
+            var bestChannel = projAs
+            var bestScore = ra * min(1.0, rmsA / 0.08)
             let scoreG = rg * min(1.0, rmsG / 0.08)
-            raw1D = (scoreG > scoreA * 1.05 && rmsG >= 0.045) ? projGs : projAs
+            if gyroTrace > 0.06 && scoreG > bestScore * 1.05 && rmsG >= 0.045 {
+                bestChannel = projGs
+                bestScore = scoreG
+            }
+            if hasWorldVertical {
+                let decV = stride(from: 0, to: n, by: step).map { verticalSeries[$0] }
+                let (rv, rmsV) = Self.bestSignedAutocorrelation(decV, sampleRateHz: effRate)
+                let vBoost = (personalTemplate?.verticalDominance ?? 0) >= 0.58 ? 1.08 : 1.0
+                let scoreV = rv * min(1.0, rmsV / 0.08) * vBoost
+                if scoreV > bestScore * 1.04 && rmsV >= 0.045 {
+                    bestChannel = verticalSeries
+                }
+            }
+            raw1D = bestChannel
         } else {
             raw1D = projAs
         }
@@ -288,13 +348,47 @@ final class BojiRepCounter: Sendable {
         let globalRegularity = max(0.0, min(1.0, 1.0 - cv / 0.70))
         let regularityScore = adjacentRegularity * 0.65 + globalRegularity * 0.35
         let volumeConfidence = min(1.0, Double(validReps) / 3.0)
-        let totalConfidence = max(0.15, min(0.98, regularityScore * 0.7 + volumeConfidence * 0.3))
+
+        // 10. BOJI Q1.0 个人发力指纹模板互相关加权（匹配度高则提升置信度，明显偏移则适度收紧）
+        var templateBoost = 0.0
+        var templateApplied = false
+        if let tpl = personalTemplate, tpl.waveformSignature.count >= 16, validReps >= 2 {
+            templateApplied = true
+            let sig = BojiQ1PersonalTemplateExtractor.canonicalCycleSignature(from: smoothed, repCount: validReps, bins: tpl.waveformSignature.count)
+            let similarity = BojiQ1PersonalTemplateExtractor.waveformSimilarity(sig, tpl.waveformSignature)
+            if similarity >= 0.55 {
+                templateBoost = min(0.10, (similarity - 0.55) * 0.22)
+            } else if similarity < 0.20 {
+                templateBoost = -0.06
+            }
+        }
+
+        // 11. BOJI Q1.0 VBT 末段掉速分析：比较前 60% 最快半数基准与最后 2 次平均耗时。
+        let roundedDurations = cycleDurations.map { (round($0 * 100) / 100) }
+        let velocityLoss: Double? = {
+            guard cycleDurations.count >= 4 else { return nil }
+            let headCount = max(2, Int((Double(cycleDurations.count) * 0.6).rounded(.down)))
+            let headSorted = cycleDurations.prefix(headCount).sorted()
+            let fastHalfCount = max(1, (headSorted.count + 1) / 2)
+            let baseline = headSorted.prefix(fastHalfCount).reduce(0, +) / Double(fastHalfCount)
+            let tailSlice = cycleDurations.suffix(2)
+            let tailAvg = tailSlice.reduce(0, +) / Double(tailSlice.count)
+            guard baseline >= 0.35, tailAvg > baseline else { return 0.0 }
+            let loss = (tailAvg - baseline) / tailAvg
+            return min(0.95, max(0.0, (loss * 100).rounded() / 100))
+        }()
+
+        let totalConfidence = max(0.15, min(0.98, regularityScore * 0.7 + volumeConfidence * 0.3 + templateBoost))
 
         return BojiRepCountResult(
             reps: validReps,
             repTimestamps: repTimestamps,
             confidence: totalConfidence,
-            tempoSecondsPerRep: avgTempo.map { (round($0 * 10) / 10) }
+            tempoSecondsPerRep: avgTempo.map { (round($0 * 10) / 10) },
+            repDurations: roundedDurations,
+            velocityLossRatio: velocityLoss,
+            consistencyScore: (regularityScore * 100).rounded() / 100,
+            usedPersonalTemplate: templateApplied
         )
     }
 
@@ -417,5 +511,161 @@ final class BojiRepCounter: Sendable {
             return output
         }
         return onePass(onePass(source))
+    }
+}
+
+// MARK: - BOJI Q1.0 个人发力指纹提取与闭环自校准器
+
+enum BojiQ1PersonalTemplateExtractor {
+    static let signatureBins = 24
+
+    /// 从一组用户确认（或手动微调）后的真实波形中提取 / 增量更新 BOJI Q1.0 个人发力指纹。
+    static func extract(
+        from samples: [BojiSenseMotionSample],
+        confirmedReps: Int,
+        detectedReps: Int?,
+        exerciseKey: String,
+        exerciseName: String,
+        existing: BojiQ1PersonalTemplate?
+    ) -> BojiQ1PersonalTemplate? {
+        guard samples.count >= 35, confirmedReps >= 1, confirmedReps <= 60 else { return nil }
+        let span = max(1.0, (samples.last?.t ?? 0) - (samples.first?.t ?? 0))
+        let cycleSec = max(0.55, min(7.5, span / Double(confirmedReps)))
+
+        // 1. 提取主做功通道与归一化 24 点单拍指纹
+        let worldVecs = samples.map(\.worldLinearAccelVector)
+        let (projA, _) = BojiRepCounter.projectDominantPCA(worldVecs)
+        let smoothed = BojiRepCounter.doublePassMovingAverage(projA, radius: 3)
+        let freshSig = canonicalCycleSignature(from: smoothed, repCount: confirmedReps, bins: signatureBins)
+
+        // 2. 提取平均重力朝向单位向量（用于区分推举/卧推/弯举/划船的握持姿态）
+        var gxSum = 0.0, gySum = 0.0, gzSum = 0.0
+        var gCount = 0
+        var vEnergy = 0.0, totalEnergy = 0.0
+        for s in samples {
+            if let g = s.gravityVector {
+                gxSum += g.0; gySum += g.1; gzSum += g.2
+                gCount += 1
+            }
+            let w = s.worldLinearAccelVector
+            let e = w.0 * w.0 + w.1 * w.1 + w.2 * w.2
+            totalEnergy += e
+            if let vz = s.verticalAccel {
+                vEnergy += vz * vz
+            }
+        }
+        let freshGrav: [Double] = {
+            guard gCount > 0 else { return existing?.meanGravity ?? [0, -1, 0] }
+            let mx = gxSum / Double(gCount), my = gySum / Double(gCount), mz = gzSum / Double(gCount)
+            let norm = max(1e-6, sqrt(mx * mx + my * my + mz * mz))
+            return [mx / norm, my / norm, mz / norm]
+        }()
+        let freshVertDom = totalEnergy > 1e-6 ? min(1.0, max(0.0, vEnergy / totalEnergy)) : (existing?.verticalDominance ?? 0.5)
+
+        // 3. 闭环显著性门限自校准：多算则抬高门槛，漏算则放宽门槛，准确则向 1.0 平滑收敛
+        var cal = existing?.prominenceCalibration ?? 1.0
+        if let det = detectedReps, det > 0 {
+            let err = det - confirmedReps
+            if err >= 2 {
+                cal *= 1.10
+            } else if err == 1 {
+                cal *= 1.04
+            } else if err <= -2 {
+                cal *= 0.90
+            } else if err == -1 {
+                cal *= 0.96
+            } else {
+                cal = cal * 0.92 + 1.0 * 0.08
+            }
+        }
+        cal = max(0.65, min(1.45, cal))
+
+        // 4. 指数平滑融合历史指纹（前 3 组快速收敛，之后稳态抗噪）
+        let prevCount = existing?.sampleCount ?? 0
+        let alpha = prevCount == 0 ? 1.0 : max(0.25, 1.0 / Double(prevCount + 1))
+
+        let mergedSig: [Double] = {
+            guard let old = existing?.waveformSignature, old.count == freshSig.count else { return freshSig }
+            let raw = zip(old, freshSig).map { $0 * (1.0 - alpha) + $1 * alpha }
+            return normalizeVector(raw)
+        }()
+        let mergedGrav: [Double] = {
+            guard let old = existing?.meanGravity, old.count == 3 else { return freshGrav }
+            let raw = (0..<3).map { old[$0] * (1.0 - alpha) + freshGrav[$0] * alpha }
+            let norm = max(1e-6, sqrt(raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]))
+            return [raw[0] / norm, raw[1] / norm, raw[2] / norm]
+        }()
+        let mergedVert = (existing?.verticalDominance ?? freshVertDom) * (1.0 - alpha) + freshVertDom * alpha
+        let mergedCycle = (existing?.medianCycleSeconds ?? cycleSec) * (1.0 - alpha) + cycleSec * alpha
+
+        return BojiQ1PersonalTemplate(
+            exerciseKey: exerciseKey,
+            exerciseName: exerciseName,
+            sampleCount: prevCount + 1,
+            waveformSignature: mergedSig,
+            meanGravity: mergedGrav,
+            verticalDominance: (mergedVert * 1000).rounded() / 1000,
+            medianCycleSeconds: (mergedCycle * 100).rounded() / 100,
+            minCycleSeconds: max(0.45, (mergedCycle * 0.50 * 100).rounded() / 100),
+            maxCycleSeconds: min(8.5, (mergedCycle * 2.25 * 100).rounded() / 100),
+            prominenceCalibration: (cal * 1000).rounded() / 1000,
+            updatedAt: Date()
+        )
+    }
+
+    /// 将整组波形按次数折叠平均为固定长度（24 点）的零均值单位方差单拍波形指纹。
+    static func canonicalCycleSignature(from signal: [Double], repCount: Int, bins: Int) -> [Double] {
+        guard !signal.isEmpty, repCount >= 1, bins >= 8 else { return [Double](repeating: 0, count: max(1, bins)) }
+        let n = signal.count
+        var acc = [Double](repeating: 0, count: bins)
+        let cycleLen = Double(n) / Double(repCount)
+        for rep in 0..<repCount {
+            let start = Double(rep) * cycleLen
+            for b in 0..<bins {
+                let pos = start + (Double(b) / Double(bins)) * cycleLen
+                let idx = min(n - 1, max(0, Int(pos.rounded(.down))))
+                acc[b] += signal[idx]
+            }
+        }
+        let inv = 1.0 / Double(repCount)
+        return normalizeVector(acc.map { $0 * inv })
+    }
+
+    /// 相位无关循环最大相似度（解决首帧相位偏移导致的相关性下降）。
+    static func waveformSimilarity(_ a: [Double], _ b: [Double]) -> Double {
+        let m = min(a.count, b.count)
+        guard m >= 8 else { return 0 }
+        let na = normalizeVector(Array(a.prefix(m)))
+        let nb = normalizeVector(Array(b.prefix(m)))
+        var best = -1.0
+        for shift in 0..<m {
+            var dot = 0.0
+            for i in 0..<m {
+                dot += na[i] * nb[(i + shift) % m]
+            }
+            let corr = abs(dot) / Double(m)
+            if corr > best { best = corr }
+        }
+        return max(0, min(1, best))
+    }
+
+    /// 重力朝向余弦相似度（-1...1，用于验证用户做该动作时的手腕空间朝向）。
+    static func gravityCosineSimilarity(_ a: [Double], _ b: [Double]) -> Double {
+        guard a.count == 3, b.count == 3 else { return 0 }
+        let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+        let na = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+        let nb = sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2])
+        guard na > 1e-6, nb > 1e-6 else { return 0 }
+        return max(-1, min(1, dot / (na * nb)))
+    }
+
+    private static func normalizeVector(_ v: [Double]) -> [Double] {
+        guard !v.isEmpty else { return v }
+        let mean = v.reduce(0, +) / Double(v.count)
+        let centered = v.map { $0 - mean }
+        let varSum = centered.reduce(0.0) { $0 + $1 * $1 }
+        let std = sqrt(varSum / Double(v.count))
+        guard std > 1e-6 else { return [Double](repeating: 0, count: v.count) }
+        return centered.map { (($0 / std) * 1000).rounded() / 1000 }
     }
 }

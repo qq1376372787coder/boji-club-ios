@@ -127,9 +127,7 @@ struct PlanCreationSheet: View {
                     )
                     .ignoresSafeArea()
 
-                    VStack(spacing: 0) {
-                        floatingHeader(rhythm: rhythm)
-
+                    ZStack(alignment: .top) {
                         if isPast {
                             VStack(spacing: 12) {
                                 Spacer()
@@ -143,11 +141,11 @@ struct PlanCreationSheet: View {
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
-                            let contentHeight = max(0, geo.size.height - 62)
-                            let upperShowcaseSpace = max(136, min(220, geo.size.height * 0.25))
+                            let contentHeight = max(0, geo.size.height)
+                            let upperShowcaseSpace = max(192, min(276, geo.size.height * 0.25 + 56))
                             ScrollView(.vertical, showsIndicators: false) {
                                 VStack(spacing: 0) {
-                                    // 上半屏开放式视觉舞台：让铺满全屏的薄肌品牌动态马赛克光阵充分展示
+                                    // 上半屏开放式视觉舞台：让铺满全屏的薄肌品牌动态马赛克光阵充分展示，滚动时自然潜入顶部渐隐毛玻璃
                                     Color.clear
                                         .frame(height: upperShowcaseSpace)
                                         .allowsHitTesting(false)
@@ -175,6 +173,29 @@ struct PlanCreationSheet: View {
                                 .frame(minHeight: contentHeight)
                             }
                         }
+
+                        floatingHeader(rhythm: rhythm)
+                            .padding(.bottom, 10)
+                            .background {
+                                // 出发台背景为全屏品牌马赛克舞台：只铺轻雾化毛玻璃（不叠高不透明底色），保持顶部光阵通透鲜活
+                                Rectangle()
+                                    .fill(.ultraThinMaterial)
+                                    .opacity(0.68)
+                                    .mask(
+                                        LinearGradient(
+                                            stops: [
+                                                .init(color: .black, location: 0.0),
+                                                .init(color: .black.opacity(0.65), location: 0.58),
+                                                .init(color: .clear, location: 1.0)
+                                            ],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                                    .padding(.bottom, -10)
+                                    .ignoresSafeArea(edges: .top)
+                                    .allowsHitTesting(false)
+                            }
                     }
                 }
             }

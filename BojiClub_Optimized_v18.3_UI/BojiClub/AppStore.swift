@@ -1266,11 +1266,11 @@ final class AppStore: ObservableObject {
         for continuation in waiting { continuation.resume(returning: completed) }
     }
 
-    private func waitForCurrentSync() async -> Bool {
+    private func waitForCurrentSync(timeoutSeconds: UInt64 = 15) async -> Bool {
         guard syncInProgress else { return true }
         let id = UUID()
         let deadline = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000) } catch { return }
             self?.syncWaiters.removeValue(forKey: id)?.resume(returning: false)
         }
         defer { deadline.cancel() }
@@ -1284,18 +1284,33 @@ final class AppStore: ObservableObject {
         })
     }
 
+    /// BUILD219：打开计划编辑页时的短等待同步。最多等 `timeoutSeconds` 秒；正常网络 0.2s 返回，4G 弱网到点立刻放行用本机数据开页，同步在后台继续完成。
+    func syncBrieflyForPlanOpen(timeoutSeconds: UInt64 = 3) async {
+        guard memberCloudSyncAllowed, canSave, let account = accountService,
+              let userID = activeAccountID, account.user?.id == userID else { return }
+        if !syncInProgress {
+            Task { @MainActor [weak self] in await self?.syncNow() }
+            await Task.yield()
+        }
+        _ = await waitForCurrentSync(timeoutSeconds: timeoutSeconds)
+    }
+
     func syncForPlanAdoption(ownerID: Int) async -> Bool {
         guard canSave else { message = "本机记录尚不能保存，请先完成记录修复，原安排已保留。"; return false }
         guard accountService?.user?.id == ownerID else { message = "登录状态已变化，请重新登录后确认调整。"; return false }
         let ticket = generation
-        for _ in 0..<3 {
+        for _ in 0..<2 {
             guard generation == ticket, activeAccountID == ownerID, accountService?.user?.id == ownerID, !Task.isCancelled else { return false }
+            if !syncInProgress {
+                Task { @MainActor [weak self] in await self?.syncNow() }
+                await Task.yield()
+            }
             if syncInProgress {
-                guard await waitForCurrentSync() else {
+                guard await waitForCurrentSync(timeoutSeconds: 12) else {
                     guard generation == ticket, activeAccountID == ownerID, accountService?.user?.id == ownerID, !Task.isCancelled else { return false }
-                    message = "当前同步尚未完成，请稍后再确认调整；原安排已保留。"; return false
+                    message = "当前网络同步超时，请检查网络后重试；原安排已保留。"; return false
                 }
-            } else { await syncNow() }
+            }
             guard generation == ticket, activeAccountID == ownerID, accountService?.user?.id == ownerID, !Task.isCancelled else { return false }
             switch syncStatus {
             case .synced: return true
@@ -1402,10 +1417,8 @@ final class AppStore: ObservableObject {
                     }
                     cloudBase = remote
                 }
-                // BUILD178：被拒的改动不再卡住整个同步。原来只要有一笔被拒，每次同步都在这里报错退出，
-                // 后面的上传永远不执行，App 一直显示「无法同步」。本机记录里已经包含这笔改动，
-                // 下面的分批上传会把它一起送上去；待同步项目里保留原命令供核对。
-                if hasBlockedCommands { conflictNotice = "有改动没能单独提交，已随记录一起同步；可在「云端照片与同步 → 待同步项目」核对。" }
+                // BUILD219：被拒的命令先交给下方分批上传兜底；只有本轮没能清掉待同步队列时才提示 conflictNotice，
+                // 避免全量提交明明 200 成功、待同步队列已清空，界面却永久残留旧报错。
                 // 只把「已经到点」的命令当作需要立刻再同步，退避中的交给 domainRetryTask。
                 if pendingDomainCommands.contains(where: {
                     $0.owner == userID && $0.blocked != true && ($0.nextAttemptAt ?? .distantPast) <= nowForCommands
@@ -1443,10 +1456,9 @@ final class AppStore: ObservableObject {
                         throw CloudSyncError.message("云端尚未确认饮水或进食计划。本机已保留记录，请稍后重试。")
                     }
                     acceptedRevision = acknowledgment.revision
-                    acceptedState = canonical
-                    // BUILD219 性能优化：commit 走的是 base_revision 乐观锁（有并发改动服务器会直接 409）。
-                    // 写入期间本机没有新的编辑、且天数未变化时，本机 state 已是最新完整状态，
-                    // 无需把刚传上去的数据再回写覆盖 state 触发 179 处全局重绘与全缓存失效。
+                    // BUILD219 增量同步根治：当写入期间无新编辑且集合数量一致时，我们不把服务端规范化对象回写覆盖 self.state，
+                    // 此时 cloudBase 必须同步记住本次实际提交的 sent（而非格式有细微差异的 canonical），
+                    // 否则下一轮增量比对会把全部未改动的 28 天计划日判成「有差异」从而重复上传 240KB。
                     let cleanDuringWrite = revisionBeforeWrite == localEditRevision && jobsBeforeWrite == aiService?.cloudChangeID
                     let sameCollectionCounts = canonical.days.count == sent.days.count
                         && (canonical.aiJobs?.count ?? 0) == (sent.aiJobs?.count ?? 0)
@@ -1458,6 +1470,9 @@ final class AppStore: ObservableObject {
                         ensureNutritionTarget()
                         if let ai = aiService, !ai.replaceCloudJobs(updated.aiJobs ?? []) { throw CloudSyncError.message("云端已接收记录，本机分析缓存未保存成功，将在恢复后继续同步。") }
                         aiService?.pruneArchivedJobs(Set(updated.deletedAIJobIDs ?? []))
+                        acceptedState = canonical
+                    } else {
+                        acceptedState = sent
                     }
                 }
                 // Server normalization and edits made during the upload must both survive.
@@ -1469,7 +1484,11 @@ final class AppStore: ObservableObject {
                 let cleanWrite = revisionBeforeWrite == localEditRevision && jobsBeforeWrite == aiService?.cloudChangeID
                 dirty = !cleanWrite
                 // BUILD178：整份记录已被云端接收，排队命令的数据随之上传，不再单独重放。
-                if cleanWrite { settleDomainCommands(owner: userID) }
+                if cleanWrite {
+                    settleDomainCommands(owner: userID)
+                } else if pendingDomainCommands.contains(where: { $0.owner == userID && $0.blocked == true }) {
+                    conflictNotice = Self.blockedCommandConflictNotice
+                }
                 acknowledgedAIChange = aiService?.cloudChangeID
                 try await checkpoint(ticket: ticket, userID: userID)
                 try checkContext(ticket, userID)
@@ -4437,13 +4456,28 @@ final class AppStore: ObservableObject {
     func removeMeal(_ id: UUID, on date: Date) {
         guard requireMemberWrite(.logMeal, retry: { [weak self] in self?.removeMeal(id, on: date) }) else { return }
         let previous = state
-        let meal = state.days[ClubDates.key(date)]?.meals.first { $0.id == id }
+        let key = ClubDates.key(date)
+        let meal = state.days[key]?.meals.first { $0.id == id }
         let media = [meal?.photoFilename, meal?.photoRemoteID].compactMap { $0 }.filter(validMediaID)
-        state.days[ClubDates.key(date)]?.meals.removeAll { $0.id == id }
+        state.days[key]?.meals.removeAll { $0.id == id }
         state.deletedMealIDs = Array(Set((state.deletedMealIDs ?? []) + [id.uuidString])).sorted()
         let references = Set(state.days.values.flatMap(\.meals).flatMap { [$0.photoFilename, $0.photoRemoteID].compactMap { $0?.lowercased() } })
         state.deletedMediaIDs = Array(Set((state.deletedMediaIDs ?? []) + media.map { $0.lowercased() }.filter { !references.contains($0) })).sorted()
-        guard persist(changedDates: [ClubDates.key(date)]) else { state = previous; return }
+        // BUILD219：删除/撤销带饮品的餐食时，同步软删随餐联动记入的饮水记录，避免残留孤儿饮水。
+        let linkedWaterID = Water218.derivedID(forMealID: id)
+        var removedLinkedWater = false
+        if var diet218 = state.days[key]?.diet218,
+           let wIdx = diet218.entries.firstIndex(where: { $0.id == linkedWaterID && !$0.deleted }) {
+            var tomb = diet218.entries[wIdx]
+            tomb.deleted = true
+            tomb.updated = max(Date(), tomb.updated.addingTimeInterval(0.001))
+            tomb.revision = UUID()
+            diet218.entries[wIdx] = tomb
+            state.days[key]?.diet218 = diet218
+            removedLinkedWater = true
+        }
+        guard persist(changedDates: [key]) else { state = previous; return }
+        if removedLinkedWater { WaterHealth218.shared.refresh(self) }
         cleanupDeletedPhotos()
     }
 
@@ -4472,9 +4506,31 @@ final class AppStore: ObservableObject {
         let key = ClubDates.key(date)
         var dayLog = state.days[key] ?? DayLog()
         dayLog.meals.append(meal)
+        // BUILD219：删除后 6 秒内撤销恢复餐食时，把刚刚同步软删的那条随餐饮水一并补回（用新 UUID 避开墓碑合并冲突）。
+        let linkedID = Water218.derivedID(forMealID: meal.id)
+        var restoredWater = false
+        if var diet218 = dayLog.diet218,
+           let tomb = diet218.entries.first(where: { $0.id == linkedID && $0.deleted && abs(Date().timeIntervalSince($0.updated)) <= 60 }) {
+            let fresh = Water218(
+                ml: tomb.ml,
+                time: tomb.time,
+                zone: tomb.zone,
+                sourceLabel: tomb.sourceLabel
+            )
+            if fresh.valid(key) {
+                diet218.entries.append(fresh)
+                diet218.entries.sort { $0.id.uuidString < $1.id.uuidString }
+                dayLog.diet218 = diet218
+                restoredWater = true
+            }
+        }
         state.days[key] = dayLog
         state.deletedMealIDs = (state.deletedMealIDs ?? []).filter { $0.lowercased() != meal.id.uuidString.lowercased() }
-        if persist(changedDates: [key]) { enqueueMealRecordIfNeeded(meal, date: date); return true }
+        if persist(changedDates: [key]) {
+            if restoredWater { WaterHealth218.shared.refresh(self) }
+            enqueueMealRecordIfNeeded(meal, date: date)
+            return true
+        }
         state = previous
         if let newPhotoURL { try? FileManager.default.removeItem(at: newPhotoURL) }
         return false
@@ -5536,7 +5592,7 @@ final class AppStore: ObservableObject {
         let ids = pendingDomainCommands.filter {
             $0.owner == userID && $0.blocked != true && ($0.nextAttemptAt ?? .distantPast) <= now
         }.map(\.commandID)
-        for id in ids {
+        commandLoop: for id in ids {
             if Task.isCancelled { return }
             guard let command = pendingDomainCommands.first(where: { $0.commandID == id && $0.owner == userID }) else { continue }
             let outcome = await DomainCommands.send(commandID: command.commandID, type: command.type, payload: command.payload, owner: userID, account: account)
@@ -5567,10 +5623,19 @@ final class AppStore: ObservableObject {
                 pendingDomainCommands[index].lastError = reason
                 let nextAttempt = pendingDomainCommands[index].attempts + 1
                 if outcome.conflictRetryable, nextAttempt < Self.domainCommandMaxAttempts {
-                    // 409 与「状态未确认」多半会自愈：不判死、不打扰，退避后用原编号重放。
+                    // 409 与「状态未确认」多半是本地版本落后于云端：立即停发本轮剩余命令，
+                    // 并把同批未退避命令一并短暂顺延，让紧随其后的分批同步直接拉齐云端版本并由 settleDomainCommands 一次清空。
+                    let backoffUntil = Date().addingTimeInterval(domainRetryDelay(attempts: nextAttempt))
                     pendingDomainCommands[index].attempts = nextAttempt
                     pendingDomainCommands[index].blocked = nil
-                    pendingDomainCommands[index].nextAttemptAt = Date().addingTimeInterval(domainRetryDelay(attempts: nextAttempt))
+                    pendingDomainCommands[index].nextAttemptAt = backoffUntil
+                    for otherIndex in pendingDomainCommands.indices where pendingDomainCommands[otherIndex].owner == userID && pendingDomainCommands[otherIndex].blocked != true {
+                        if (pendingDomainCommands[otherIndex].nextAttemptAt ?? .distantPast) <= now {
+                            pendingDomainCommands[otherIndex].nextAttemptAt = backoffUntil
+                        }
+                    }
+                    persistDomainCommands()
+                    break commandLoop
                 } else {
                     // 请求本身被拒（400/403/422/426）或重放次数用完，才交回给人处理。
                     pendingDomainCommands[index].blocked = true
@@ -5591,9 +5656,14 @@ final class AppStore: ObservableObject {
             persistDomainCommands()
         }
     }
+    private static let blockedCommandConflictNotice = "有改动没能单独提交，已随记录一起同步；可在「云端照片与同步 → 待同步项目」核对。"
+
     /// BUILD178：云端已接收与本机一致的整份记录后调用。命令的效果都已写在当天记录里并随分批同步上传，
     /// 继续排队只会让状态一直停在「等待同步」，或在服务端已接受新记录后被判冲突。
     private func settleDomainCommands(owner: Int) {
+        if conflictNotice == Self.blockedCommandConflictNotice {
+            conflictNotice = nil
+        }
         let before = pendingDomainCommands.count
         pendingDomainCommands.removeAll { $0.owner == owner }
         guard pendingDomainCommands.count != before else { return }
@@ -7492,6 +7562,69 @@ extension AppStore {
             }
             return true
         }
+    }
+
+    /// BUILD219：安全生成落在 `date` 当天且不超当前时刻的饮水时间，兼容今日记录与历史补录。
+    private func resolvedWaterTimestamp219(preferred: Date, on date: Date) -> Date? {
+        let now = Date()
+        guard !ClubDates.isFuture(date) else { return nil }
+        if ClubDates.calendar.isDate(preferred, inSameDayAs: date), preferred <= now {
+            return preferred
+        }
+        if ClubDates.calendar.isDateInToday(date) {
+            return now
+        }
+        if let noon = DietClock218.time(720, on: date), noon <= now {
+            return noon
+        }
+        let startOfDay = ClubDates.calendar.startOfDay(for: date)
+        return startOfDay <= now ? startOfDay : nil
+    }
+
+    /// BUILD219：随餐联动写入一条饮水记录（按餐食 ID 派生稳定 ID，删餐或 6 秒撤销时自动一并清理）。
+    @discardableResult
+    func recordLinkedMealWater219(mealID: UUID, ml: Int, label: String?, time: Date, on date: Date) -> Bool {
+        guard let owner = editingAccountID, (1...9999).contains(ml),
+              let timestamp = resolvedWaterTimestamp219(preferred: time, on: date) else { return false }
+        let key = ClubDates.key(date)
+        let derived = Water218.derivedID(forMealID: mealID)
+        let existing = state.days[key]?.diet218?.entries.first(where: { $0.id == derived })
+        let finalID: UUID
+        let before: Water218?
+        if let existing {
+            if existing.deleted {
+                // 墓碑 ID 不可复用，改用新 UUID 写入
+                finalID = UUID()
+                before = nil
+            } else {
+                finalID = derived
+                before = existing
+            }
+        } else {
+            finalID = derived
+            before = nil
+        }
+        let entry = Water218(
+            id: finalID,
+            ml: ml,
+            time: timestamp,
+            sourceLabel: Water218.sanitizedLabel(label)
+        )
+        return recordWater218(entry, on: date, owner: owner, replacing: before)
+    }
+
+    /// BUILD219：纯水（0 kcal）识别直达仅记入今日饮水（不占餐食时间轴），返回落库条目以支持 6 秒撤销。
+    @discardableResult
+    func recordPureWaterFromRecognition219(ml: Int, label: String?, time: Date, on date: Date) -> Water218? {
+        guard let owner = editingAccountID, (1...9999).contains(ml),
+              let timestamp = resolvedWaterTimestamp219(preferred: time, on: date) else { return nil }
+        let entry = Water218(
+            ml: ml,
+            time: timestamp,
+            sourceLabel: Water218.sanitizedLabel(label)
+        )
+        guard recordWater218(entry, on: date, owner: owner) else { return nil }
+        return entry
     }
     func saveDietPlan218(_ proposed: DietPlan218, owner: Int, original: UUID?, day: String) -> Bool {
         let now = Date()

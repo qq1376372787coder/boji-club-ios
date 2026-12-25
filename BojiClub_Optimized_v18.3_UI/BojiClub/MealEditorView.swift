@@ -409,6 +409,9 @@ struct MealEditorView: View {
     /// 名字改了但没重算成功，点保存时让用户选。
     @State private var confirmRenameBeforeSave = false
     @State private var cachedFrequentMeals: [Meal] = []
+    @State private var includeHydration = false
+    @State private var hydrationTouched = false
+    @State private var customHydrationML: Int? = nil
     // BUILD180 W5：识餐「抠图悬浮 → 飞到顶部」。抠图模型由识别舞台与结果页顶部共用，
     // 两端是同一张图，matchedGeometryEffect 的飞行才连贯。
     @StateObject private var b180Cutout = B180FoodCutoutModel()
@@ -439,6 +442,20 @@ struct MealEditorView: View {
         FoodComponent.total(key, components: components, fraction: fraction, fallback: fallback)
     }
 
+    private var currentHydrationEstimate: MealBeverageHydration219.Estimate? {
+        guard !isBusy, !isPlaceholderName, !ClubDates.isFuture(date) else { return nil }
+        return MealBeverageHydration219.estimate(
+            mealName: name,
+            components: components,
+            fraction: fraction,
+            totalCalories: total(\.calories, fallback: calories)
+        )
+    }
+
+    private var hasRecentManualWater: Bool {
+        MealBeverageHydration219.hasRecentManualWater(in: store.log(for: date).diet218)
+    }
+
     @State private var detent: PresentationDetent = .medium
 
     var body: some View {
@@ -456,6 +473,19 @@ struct MealEditorView: View {
             .bojiSheetInteraction(scrolls: isReviewStage)
             .bojiOnChange(of: isReviewStage) { _, review in
                 if review { withAnimation(.snappy) { detent = .large } }
+            }
+            .bojiOnChange(of: currentHydrationEstimate, initial: true) { oldEst, newEst in
+                guard let newEst else {
+                    includeHydration = false
+                    customHydrationML = nil
+                    return
+                }
+                if oldEst?.effectiveML != newEst.effectiveML {
+                    customHydrationML = nil
+                }
+                if !hydrationTouched {
+                    includeHydration = newEst.defaultEnabled && !hasRecentManualWater
+                }
             }
     }
 
@@ -628,9 +658,9 @@ struct MealEditorView: View {
                         } label: {
                             Image(systemName: "pencil")
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(BojiColor.actionBlue)
+                                .foregroundStyle(BojiColor.timerAccent)
                                 .frame(width: 28, height: 28)
-                                .background(BojiColor.actionBlue.opacity(0.12), in: Circle())
+                                .background(BojiColor.timerAccentSoft.opacity(0.16), in: Circle())
                         }
                         .buttonStyle(.bojiTap)
                     }
@@ -659,6 +689,8 @@ struct MealEditorView: View {
                 // 清除 = 真的清干净：作废在飞识别，也不留一份空草稿等下次弹「记录草稿 / 新建」
                 abortRecognition()
                 self.photo = nil
+                hydrationTouched = false
+                customHydrationML = nil
                 captureMode = true; entryMode = .photo
             }
             Button("取消", role: .cancel) { }
@@ -676,6 +708,25 @@ struct MealEditorView: View {
             dietaryStructureCard
                 .id("meal-nutrition")
                 .b180MealStagger(1)
+
+            // 2.5 饮品补水联动卡（识别到咖啡/奶饮/茶/纯水时自动出现，默认按补水率折算，可随手微调或关闭）
+            if let est = currentHydrationEstimate {
+                MealHydrationLinkRow219(
+                    estimate: est,
+                    hasRecentManualWater: hasRecentManualWater,
+                    isEnabled: Binding(
+                        get: { includeHydration },
+                        set: { newVal in
+                            hydrationTouched = true
+                            includeHydration = newVal
+                        }
+                    ),
+                    customML: $customHydrationML,
+                    isToday: ClubDates.calendar.isDateInToday(date),
+                    onLogWaterOnly: est.isPureWaterOnly ? { saveWaterOnly(est) } : nil
+                )
+                .b180MealStagger(2)
+            }
 
             // 3. 本餐营养点评卡片（原「AI 分析日志」自然化升级）
             aiAnalysisLogCard
@@ -3035,6 +3086,8 @@ struct MealEditorView: View {
         }
         // BUILD179 #16：换照片时旧的点评必须一起清掉，否则新菜名下面会挂着上一张照片的点评。
         estimateNotes = []
+        hydrationTouched = false
+        customHydrationML = nil
         if persistDraft() {
             if shouldRecognize { identify() }
         } else {
@@ -3114,14 +3167,21 @@ struct MealEditorView: View {
             BojiHaptics.success()
             for id in handled { ai.markConsumed(id) }
             clearDraft()
-            // BUILD197（用户反馈：保存后页面直接消失、不能再改）：保存成功后给出「已记录 · 撤销」，6 秒内可以退回；
-            // 之后随时可以在饮食页点这一餐重新编辑。addMeal 对有识别任务的餐会把 id 改写成稳定 id，这里按同一规则算出落库后的 id。
             let savedID = meal.sourceAIJobID.map { BojiStableID.uuid(for: "meal/\($0)") } ?? meal.id
+            var linkedWaterML: Int? = nil
+            if includeHydration, let est = currentHydrationEstimate {
+                let ml = max(10, min(5000, customHydrationML ?? est.effectiveML))
+                if store.recordLinkedMealWater219(mealID: savedID, ml: ml, label: est.sourceLabel, time: actual ?? Date(), on: date) {
+                    linkedWaterML = ml
+                }
+            }
             let savedDate = date
             let savedStore = store
             let kcal = Int(meal.calories.rounded())
+            let baseDetail = kcal > 0 ? "\(kcal) 千卡  点这餐可再编辑" : "点这餐可再编辑"
+            let finalDetail = linkedWaterML.map { "\(kcal > 0 ? "\(kcal) 千卡  " : "")已计饮水 +\($0) ml" } ?? baseDetail
             BojiToastCenter.shared.show("已记录  \(finalName)",
-                                        detail: kcal > 0 ? "\(kcal) 千卡  点这餐可再编辑" : "点这餐可再编辑",
+                                        detail: finalDetail,
                                         kind: .record, duration: 6, actionTitle: "撤销") {
                 savedStore.removeMeal(savedID, on: savedDate)
             }
@@ -3131,6 +3191,41 @@ struct MealEditorView: View {
             cameraMessage = reason
             BojiToastCenter.shared.show("保存未完成", detail: reason, kind: .info, duration: 4)
         }
+    }
+
+    private func saveWaterOnly(_ est: MealBeverageHydration219.Estimate) {
+        guard !saved, !isBusy else { return }
+        let actual = chosenMinute218.flatMap { DietClock218.time($0, on: date) }
+        if let minute = chosenMinute218 {
+            guard let actual, actual <= Date(), DietClock218.minute(actual) == minute else {
+                cameraMessage = "请检查记录时间，不能填写将来或不存在的时刻。"; return
+            }
+        }
+        let ml = max(10, min(5000, customHydrationML ?? est.effectiveML))
+        let previousTotal = store.log(for: date).diet218?.total ?? 0
+        let goal = DietSchedule218(store.state.days).plan(date).goal
+        guard let entry = store.recordPureWaterFromRecognition219(ml: ml, label: est.sourceLabel, time: actual ?? Date(), on: date) else {
+            let reason = store.takeMessage(fallback: "饮水未保存，请重试。")
+            cameraMessage = reason
+            BojiToastCenter.shared.show("保存未完成", detail: reason, kind: .info, duration: 4)
+            return
+        }
+        saved = true
+        let handled = Array(Set([jobID, ai.job(jobID)?.id, sourceJobID, previousRecognitionJobID].compactMap { $0 }))
+        for id in handled { ai.markConsumed(id) }
+        clearDraft()
+        let newTotal = store.log(for: date).diet218?.total ?? (previousTotal + ml)
+        BojiHaptics.waterDrop(reachedGoal: goal > 0 && previousTotal < goal && newTotal >= goal)
+        let savedDate = date
+        let savedStore = store
+        let owner = store.editingAccountID
+        BojiToastCenter.shared.show("已记入饮水 +\(ml) ml", detail: est.sourceLabel, kind: .record, duration: 6, actionTitle: "撤销") {
+            guard let owner else { return }
+            var removed = entry
+            removed.deleted = true
+            _ = savedStore.recordWater218(removed, on: savedDate, owner: owner, replacing: entry)
+        }
+        onSaved?(); dismiss()
     }
 
     private func valueRow(_ title: String, value: Binding<Double>, unit: String) -> some View {
@@ -3268,8 +3363,7 @@ struct B183LiveWaveform: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active)) { context in
             Canvas { ctx, size in
                 let t = context.date.timeIntervalSinceReferenceDate
-                let levelClamped: Float = max(0.08, min(1, level))
-                let amp = size.height * 0.42 * CGFloat(levelClamped)
+                let amp = size.height * 0.42 * CGFloat(max(0.08, min(1, level)))
                 var path = Path()
                 let steps = Int(size.width / 3)
                 for i in 0...steps {
@@ -3277,8 +3371,10 @@ struct B183LiveWaveform: View {
                     let p = Double(i) / Double(steps)
                     // 两端收窄的包络，中间最高。
                     let envelope: Double = sin(p * .pi)
-                    let wave: Double = sin(p * 18 + t * 6) * 0.6 + sin(p * 7 - t * 4) * 0.4
-                    let y: CGFloat = size.height / 2 + CGFloat(wave) * amp * CGFloat(envelope)
+                    let primaryWave: Double = sin(p * 18.0 + t * 6.0) * 0.6
+                    let secondaryWave: Double = sin(p * 7.0 - t * 4.0) * 0.4
+                    let waveOffset: CGFloat = CGFloat(primaryWave + secondaryWave) * amp * CGFloat(envelope)
+                    let y: CGFloat = size.height * 0.5 + waveOffset
                     if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
                 }
                 ctx.stroke(path, with: .color(.red.opacity(0.85)), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))

@@ -266,8 +266,7 @@ private struct AccountDeletionFlowView197: View {
         .background(Color.appBackground.ignoresSafeArea())
         .navigationTitle("注销账号")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarBackground(Color.appBackground.opacity(0.94), for: .navigationBar)
+        .modifier(SoftTopScrollEdge())
         .alert("最后确认：永久注销账号？", isPresented: $showFinalAlert) {
             TextField("请输入「注销」确认", text: $confirmText)
             Button("取消", role: .cancel) {}

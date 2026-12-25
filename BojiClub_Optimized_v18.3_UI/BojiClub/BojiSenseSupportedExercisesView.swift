@@ -106,13 +106,12 @@ struct BojiSenseSupportedExercisesView: View {
     private var overviewCard: some View {
         BojiGlassCard(radius: 22, padding: 16) {
             HStack(alignment: .top, spacing: 12) {
-                ClubAIIconTile(symbol: "applewatch.radiowaves.left.and.right")
+                ClubAIIconTile(symbol: "waveform.path.ecg")
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("手表能认准的动作才自动记")
+                    Text("\(BojiQ1ModelIdentity.displayTitle) 三档支持")
                         .font(.headline.weight(.bold))
                         .foregroundStyle(BojiColor.textPrimary)
-                    // BUILD191 #7：说实话——只有少数动作能数次数，大部分只能判断一组做完，剩下的手表认不准就不假装。
-                    Text("手表通过 50Hz 传感器识别每组完成节奏与实际次数。弯举、推肩、高位下拉、坐姿划船等手腕走大弧线的动作支持高精度自动计次；卧推、深蹲、划船等会给出参考识别次数并支持旋表冠快速微调；腹部、腿部器械、单腿、拉伸这类手腕几乎不动的动作请手动记。每一组都要你确认（抬手点一下，或戴 AirPods 点头一次）才会记下，不会自动写进记录。")
+                    Text("\(BojiQ1ModelIdentity.shortTitle) 通过 50Hz 重力对齐坐标系与个人发力指纹识别每组节奏和次数。弯举、推肩、高位下拉、坐姿划船等手腕大幅运动类支持高精度自动计次；卧推、深蹲、划船等提供参考计次并随确认自动学习专属指纹；腹部、腿部器械、静力支撑等手腕静止类如实标记为手动记录，绝不乱弹误报。")
                         .font(.caption)
                         .foregroundStyle(BojiColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)

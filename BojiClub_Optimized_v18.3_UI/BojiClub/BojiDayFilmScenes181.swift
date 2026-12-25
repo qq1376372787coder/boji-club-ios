@@ -229,56 +229,67 @@ struct BojiFilmMorning: View {
         .frame(width: f.w, height: f.h)
     }
 
-    /// 动作名小胶囊。整条修饰器链直接塞在 ForEach 里会让编译器类型检查超时，
-    /// 抽成独立的小 View 之后只按自身类型检查，稳。
-    private struct MoveChip: View {
-        let text: String
-        let u: CGFloat
-        var body: some View {
-            Text(text)
-                .font(.system(size: 12 * u, weight: .medium))
-                .foregroundStyle(BojiFilmPalette.ink.opacity(0.75))
-                .lineLimit(1)
-                .padding(.horizontal, 10 * u)
-                .padding(.vertical, 5 * u)
-                .background(Color.white.opacity(0.7), in: Capsule())
-        }
-    }
-
     private var todayCard: some View {
-        let u = f.u, c = f.content
+        let u: CGFloat = f.u
+        let c = f.content
+        let shape = RoundedRectangle(cornerRadius: 28 * u, style: .continuous)
+        let summaryText = "\(c.moveCount) 个动作  \(c.setCount) 组  约 \(c.minutes) 分钟"
         return VStack(alignment: .leading, spacing: 10 * u) {
-            HStack(spacing: 8 * u) {
-                BojiBrandMark(size: 18 * u).environment(\.colorScheme, .light)
-                Text(c.workoutDay)
-                    .font(.system(size: 13 * u, weight: .semibold))
-                    .foregroundStyle(BojiFilmPalette.ink.opacity(0.55))
-                Spacer()
-                Text("第 1 练")
-                    .font(.system(size: 11 * u, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9 * u).padding(.vertical, 4 * u)
-                    .background(BojiFilmPalette.ink, in: Capsule())
-            }
+            todayCardHeader
             Text(c.workoutTitle)
                 .font(.system(size: 32 * u, weight: .semibold))
                 .foregroundStyle(BojiFilmPalette.ink)
-                .lineLimit(1).minimumScaleFactor(0.6)
-            Text("\(c.moveCount) 个动作  \(c.setCount) 组  约 \(c.minutes) 分钟")
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(summaryText)
                 .font(.system(size: 14 * u, weight: .medium).monospacedDigit())
                 .foregroundStyle(BojiFilmPalette.ink.opacity(0.6))
-            HStack(spacing: 6 * u) {
-                ForEach(Array(c.moves.prefix(3).enumerated()), id: \.offset) { _, move in
-                    MoveChip(text: move, u: u)
-                }
-            }
+            todayCardMoves
         }
         .padding(22 * u)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28 * u, style: .continuous))
-        .background(Color.white.opacity(0.45), in: RoundedRectangle(cornerRadius: 28 * u, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28 * u, style: .continuous).strokeBorder(Color.white.opacity(0.8), lineWidth: 1))
+        .background(.ultraThinMaterial, in: shape)
+        .background(Color.white.opacity(0.45), in: shape)
+        .overlay(shape.strokeBorder(Color.white.opacity(0.8), lineWidth: 1))
         .shadow(color: Color(red: 0.55, green: 0.35, blue: 0.2).opacity(0.14), radius: 24 * u, y: 12 * u)
         .environment(\.colorScheme, .light)
+    }
+
+    private var todayCardHeader: some View {
+        let u: CGFloat = f.u
+        return HStack(spacing: 8 * u) {
+            BojiBrandMark(size: 18 * u).environment(\.colorScheme, .light)
+            Text(f.content.workoutDay)
+                .font(.system(size: 13 * u, weight: .semibold))
+                .foregroundStyle(BojiFilmPalette.ink.opacity(0.55))
+            Spacer()
+            Text("第 1 练")
+                .font(.system(size: 11 * u, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9 * u)
+                .padding(.vertical, 4 * u)
+                .background(BojiFilmPalette.ink, in: Capsule())
+        }
+    }
+
+    private var todayCardMoves: some View {
+        let u: CGFloat = f.u
+        let items: [String] = Array(f.content.moves.prefix(3))
+        return HStack(spacing: 6 * u) {
+            ForEach(items.indices, id: \.self) { index in
+                todayCardMoveChip(items[index])
+            }
+        }
+    }
+
+    private func todayCardMoveChip(_ move: String) -> some View {
+        let u: CGFloat = f.u
+        return Text(move)
+            .font(.system(size: 12 * u, weight: .medium))
+            .foregroundStyle(BojiFilmPalette.ink.opacity(0.75))
+            .lineLimit(1)
+            .padding(.horizontal, 10 * u)
+            .padding(.vertical, 5 * u)
+            .background(Color.white.opacity(0.7), in: Capsule())
     }
 
     private func sourceCardBox(_ i: Int, chosen: Bool) -> some View {

@@ -490,12 +490,17 @@ struct BojiAIModelBadge: View {
             BojiHaptics.tick()
             showInfo = true
         } label: {
+            // PingFang SC 中文系统字体本身不含真斜体字形，SwiftUI 原生 `.italic()` 只会让英文（MiMo / DeepSeek）倾斜，
+            // 纯中文的「腾讯混元大模型」完全不斜。改用统一 11° 正向斜切矩阵（不叠加 `.italic()` 防英文二次过斜），
+            // 让中英文与所有模型名保持完全一致的清晰斜体。
             (Text(signature.lead219).foregroundColor(BojiColor.textTertiary)
              + Text(signature.name219).foregroundColor(BojiColor.actionBlue)
              + Text("生成").foregroundColor(BojiColor.textTertiary))
-                .font(.system(size: compact ? 12 : 13).italic())
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
+                .font(.system(size: compact ? 12 : 13))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .transformEffect(CGAffineTransform(a: 1, b: 0, c: -0.20, d: 1, tx: 3.2, ty: 0))
+                .padding(.trailing, 4)
         }
         .buttonStyle(.bojiTap)
         .accessibilityLabel(signature.text)
@@ -515,18 +520,6 @@ struct BojiAIServiceInfoSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Text("新版通过腾讯云 TokenHub 调用腾讯混元、小米 MiMo 或深度求索 DeepSeek。使用原厂直供模型时，相关输入可能由原厂处理。服务异常时可能切换模型重试。营养估算和训练建议可能有误，请自行核对，不构成医疗建议。")
-                        .font(.subheadline)
-                        .foregroundStyle(BojiColor.textSecondary)
-                }
-                if let actualModel {
-                    Section("本次生成") {
-                        Text(actualModel)
-                        Text(tokenHub219 ? "腾讯云 TokenHub" : "历史结果沿用生成时的服务渠道")
-                            .font(.footnote).foregroundStyle(BojiColor.textSecondary)
-                    }
-                }
                 Section("当前使用的模型") {
                     ForEach(BojiAIModelSignature.Brand.allCases.filter(\.isCurrent)) { brand in row(brand) }
                 }

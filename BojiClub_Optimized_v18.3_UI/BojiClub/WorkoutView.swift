@@ -285,43 +285,59 @@ struct WorkoutView: View {
     }
 
     private var workoutContent: some View {
-        Group {
-            if !isFuture && !isPreWorkoutPreview {
-                TabView(selection: $activePage) {
-                    WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID)
-                        .tag(WorkoutPage219.music)
+        GeometryReader { proxy in
+            let topInset = proxy.safeAreaInsets.top
+            ZStack(alignment: .top) {
+                if !isFuture && !isPreWorkoutPreview {
+                    // BUILD219：TabView(.page) 必须同时忽略顶部和底部容器安全区，内部三个 ScrollView 才不会被
+                    // UIPageViewController 截断在导航栏下沿，滚过顶栏时才能顺滑潜入渐变毛玻璃。
+                    TabView(selection: $activePage) {
+                        WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: topInset)
+                            .ignoresSafeArea(.container, edges: [.top, .bottom])
+                            .tag(WorkoutPage219.music)
 
-                    workoutSetsScrollContent
-                        .tag(WorkoutPage219.sets)
+                        workoutSetsScrollContent(topInset: topInset)
+                            .ignoresSafeArea(.container, edges: [.top, .bottom])
+                            .tag(WorkoutPage219.sets)
 
-                    WorkoutStatsPage219(
-                        exercises: log.exercises,
-                        session: day.workoutSessions?.first(where: { $0.id == day.activeWorkoutSessionID }),
-                        fallbackStart: log.workoutStartedAt ?? day.workoutStartedAt,
-                        bodyKG: store.effectiveWeightKilograms(for: selectedDate) ?? store.state.profile.weight,
-                        watchSync: watchSyncRef,
-                        onJumpToExercise: { exID in
-                            expandedExerciseIDs.insert(exID)
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
-                                activePage = .sets
+                        WorkoutStatsPage219(
+                            exercises: log.exercises,
+                            session: day.workoutSessions?.first(where: { $0.id == day.activeWorkoutSessionID }),
+                            fallbackStart: log.workoutStartedAt ?? day.workoutStartedAt,
+                            bodyKG: store.effectiveWeightKilograms(for: selectedDate) ?? store.state.profile.weight,
+                            watchSync: watchSyncRef,
+                            topInset: topInset,
+                            onJumpToExercise: { exID in
+                                expandedExerciseIDs.insert(exID)
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                                    activePage = .sets
+                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                                    jumpToExerciseID = exID
+                                }
                             }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                                jumpToExerciseID = exID
-                            }
-                        }
-                    )
-                    .tag(WorkoutPage219.stats)
+                        )
+                        .ignoresSafeArea(.container, edges: [.top, .bottom])
+                        .tag(WorkoutPage219.stats)
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .ignoresSafeArea(.container, edges: [.top, .bottom])
+                    .scrollDisabled(keypad.isOpen)
+                    .bojiOnChange(of: keypad.isOpen) { _, open in
+                        if open && activePage != .sets { activePage = .sets }
+                    }
+                } else {
+                    workoutSetsScrollContent(topInset: topInset)
+                        .ignoresSafeArea(.container, edges: [.top, .bottom])
                 }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .ignoresSafeArea(.container, edges: .bottom)
-                .scrollDisabled(keypad.isOpen)
-                .bojiOnChange(of: keypad.isOpen) { _, open in
-                    if open && activePage != .sets { activePage = .sets }
+
+                if !confirmFinish {
+                    BojiProgressiveTopFade()
+                        .frame(height: max(88, topInset) + 26)
                 }
-            } else {
-                workoutSetsScrollContent
             }
         }
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
         .bojiOnChange(of: consoleHeight) { _, height in updateConsoleReserve(height) }
         .onAppear { updateConsoleReserve(consoleHeight) }
         // BUILD179 #6：离开训练页时一定收起键盘，避免工具条残留到别的页面。
@@ -333,7 +349,7 @@ struct WorkoutView: View {
         }
     }
 
-    private var workoutSetsScrollContent: some View {
+    private func workoutSetsScrollContent(topInset: CGFloat) -> some View {
         ScrollViewReader { proxy in
         ScrollView {
             // BUILD179 #6：原来外层、内层都是 LazyVStack。每保存一组，store 一变所有动作卡重算，
@@ -351,6 +367,7 @@ struct WorkoutView: View {
                 }
             }
             .padding(ClubUI.pageInset)
+            .padding(.top, topInset)
         }
         .scrollDismissesKeyboard(.interactively)
         // 打开键盘时，把正在填的那一组滚到操作台上方。
@@ -429,27 +446,9 @@ struct WorkoutView: View {
         }
         .bojiOnChange(of: log.exercises.map(\.id)) { _, _ in refreshLastTimeSets() }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .modifier(SoftTopScrollEdge())
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                if !isFuture && !isPreWorkoutPreview {
-                    Button {
-                        BojiHaptics.tick()
-                        titleDraft = log.workoutTitle ?? ""
-                        showTitleEditor = true
-                    } label: {
-                        Text(navBarTitle)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(hasExplicitOrFocusTitle ? BojiColor.textPrimary : BojiColor.textTertiary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.86)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: 108, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("训练标题 \(navBarTitle)，点按修改")
-                }
-            }
             ToolbarItem(placement: .principal) {
                 if !isFuture && !isPreWorkoutPreview {
                     VStack(spacing: 0) {
@@ -858,7 +857,8 @@ struct WorkoutView: View {
         }
         .bojiOnChange(of: restEnd) { old, end in
             if old == nil || end == nil {
-                restStartHeartRate = end == nil ? 0 : liveHeartRate
+                let currentBPM = liveHeartRate > 30 ? liveHeartRate : (watchSyncRef?.liveHeartRateBPM ?? 0)
+                restStartHeartRate = end == nil ? 0 : currentBPM
                 heartRateRecoveredNotified = false
                 if end == nil {
                     activeRestReason = nil
@@ -1092,7 +1092,7 @@ struct WorkoutView: View {
             end: restEnd,
             pausedRemaining: restPausedRemaining,
             plannedSeconds: restPlannedSeconds,
-            heartRate: liveHeartRate,
+            heartRate: liveHeartRate > 30 ? liveHeartRate : (watchSyncRef?.liveHeartRateBPM ?? 0),
             heartRecovered: heartRateRecoveredNotified,
             nextTitle: next.map { (pending) -> String in "\(pending.exercise.displayName)  第 \(pending.index + 1) 组" },
             nextValue: next.map { (pending) -> String in
@@ -1229,6 +1229,15 @@ struct WorkoutView: View {
 
     private var workoutMoreMenu: some View {
         Menu {
+            if !isFuture && !isPreWorkoutPreview {
+                Button {
+                    BojiHaptics.tick()
+                    titleDraft = log.workoutTitle ?? ""
+                    showTitleEditor = true
+                } label: {
+                    Label("修改本场标题", systemImage: "pencil")
+                }
+            }
             Button { afterKeyboard { showLibrary = true } } label: { Label("添加力量动作", systemImage: "dumbbell") }
             Button { afterKeyboard { showAddCardio = true } } label: { Label("添加有氧训练", systemImage: "figure.run") }
             Divider()
@@ -1457,20 +1466,13 @@ struct WorkoutView: View {
         .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
     }
 
-    /// 顶栏左侧标题：自定义标题优先 → 按肌群自动命名 → 空白引导占位「输入训练标题」。
+    /// 导航标题：自定义标题优先 → 按肌群自动命名 → 空白引导占位「输入训练标题」。
     private var navBarTitle: String {
         if let custom = log.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
             return custom
         }
         let auto = B184DayFocus.title(log.exercises.filter { !$0.sets.isEmpty })
         return auto.isEmpty ? "输入训练标题" : auto
-    }
-
-    private var hasExplicitOrFocusTitle: Bool {
-        if let custom = log.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-            return true
-        }
-        return !B184DayFocus.title(log.exercises.filter { !$0.sets.isEmpty }).isEmpty
     }
 
     /// 「胸、三头」或用户自定义标题；全是有氧时是「有氧」。
@@ -1845,6 +1847,9 @@ private struct WorkoutHeartRateRelay: View {
             .bojiOnChange(of: watchSync.liveHeartRateBPM, initial: true) { _, value in
                 let threshold = isResting ? 1 : 3
                 if abs(value - bpm) >= threshold || (value == 0) != (bpm == 0) { bpm = value }
+            }
+            .bojiOnChange(of: isResting) { _, resting in
+                if resting { bpm = watchSync.liveHeartRateBPM }
             }
     }
 }
@@ -2977,8 +2982,6 @@ struct AdvanceWorkoutView: View {
                             }
                         }
                     }
-                    if busy { ClubLoadingCard(title: "正在核对最新记录…", detail: "先同步其他设备的改动，再挪过来。") }
-                    if let error { Text(error).font(.footnote).foregroundStyle(.red) }
                 }
                 .padding(.horizontal, ClubUI.pageInset)
                 .padding(.top, 8)
@@ -2991,15 +2994,40 @@ struct AdvanceWorkoutView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { if !pushed197 { Button("取消") { dismiss() }.disabled(busy) } } }
             .safeAreaInset(edge: .bottom) {
                 let blockedByConflict = canReorderExistingDestination && advanceMode != .separateSession && (activeMovePlan == nil || activeMovePlan?.hasHardConflict == true || activeMovePlan?.softConflicts.isEmpty == false)
-                Button(busy ? "正在保存…" : confirmLabel) {
-                    error = nil
-                    if let chosen { selection = chosen }
-                    confirming = true
+                VStack(spacing: 8) {
+                    if let error {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.caption.weight(.semibold))
+                            Text(error)
+                                .font(.footnote.weight(.medium))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .foregroundStyle(BojiSemantic.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BojiSemantic.danger.opacity(0.32), lineWidth: 0.8))
+                    } else if busy {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在核对最新记录并保存…")
+                                .font(.footnote)
+                                .foregroundStyle(BojiColor.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    Button(busy ? "正在保存…" : confirmLabel) {
+                        error = nil
+                        if let chosen { selection = chosen }
+                        confirming = true
+                    }
+                    .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .large, fillsWidth: true))
+                    .disabled(busy || chosen == nil || blockedByConflict ||
+                              (isToday && !separateAllowed) ||
+                              (!isToday && (!canReorderExistingDestination || advanceMode == .separateSession)))
                 }
-                .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .large, fillsWidth: true))
-                .disabled(busy || chosen == nil || blockedByConflict ||
-                          (isToday && !separateAllowed) ||
-                          (!isToday && (!canReorderExistingDestination || advanceMode == .separateSession)))
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
                 .background {
@@ -3185,7 +3213,12 @@ struct AdvanceWorkoutView: View {
                 defer { busy = false }
                 let synchronized = await store.syncForPlanAdoption(ownerID: owner)
                 guard owner == store.editingAccountID, !Task.isCancelled else { return }
-                guard synchronized else { error = store.takeMessage(fallback: "记录还没同步完，请稍后再试；原安排已保留。"); return }
+                guard synchronized else {
+                    let msg = store.takeMessage(fallback: "记录还没同步完，请稍后再试；原安排已保留。")
+                    error = msg
+                    BojiToastCenter.shared.show("暂未调整", detail: msg, kind: .info, duration: 4)
+                    return
+                }
                 if store.shiftPlannedSchedule(
                     moves: plan.moves,
                     shiftDays: max(1, abs(plan.dayDelta)),

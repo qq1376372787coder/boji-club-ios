@@ -3895,8 +3895,8 @@ private struct PlanExerciseEditor: View {
                                 if exercise.sets.count > 1 {
                                     Button {
                                         BojiHaptics.tick()
-                                        _ = withAnimation(.snappy(duration: 0.2)) {
-                                            exercise.sets.remove(at: index)
+                                        withAnimation(.snappy(duration: 0.2)) {
+                                            _ = exercise.sets.remove(at: index)
                                         }
                                     } label: {
                                         Image(systemName: "minus.circle")

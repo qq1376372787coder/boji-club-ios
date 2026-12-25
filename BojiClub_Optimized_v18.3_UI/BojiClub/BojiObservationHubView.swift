@@ -763,8 +763,7 @@ struct ClubSmartRestLabView: View {
         .background(Color.appBackground.ignoresSafeArea())
         .navigationTitle("智能休息")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarBackground(Color.appBackground.opacity(0.94), for: .navigationBar)
+        .modifier(SoftTopScrollEdge())
         .onAppear {
             refreshState()
         }

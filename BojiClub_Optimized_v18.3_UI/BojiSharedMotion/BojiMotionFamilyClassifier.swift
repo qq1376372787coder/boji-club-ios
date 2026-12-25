@@ -51,7 +51,11 @@ final class BojiMotionFamilyClassifier {
         #endif
     }
 
-    func classify(samples: [BojiSenseMotionSample], expectedFamily: BojiMotionFamily) -> BojiMotionClassificationResult {
+    func classify(
+        samples: [BojiSenseMotionSample],
+        expectedFamily: BojiMotionFamily,
+        personalTemplate: BojiQ1PersonalTemplate? = nil
+    ) -> BojiMotionClassificationResult {
         guard samples.count >= 25 else {
             return BojiMotionClassificationResult(family: .nonExerciseRest, confidence: 0.9, usedCoreML: false)
         }
@@ -63,21 +67,42 @@ final class BojiMotionFamilyClassifier {
             return BojiMotionClassificationResult(family: .nonExerciseRest, confidence: 0.92, usedCoreML: false)
         }
 
+        // BOJI Q1.0 看表翻腕单发脉冲拦截：前 30% 有角速度峰值，后 55% 几乎静止，属于抬手看表而非做组。
+        if Self.isWatchGlanceBurst(samples: samples) {
+            return BojiMotionClassificationResult(family: .nonExerciseRest, confidence: 0.88, usedCoreML: false)
+        }
+
         #if canImport(CoreML)
         if let model = coreMLModel, samples.count >= 100,
            let coreResult = runCoreML(model: model, window: Array(samples.suffix(100)), stepState: true) {
+            // BOJI Q1.0：计划先验 + 个人重力姿态指纹贝叶斯融合
+            if let tpl = personalTemplate, tpl.meanGravity.count == 3,
+               let liveGrav = Self.meanGravity(samples: samples) {
+                let cosSim = BojiQ1PersonalTemplateExtractor.gravityCosineSimilarity(liveGrav, tpl.meanGravity)
+                if cosSim >= 0.72 && expectedFamily != .nonExerciseRest && coreResult.family == .nonExerciseRest && coreResult.confidence < 0.82 {
+                    return BojiMotionClassificationResult(
+                        family: expectedFamily,
+                        confidence: min(0.86, 0.58 + (cosSim - 0.72) * 0.9),
+                        usedCoreML: true
+                    )
+                }
+            }
             // 计划限定融合：若 CoreML 给出明确休息干扰类且置信度高，直接拒识
             if coreResult.family == .nonExerciseRest && coreResult.confidence >= 0.55 {
                 return coreResult
             }
-            // BUILD188 #10：原来模型没把握时直接返回「计划里的动作族」、置信度还抬到 0.58，等于按计划猜。
-            // 现在如实返回模型的结果（分组只看周期和能量，不受这里影响；这个结果只用于上报和飞轮数据）。
             return coreResult
         }
         #endif
 
-        // 确定性生物力学特征分类（Simulator / 无 CoreML 上下文回退）
-        let predicted = classifyHeuristically(samples: samples, accelRMS: accelRMS, gyroRMS: gyroRMS, expected: expectedFamily)
+        // BOJI Q1.0 重力对齐生物力学 + 个人姿态指纹分类（Simulator / 无 CoreML 上下文回退）
+        let predicted = classifyHeuristically(
+            samples: samples,
+            accelRMS: accelRMS,
+            gyroRMS: gyroRMS,
+            expected: expectedFamily,
+            personalTemplate: personalTemplate
+        )
         return predicted
     }
 
@@ -85,17 +110,44 @@ final class BojiMotionFamilyClassifier {
         samples: [BojiSenseMotionSample],
         accelRMS: Double,
         gyroRMS: Double,
-        expected: BojiMotionFamily
+        expected: BojiMotionFamily,
+        personalTemplate: BojiQ1PersonalTemplate?
     ) -> BojiMotionClassificationResult {
+        // 若用户已有该动作的个人重力朝向指纹且当前手腕朝向高度匹配，显著提升该动作族置信度。
+        if let tpl = personalTemplate, tpl.meanGravity.count == 3,
+           let liveGrav = Self.meanGravity(samples: samples),
+           expected != .nonExerciseRest {
+            let cosSim = BojiQ1PersonalTemplateExtractor.gravityCosineSimilarity(liveGrav, tpl.meanGravity)
+            if cosSim >= 0.78 && (accelRMS >= 0.09 || gyroRMS >= 0.35) {
+                return BojiMotionClassificationResult(
+                    family: expected,
+                    confidence: min(0.88, 0.62 + (cosSim - 0.78) * 1.1),
+                    usedCoreML: false
+                )
+            }
+        }
+
         let axVar = variance(samples.map(\.ax))
         let ayVar = variance(samples.map(\.ay))
         let gxVar = variance(samples.map(\.gx))
+
+        // 重力对齐竖直能量占比：区分垂直推拉（推肩/高位下拉/深蹲）与水平动作
+        var vertE = 0.0, totalE = 0.0
+        for s in samples {
+            let w = s.worldLinearAccelVector
+            totalE += w.0 * w.0 + w.1 * w.1 + w.2 * w.2
+            if let vz = s.verticalAccel { vertE += vz * vz }
+        }
+        let vertRatio = totalE > 1e-6 ? vertE / totalE : 0.0
 
         if expected == .cardioRhythm || (accelRMS > 0.42 && gyroRMS > 1.0) {
             return BojiMotionClassificationResult(family: .cardioRhythm, confidence: 0.84, usedCoreML: false)
         }
         if gxVar > 1.4 && accelRMS < 0.45 {
             return BojiMotionClassificationResult(family: .armIsolation, confidence: 0.80, usedCoreML: false)
+        }
+        if vertRatio >= 0.58 && (expected == .pushPress || expected == .verticalPull || expected == .lowerHold) {
+            return BojiMotionClassificationResult(family: expected, confidence: 0.78, usedCoreML: false)
         }
         if axVar > ayVar * 1.4 && expected == .horizontalPull {
             return BojiMotionClassificationResult(family: .horizontalPull, confidence: 0.78, usedCoreML: false)
@@ -109,6 +161,29 @@ final class BojiMotionFamilyClassifier {
             confidence: min(0.5, 0.3 + accelRMS * 0.3),
             usedCoreML: false
         )
+    }
+
+    static func meanGravity(samples: [BojiSenseMotionSample]) -> [Double]? {
+        var gx = 0.0, gy = 0.0, gz = 0.0, count = 0
+        for s in samples {
+            if let g = s.gravityVector {
+                gx += g.0; gy += g.1; gz += g.2
+                count += 1
+            }
+        }
+        guard count > 0 else { return nil }
+        let norm = max(1e-6, sqrt(gx * gx + gy * gy + gz * gz))
+        return [gx / norm, gy / norm, gz / norm]
+    }
+
+    /// 抬腕看表 / 端水杯瞬态检测：前段有一次旋转脉冲，紧接着后半段超过 55% 处于静止状态。
+    static func isWatchGlanceBurst(samples: [BojiSenseMotionSample]) -> Bool {
+        guard samples.count >= 40 else { return false }
+        let split = Int(Double(samples.count) * 0.45)
+        let tail = samples[split...]
+        let tailAccelRMS = sqrt(tail.map { pow($0.dynamicAccelMagnitude, 2) }.reduce(0, +) / Double(tail.count))
+        let tailGyroRMS = sqrt(tail.map { pow($0.gyroMagnitude, 2) }.reduce(0, +) / Double(tail.count))
+        return tailAccelRMS < 0.045 && tailGyroRMS < 0.18
     }
 
     private func variance(_ vals: [Double]) -> Double {

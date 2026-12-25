@@ -82,4 +82,46 @@ final class BojiSetSegmenter {
         return nil
         #endif
     }
+
+    /// BOJI Q1.0 统一做组活动度评估：
+    /// 优先运行 Core ML 分段器（若 `BojiSetSegmenter.mlmodel` 已打包），
+    /// 否则执行 Q1.0 物理抗干扰门控（拦截抬腕看表脉冲、无规律抖动与静止底噪，并结合个人重力朝向指纹加权）。
+    func q1ActivityProbability(
+        _ window: [BojiSenseMotionSample],
+        expectedFamily: BojiMotionFamily,
+        personalTemplate: BojiQ1PersonalTemplate?
+    ) -> Double? {
+        if let mlP = activeProbability(window) {
+            return mlP
+        }
+        guard window.count >= 50 else { return nil }
+        if BojiMotionFamilyClassifier.isWatchGlanceBurst(samples: window) {
+            return 0.08
+        }
+        let accelRMS = sqrt(window.map { pow($0.dynamicAccelMagnitude, 2) }.reduce(0, +) / Double(window.count))
+        let gyroRMS = sqrt(window.map { pow($0.gyroMagnitude, 2) }.reduce(0, +) / Double(window.count))
+        if accelRMS < 0.055 && gyroRMS < 0.22 {
+            return 0.05
+        }
+        // 高频冲击检测（走路脚步 / 拍手 / 放回哑铃磕碰）：尖峰因子极高（peak / rms > 4.8）通常不是平滑做组
+        let peakAccel = window.map(\.dynamicAccelMagnitude).max() ?? 0
+        let crestFactor = accelRMS > 1e-4 ? peakAccel / accelRMS : 0
+        if crestFactor > 5.2 && gyroRMS < 0.55 {
+            return 0.14
+        }
+        // 若存在该动作的个人重力朝向指纹：严重偏离发力姿态（cosSim < -0.15，比如卧推时手臂垂在身侧走动）显著降权
+        if let tpl = personalTemplate, tpl.sampleCount >= 2, tpl.meanGravity.count == 3,
+           let liveGrav = BojiMotionFamilyClassifier.meanGravity(samples: window),
+           expectedFamily != .cardioRhythm {
+            let cosSim = BojiQ1PersonalTemplateExtractor.gravityCosineSimilarity(liveGrav, tpl.meanGravity)
+            if cosSim < -0.15 {
+                return 0.16
+            }
+            if cosSim >= 0.72 && (accelRMS >= 0.085 || gyroRMS >= 0.32) {
+                return min(0.88, 0.56 + (cosSim - 0.72) * 0.95)
+            }
+        }
+        // 无法一票否决或确认时返回 nil，交给周期性与能量联合判定
+        return nil
+    }
 }

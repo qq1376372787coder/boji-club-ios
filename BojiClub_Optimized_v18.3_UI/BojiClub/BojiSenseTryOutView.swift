@@ -6,7 +6,7 @@ struct BojiSenseTryOutView: View {
     @EnvironmentObject private var flywheel: BojiIMUFlywheelStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedExercise = "俯卧撑"
+    @State private var selectedExercise = "哑铃弯举"
     @State private var targetReps = 10
     @State private var phase: Phase = .select
     @State private var sessionID = UUID()
@@ -15,12 +15,13 @@ struct BojiSenseTryOutView: View {
     @State private var resultReps: Int?
     @State private var resultConfidence: Double?
     @State private var resultDuration: Int?
+    @State private var resultTemplate: BojiQ1PersonalTemplate?
     @State private var correctedReps = 10
     @State private var errorMessage: String?
     @State private var waitTask: Task<Void, Never>?
 
-    private let repOptions = [5, 10, 15, 20]
-    private let exercises = ["俯卧撑", "深蹲", "哑铃弯举", "坐姿划船"]
+    private let repOptions = [5, 8, 10, 12]
+    private let exercises = ["哑铃弯举", "哑铃推肩", "杠铃卧推", "高位下拉", "坐姿划船", "深蹲", "俯卧撑"]
 
     private enum Phase {
         case select, waiting, active, result
@@ -43,7 +44,7 @@ struct BojiSenseTryOutView: View {
                 }
             }
         }
-        .navigationTitle("体验一下")
+        .navigationTitle("\(BojiQ1ModelIdentity.shortTitle) 动作校准")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(navBarColorScheme, for: .navigationBar)
@@ -66,29 +67,26 @@ struct BojiSenseTryOutView: View {
         phase == .result ? nil : .dark
     }
 
-    /// 竞品参考的沉浸式渐变底：靛蓝 → 紫 → 品红 → 琥珀，铺满整屏。
-    /// 用的是 `BojiColor` 里高饱和的渐变令牌（对白实测 4.87:1 ~ 7.25:1，全部达标），
-    /// 令牌按固定外观解析（深浅模式呈现完全一致），不需要靠压暗来凑对比度。
+    /// BOJI Q1.0 校准舞台底色：单色曜石黑 + 品牌雾蓝极克制径向光晕，与全局苹果原生视觉语言一致。
     private var immersiveBackground: some View {
         ZStack {
             LinearGradient(
                 colors: [
-                    BojiColor.aiIndigo,
-                    BojiColor.aiVioletDeep,
-                    BojiColor.aiMagenta,
-                    BojiColor.aiEmber
+                    Color(red: 0.06, green: 0.08, blue: 0.12),
+                    Color(red: 0.09, green: 0.12, blue: 0.18),
+                    Color(red: 0.05, green: 0.06, blue: 0.09)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            // 底部轻微压暗，保证「跳过」等贴底白字控件的余量。
-            LinearGradient(
-                colors: [Color.clear, Color.black.opacity(0.22)],
-                startPoint: .center,
-                endPoint: .bottom
+            RadialGradient(
+                colors: [BojiColor.timerAccent.opacity(0.28), Color.clear],
+                center: .top,
+                startRadius: 20,
+                endRadius: 360
             )
         }
-        .environment(\.colorScheme, .light)
+        .environment(\.colorScheme, .dark)
         .ignoresSafeArea()
     }
 
@@ -114,15 +112,20 @@ struct BojiSenseTryOutView: View {
 
     private var tryOutHeader: some View {
         VStack(spacing: BojiSpace.general) {
-            Image(systemName: "waveform")
-                .font(.system(size: 36, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.85))
-            Text("选一个动作")
-                .font(.title.weight(.bold))
+            ZStack {
+                Circle()
+                    .fill(BojiColor.timerAccent.opacity(0.2))
+                    .frame(width: 68, height: 68)
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(BojiColor.timerAccent)
+            }
+            Text("校准 \(BojiQ1ModelIdentity.shortTitle) 发力指纹")
+                .font(.title2.weight(.bold))
                 .foregroundStyle(.white)
-            Text("戴好 Apple Watch，开始后在手表上看倒数，然后照常做就行。")
+            Text("戴好 Apple Watch 选一个常用动作做 1 组，\(BojiQ1ModelIdentity.shortTitle) 会记住你的手腕朝向与发力节奏，之后训练更准。")
                 .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.9))
+                .foregroundStyle(.white.opacity(0.84))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -423,6 +426,7 @@ struct BojiSenseTryOutView: View {
             correctedReps = msg.detectedReps ?? targetReps
             resultConfidence = msg.confidence
             resultDuration = msg.durationSeconds
+            resultTemplate = msg.learnedTemplate
             waitTask?.cancel()
             BojiHaptics.success()
         case .failed:
@@ -449,12 +453,30 @@ struct BojiSenseTryOutView: View {
     private func finishFeedback(correct: Bool) {
         let detected = resultReps
         let confirmed = correct ? (detected ?? correctedReps) : correctedReps
+        let exKey = BojiSenseExerciseKey.make(libraryID: nil, name: selectedExercise)
+        let existing = BojiQ1PersonalTemplateStore.shared.template(forKey: exKey)
+        if var tpl = resultTemplate ?? existing {
+            if let det = detected, det > 0, det != confirmed {
+                let factor = det > confirmed ? 1.08 : 0.92
+                tpl.prominenceCalibration = max(0.65, min(1.45, tpl.prominenceCalibration * factor))
+            }
+            if let dur = resultDuration, dur > 0, confirmed > 0 {
+                let measuredCycle = max(0.55, min(7.5, Double(dur) / Double(confirmed)))
+                tpl.medianCycleSeconds = (measuredCycle * 100).rounded() / 100
+                tpl.minCycleSeconds = max(0.45, (measuredCycle * 0.50 * 100).rounded() / 100)
+                tpl.maxCycleSeconds = min(8.5, (measuredCycle * 2.25 * 100).rounded() / 100)
+            }
+            tpl.updatedAt = Date()
+            BojiQ1PersonalTemplateStore.shared.upsert(tpl)
+            BojiSenseQualityCenter.shared.notifyQ1TemplateChanged()
+            BojiToastCenter.shared.show("\(BojiQ1ModelIdentity.shortTitle) 已写入个人发力指纹", detail: "\(selectedExercise) 已学 \(tpl.sampleCount) 组")
+        }
         if flywheel.collectionEnabled {
             flywheel.appendTryOutLabel(
                 exerciseName: selectedExercise,
                 family: BojiMotionFamily.infer(
                     exerciseName: selectedExercise,
-                    muscle: selectedExercise.contains("划船") ? "背" : (selectedExercise.contains("蹲") ? "腿" : "胸"),
+                    muscle: selectedExercise.contains("划船") || selectedExercise.contains("下拉") ? "背" : (selectedExercise.contains("蹲") ? "腿" : "胸"),
                     isCardio: false
                 ),
                 detectedReps: detected,

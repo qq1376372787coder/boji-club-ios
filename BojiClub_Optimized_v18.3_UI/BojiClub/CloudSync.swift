@@ -612,6 +612,10 @@ private struct CloudPartChange: Encodable {
 private struct CloudPartUploadRequest: Encodable { let parts: [CloudPartChange] }
 private struct CloudPartBegin: Encodable { let id: String; let base_revision: Int; let part_count: Int }
 private struct CloudPartAck: Decodable { let accepted: Int }
+private struct CloudPartCommitAck: Decodable {
+    let revision: Int
+    var media_cleanup_pending: Int?
+}
 
 struct CloudPartitionResponse {
     let http: AccountRawResponse
@@ -702,6 +706,11 @@ enum CloudPartitionClient {
             state: state,
             base: base
         ))
+        // BUILD219：没有任何分片实质变动时直接收敛，不空跑一次 uploads/commit 浪费 revision 与流量。
+        if prepared.partCount == 0 {
+            let envelope = CloudStateEnvelope(revision: baseRevision, state: state, unchanged: true, media_cleanup_pending: nil)
+            return CloudPartitionResponse(AccountRawResponse(statusCode: 200, data: Data()), envelope: envelope)
+        }
         let start = try await account.cloudRequest(path: "/me/sync/uploads", method: "POST", body: prepared.beginBody, expectedUserID: userID, deadline: deadline)
         try checked(start); guard start.statusCode == 200 else { return CloudPartitionResponse(start) }
         for batch in prepared.batches {
@@ -711,6 +720,12 @@ enum CloudPartitionClient {
         }
         let committed = try await account.cloudRequest(path: "/me/sync/uploads/" + id + "/commit", method: "POST", body: Data("{}".utf8), expectedUserID: userID, deadline: deadline)
         try checked(committed); guard committed.statusCode == 200 else { return CloudPartitionResponse(committed) }
+        // BUILD219：commit 走 base_revision 乐观锁事务，返回 200 和新 revision 即代表服务端已完整提交本批改动；
+        // 直接复用本机已提交快照，省掉 commit 后多余的全量 GET /me/sync + POST /me/sync/read 回读。
+        if let ack = try? JSONDecoder().decode(CloudPartCommitAck.self, from: committed.data), ack.revision > 0 {
+            let envelope = CloudStateEnvelope(revision: ack.revision, state: state, unchanged: false, media_cleanup_pending: ack.media_cleanup_pending)
+            return CloudPartitionResponse(committed, envelope: envelope)
+        }
         return try await read(account: account, userID: userID, knownRevision: nil, cache: cache, deadline: deadline)
     }
 }
@@ -765,6 +780,7 @@ struct CloudEncodedBatch: @unchecked Sendable {
 struct CloudUploadPrepareResult: @unchecked Sendable {
     let beginBody: Data
     let batches: [CloudEncodedBatch]
+    let partCount: Int
 }
 enum CloudBackgroundWork {
     static func decodeReadBatch(_ input: CloudReadBatchWork) async throws -> CloudReadBatchResult {
@@ -830,7 +846,7 @@ enum CloudBackgroundWork {
                 batches.append(CloudEncodedBatch(count: count, body: body))
                 index += count
             }
-            return CloudUploadPrepareResult(beginBody: begin, batches: batches)
+            return CloudUploadPrepareResult(beginBody: begin, batches: batches, partCount: changes.count)
         }
         return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
     }

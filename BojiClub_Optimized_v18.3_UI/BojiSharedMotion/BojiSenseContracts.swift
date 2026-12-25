@@ -1,6 +1,8 @@
 import Foundation
 
 /// 50Hz 腕部/耳机运动传感器原始帧（仅包含纯数值，不含位置或身份标识）。
+/// BOJI Q1.0 升级：支持重力单位向量 (gvx, gvy, gvz) 与四元数世界坐标系线性加速度 (wx, wy, wz)，
+/// 全部可选字段，旧版缓存与单元测试完全向后兼容。
 struct BojiSenseMotionSample: Codable, Equatable, Sendable {
     var t: TimeInterval
     var ax: Double
@@ -14,6 +16,14 @@ struct BojiSenseMotionSample: Codable, Equatable, Sendable {
     var ux: Double? = nil
     var uy: Double? = nil
     var uz: Double? = nil
+    /// BOJI Q1.0：归一化重力向量（设备坐标系，经左右手佩戴镜像归一化后，用于姿态指纹区分推举/卧推/弯举/划船）。
+    var gvx: Double? = nil
+    var gvy: Double? = nil
+    var gvz: Double? = nil
+    /// BOJI Q1.0：经四元数旋转到世界/重力对齐坐标系的线性加速度（wz 恒为真实竖直向上加速度）。
+    var wx: Double? = nil
+    var wy: Double? = nil
+    var wz: Double? = nil
 
     /// 优先使用去重力后的纯线性合加速度，避免手腕旋转时 1g 重力分量串入及全波整流倍频。
     var dynamicAccelMagnitude: Double {
@@ -32,8 +42,258 @@ struct BojiSenseMotionSample: Codable, Equatable, Sendable {
         return (ax, ay, az)
     }
 
+    /// BOJI Q1.0：优先返回世界/重力对齐坐标系下的线性加速度向量，手腕翻转不丢失空间方向。
+    var worldLinearAccelVector: (Double, Double, Double) {
+        if let wx, let wy, let wz {
+            return (wx, wy, wz)
+        }
+        return linearAccelVector
+    }
+
+    /// BOJI Q1.0：重力单位向量（若未显式传入且有 ux/uy/uz，则由 total - user 自动还原）。
+    var gravityVector: (Double, Double, Double)? {
+        if let gvx, let gvy, let gvz {
+            return (gvx, gvy, gvz)
+        }
+        if let ux, let uy, let uz {
+            let rx = ax - ux, ry = ay - uy, rz = az - uz
+            let n = sqrt(rx * rx + ry * ry + rz * rz)
+            if n > 0.25 { return (rx / n, ry / n, rz / n) }
+        }
+        return nil
+    }
+
+    /// BOJI Q1.0：真实竖直向上线性加速度分量（优先取世界系 wz，其次按 -dot(u, gravity) 投影）。
+    var verticalAccel: Double? {
+        if let wz { return wz }
+        if let ux, let uy, let uz, let g = gravityVector {
+            // CoreMotion 中重力指向地心 (-g)，因此与重力反向投影即为竖直向上加速度。
+            return -(ux * g.0 + uy * g.1 + uz * g.2)
+        }
+        return nil
+    }
+
     var gyroMagnitude: Double {
         sqrt(gx * gx + gy * gy + gz * gz)
+    }
+}
+
+/// BOJI Q1.0 运动坐标系变换内核：四元数旋转到重力对齐世界坐标系 + 左右手/表冠方向镜像归一化。
+enum BojiQ1MotionTransform {
+    /// 使用单位四元数 (qx, qy, qz, qw) 将设备系线性加速度旋转到世界坐标系（Z 轴竖直向上）。
+    static func rotateToWorld(
+        ux: Double, uy: Double, uz: Double,
+        qx: Double, qy: Double, qz: Double, qw: Double
+    ) -> (wx: Double, wy: Double, wz: Double) {
+        let tx = 2.0 * (qy * uz - qz * uy)
+        let ty = 2.0 * (qz * ux - qx * uz)
+        let tz = 2.0 * (qx * uy - qy * ux)
+        let wx = ux + qw * tx + (qy * tz - qz * ty)
+        let wy = uy + qw * ty + (qz * tx - qx * tz)
+        let wz = uz + qw * tz + (qx * ty - qy * tx)
+        return (wx, wy, wz)
+    }
+
+    /// 归一化设备系重力向量，并按右手佩戴做 X 轴镜像，确保左右手佩戴的姿态指纹一致。
+    static func normalizedGravity(gx: Double, gy: Double, gz: Double, isRightWrist: Bool) -> (Double, Double, Double) {
+        let len = max(1e-6, sqrt(gx * gx + gy * gy + gz * gz))
+        let signX = isRightWrist ? -1.0 : 1.0
+        return (signX * gx / len, gy / len, gz / len)
+    }
+}
+
+/// BOJI Q1.0 模型统一身份标识（iOS / watchOS 共用单一事实源）。
+enum BojiQ1ModelIdentity {
+    static let name = "BOJI Q1.0"
+    static let displayTitle = "BOJI Q1.0 动作识别模型"
+    static let shortTitle = "BOJI Q1.0"
+    static let engineVersion = "1.0.0"
+    static let archetypeCount = 32
+    static let capabilitiesSummary = "重力对齐坐标系  个人发力指纹自学习  末段掉速感知"
+}
+
+/// BOJI Q1.0 单动作个人熟悉度分级。
+enum BojiQ1FamiliarityLevel: Int, Codable, Equatable, Sendable {
+    case universal = 0
+    case learning = 1
+    case locked = 2
+
+    var title: String {
+        switch self {
+        case .universal: return "通用先验"
+        case .learning: return "学习中"
+        case .locked: return "专属指纹"
+        }
+    }
+}
+
+/// BOJI Q1.0 单动作端侧个人发力指纹模板（约 300B，支持手机与手表双向同步、完全离线推理）。
+struct BojiQ1PersonalTemplate: Codable, Equatable, Identifiable, Sendable {
+    var id: String { exerciseKey }
+    var exerciseKey: String
+    var exerciseName: String
+    var sampleCount: Int
+    /// 24 点归一化单次动作标准波形指纹（零均值、单位方差，用于同动作后续组 DTW/互相关匹配）。
+    var waveformSignature: [Double]
+    /// 3 维手腕重力均值单位向量 [gx, gy, gz]，用于验证发力姿态方向并抑制走动/看表误触。
+    var meanGravity: [Double]
+    /// 竖直做功占比（0...1），自动区分垂直推拉与水平推拉。
+    var verticalDominance: Double
+    /// 个人自然单次动作周期（秒）。
+    var medianCycleSeconds: Double
+    var minCycleSeconds: Double
+    var maxCycleSeconds: Double
+    /// 闭环自校准波峰显著性倍率（0.65...1.45）：用户调低次数自动抬高门槛，调高次数自动放宽门槛。
+    var prominenceCalibration: Double
+    var updatedAt: Date
+
+    var familiarity: BojiQ1FamiliarityLevel {
+        if sampleCount >= 3 { return .locked }
+        if sampleCount >= 1 { return .learning }
+        return .universal
+    }
+
+    var familiarityProgress: Double {
+        min(1.0, Double(sampleCount) / 3.0)
+    }
+
+    /// 结合个人发力指纹微调后的计次参数。
+    func calibratedParameters(from base: BojiRepCounterParameters) -> BojiRepCounterParameters {
+        var p = base.sanitized
+        let factor = max(0.65, min(1.45, prominenceCalibration))
+        p.prominenceRatio = max(0.16, min(0.62, p.prominenceRatio * factor))
+        if medianCycleSeconds >= 0.6 && medianCycleSeconds <= 6.5 {
+            p.minCycleSeconds = max(0.45, min(p.minCycleSeconds, medianCycleSeconds * 0.48))
+            p.maxCycleSeconds = max(p.maxCycleSeconds, min(8.5, medianCycleSeconds * 2.35))
+        }
+        return p.sanitized
+    }
+}
+
+/// BOJI Q1.0 动作统计与个人发力指纹统一键（位于 BojiSharedMotion/BojiSenseContracts，iOS / watchOS / 单测全 Target 共用）。
+enum BojiSenseExerciseKey {
+    /// 有动作库 id 用 id；没有（自定义动作、旧记录）用规整后的名字。
+    static func make(libraryID: String?, name: String) -> String {
+        if let libraryID, !libraryID.isEmpty { return "lib:" + libraryID }
+        return "name:" + normalize(name)
+    }
+
+    static func normalize(_ name: String) -> String {
+        String(name.lowercased().filter { $0.isLetter || $0.isNumber })
+    }
+}
+
+/// BOJI Q1.0 端侧个人发力指纹库（纯 Foundation，iOS 与 watchOS 共用，按账号隔离存储，离线毫秒级读写）。
+final class BojiQ1PersonalTemplateStore: @unchecked Sendable {
+    static let shared = BojiQ1PersonalTemplateStore()
+
+    private let lock = NSLock()
+    private let legacyStorageKey = "boji.q1.personalTemplates.v1"
+    private let maxTemplates = 96
+    private var activeOwnerID: Int? = nil
+    private var templatesByKey: [String: BojiQ1PersonalTemplate] = [:]
+
+    private init() {
+        loadLocked()
+    }
+
+    private func storageKey(for owner: Int?) -> String {
+        if let owner { return "boji.q1.personalTemplates.v1.\(owner)" }
+        return "boji.q1.personalTemplates.v1.guest"
+    }
+
+    /// 绑定当前登录账号（切换账号时自动隔离个人动作指纹，首次绑定非空账号时平滑迁移历史全局指纹）。
+    func bind(owner: Int?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard owner != activeOwnerID else { return }
+        activeOwnerID = owner
+        loadLocked()
+    }
+
+    private func loadLocked() {
+        let key = storageKey(for: activeOwnerID)
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([String: BojiQ1PersonalTemplate].self, from: data) {
+            templatesByKey = decoded
+            return
+        }
+        // 平滑迁移旧版未分账号键（仅迁移一次）
+        if let legacy = UserDefaults.standard.data(forKey: legacyStorageKey),
+           let decoded = try? JSONDecoder().decode([String: BojiQ1PersonalTemplate].self, from: legacy),
+           !decoded.isEmpty {
+            templatesByKey = decoded
+            UserDefaults.standard.set(legacy, forKey: key)
+            UserDefaults.standard.removeObject(forKey: legacyStorageKey)
+            return
+        }
+        templatesByKey = [:]
+    }
+
+    private func saveLocked() {
+        if templatesByKey.count > maxTemplates {
+            let keep = templatesByKey.values.sorted { $0.updatedAt > $1.updatedAt }.prefix(maxTemplates)
+            templatesByKey = Dictionary(uniqueKeysWithValues: keep.map { ($0.exerciseKey, $0) })
+        }
+        let key = storageKey(for: activeOwnerID)
+        if let data = try? JSONEncoder().encode(templatesByKey) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    func template(forKey key: String) -> BojiQ1PersonalTemplate? {
+        lock.lock()
+        defer { lock.unlock() }
+        return templatesByKey[key]
+    }
+
+    func template(libraryID: String?, exerciseName: String) -> BojiQ1PersonalTemplate? {
+        let key = BojiSenseExerciseKey.make(libraryID: libraryID, name: exerciseName)
+        if let hit = template(forKey: key) { return hit }
+        let fallbackKey = BojiSenseExerciseKey.make(libraryID: nil, name: exerciseName)
+        return fallbackKey == key ? nil : template(forKey: fallbackKey)
+    }
+
+    func allTemplates() -> [BojiQ1PersonalTemplate] {
+        lock.lock()
+        defer { lock.unlock() }
+        return templatesByKey.values.sorted {
+            if $0.sampleCount != $1.sampleCount { return $0.sampleCount > $1.sampleCount }
+            return $0.updatedAt > $1.updatedAt
+        }
+    }
+
+    var learnedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return templatesByKey.count
+    }
+
+    var lockedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return templatesByKey.values.filter { $0.familiarity == .locked }.count
+    }
+
+    func upsert(_ template: BojiQ1PersonalTemplate) {
+        lock.lock()
+        templatesByKey[template.exerciseKey] = template
+        saveLocked()
+        lock.unlock()
+    }
+
+    func remove(forKey key: String) {
+        lock.lock()
+        templatesByKey.removeValue(forKey: key)
+        saveLocked()
+        lock.unlock()
+    }
+
+    func removeAll() {
+        lock.lock()
+        templatesByKey.removeAll()
+        saveLocked()
+        lock.unlock()
     }
 }
 
@@ -464,6 +724,8 @@ struct BojiWatchExerciseItem: Codable, Identifiable, Equatable, Sendable {
     var senseTier: BojiSenseTier? = nil
     /// BUILD188 #10：这个动作的计次参数（服务端评测后按动作下发）。nil = 默认参数。
     var repCounterParameters: BojiRepCounterParameters? = nil
+    /// BOJI Q1.0：手机同步给手表的个人发力指纹模板（可选，旧版手机不带此字段）。
+    var q1Template: BojiQ1PersonalTemplate? = nil
     /// v13 #3：是否属于自重动作（用于区分「自重」与「未填重量 —」，避免非自重动作重量为 0 时误标「自重」）。
     var isBodyweight: Bool? = nil
     /// v13 #3：重量单位展示标签（例如 "kg"、"辅助 kg"、"附加 kg"）。nil 时默认按 "kg" 展示。
@@ -744,6 +1006,12 @@ struct BojiWatchSetEvent: Codable, Identifiable, Equatable, Sendable {
     /// watchResultWillFollow：手表之后还会不会回传整场结果（这场有记录才会）。没有的话手机当场清掉空占位。
     var watchRunEnded: Bool? = nil
     var watchResultWillFollow: Bool? = nil
+    /// BOJI Q1.0：本组末段掉速比例（0...1，例如 0.35 表示最后两下速度下降 35%）、近力竭标记、节律一致性与模型标识。
+    var velocityLossRatio: Double? = nil
+    var isNearFailure: Bool? = nil
+    var repConsistencyScore: Double? = nil
+    var modelTag: String? = nil
+    var usedPersonalTemplate: Bool? = nil
 }
 
 /// Phase 3：本地收集与 Create ML 训练飞轮的高置信度 50Hz IMU 样本包。
@@ -791,6 +1059,8 @@ struct BojiWatchTryOutMessage: Codable, Equatable, Sendable {
     var confidence: Double? = nil
     var failureReason: String? = nil
     var countdownValue: Int? = nil
+    /// BOJI Q1.0：体验校准完成后随结果回传给手机的个人发力指纹。
+    var learnedTemplate: BojiQ1PersonalTemplate? = nil
 }
 
 /// 支持视觉姿态计数的居家自重动作枚举。

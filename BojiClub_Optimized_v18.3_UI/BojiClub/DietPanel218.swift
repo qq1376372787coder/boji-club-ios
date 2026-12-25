@@ -760,7 +760,7 @@ private struct BojiDietPlanSquareCard: View {
                 } else {
                     cardBody(
                         statusText: "自由",
-                        statusTint: BojiColor.logoRibbon,
+                        statusTint: BojiColor.timerAccent,
                         dialSlot: nil,
                         dialPaused: false,
                         dialNow: nil,
@@ -843,9 +843,10 @@ private struct BojiDietPlanSquareCard: View {
                     Image(systemName: "arrow.right")
                         .font(.system(size: 11, weight: .bold))
                 }
-                .foregroundStyle(BojiColor.textPrimary)
+                .foregroundStyle(BojiColor.timerAccent)
                 .frame(maxWidth: .infinity, minHeight: 34)
-                .background(BojiColor.subtleSurface, in: Capsule())
+                .background(BojiColor.timerAccent.opacity(scheme == .dark ? 0.20 : 0.11), in: Capsule())
+                .overlay(Capsule().strokeBorder(BojiColor.timerAccent.opacity(0.32), lineWidth: 0.7))
             } else {
                 HStack(spacing: 4) {
                     Text(footerText)
@@ -1189,13 +1190,22 @@ struct WaterDay218: View {
                                             error = nil
                                         }
                                     } label: {
-                                        HStack(spacing: 10) {
+                                        HStack(spacing: 8) {
                                             Text(localLabel(cup))
                                                 .font(.system(size: 15, weight: .medium).monospacedDigit())
                                                 .foregroundStyle(BojiColor.textSecondary)
                                             Text("\(cup.ml) ml")
                                                 .font(.system(size: 15, weight: .semibold).monospacedDigit())
                                                 .foregroundStyle(BojiColor.textPrimary)
+                                            if let label = cup.sourceLabel, !label.isEmpty {
+                                                Text(label)
+                                                    .font(.system(size: 11.5, weight: .medium))
+                                                    .foregroundStyle(BojiColor.timerAccent)
+                                                    .lineLimit(1)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 3)
+                                                    .background(BojiColor.timerAccentSoft.opacity(0.16), in: Capsule())
+                                            }
                                             Image(systemName: "pencil")
                                                 .font(.system(size: 11, weight: .semibold))
                                                 .foregroundStyle(BojiColor.textTertiary)
@@ -1533,5 +1543,154 @@ struct DietHistory218: View {
         }
         .background(BojiColor.pageBackground.ignoresSafeArea())
         .navigationTitle("饮水与计划历史")
+    }
+}
+
+// MARK: - BUILD219：拍照 / 文字 / 语音记餐确认页共用的「同时计入今日饮水」原生联动组件
+
+struct MealHydrationLinkRow219: View {
+    let estimate: MealBeverageHydration219.Estimate
+    let hasRecentManualWater: Bool
+    @Binding var isEnabled: Bool
+    @Binding var customML: Int?
+    var isToday: Bool = true
+    var compact: Bool = false
+    var onLogWaterOnly: (() -> Void)? = nil
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var dayWord: String { isToday ? "今日" : "当日" }
+
+    private var activeML: Int {
+        max(10, min(5000, customML ?? estimate.effectiveML))
+    }
+
+    private var subtitleText: String {
+        if hasRecentManualWater && !isEnabled {
+            return "刚刚已记录过饮水，如需再计请开启"
+        }
+        return estimate.breakdownText
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "drop.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(isEnabled ? BojiColor.timerAccent : BojiColor.textTertiary)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        (isEnabled ? BojiColor.timerAccentSoft : BojiColor.textPrimary)
+                            .opacity(scheme == .dark ? 0.20 : 0.12),
+                        in: Circle()
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("同时计入\(dayWord)饮水")
+                        .font(.system(size: compact ? 14 : 15, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                    Text(subtitleText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(BojiColor.textSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                Menu {
+                    Section("调整计入饮水量（当前 \(activeML) ml）") {
+                        Button("增加 50 ml（\(min(5000, activeML + 50)) ml）") {
+                            BojiHaptics.selection()
+                            customML = min(5000, activeML + 50)
+                            isEnabled = true
+                        }
+                        if activeML > 50 {
+                            Button("减少 50 ml（\(max(10, activeML - 50)) ml）") {
+                                BojiHaptics.selection()
+                                customML = max(10, activeML - 50)
+                                isEnabled = true
+                            }
+                        }
+                    }
+                    Section("常用杯量") {
+                        ForEach([150, 250, 300, 350, 450, 500], id: \.self) { val in
+                            Button {
+                                BojiHaptics.selection()
+                                customML = val
+                                isEnabled = true
+                            } label: {
+                                if activeML == val {
+                                    Label("\(val) ml", systemImage: "checkmark")
+                                } else {
+                                    Text("\(val) ml")
+                                }
+                            }
+                        }
+                    }
+                    if customML != nil {
+                        Divider()
+                        Button("恢复折算建议值（\(estimate.effectiveML) ml）") {
+                            BojiHaptics.selection()
+                            customML = nil
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("+\(activeML) ml")
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .opacity(0.65)
+                    }
+                    .foregroundStyle(isEnabled ? BojiColor.timerAccent : BojiColor.textSecondary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(
+                        isEnabled
+                            ? BojiColor.timerAccentSoft.opacity(scheme == .dark ? 0.22 : 0.16)
+                            : BojiColor.subtleSurface,
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(isEnabled ? BojiColor.timerAccent.opacity(0.42) : Color.clear, lineWidth: 1)
+                    )
+                }
+                .accessibilityLabel("调整计入饮水量，当前 \(activeML) 毫升")
+
+                Toggle("同时计入\(dayWord)饮水", isOn: $isEnabled)
+                    .labelsHidden()
+                    .fixedSize()
+            }
+
+            if estimate.isPureWaterOnly, let onLogWaterOnly {
+                Button {
+                    BojiHaptics.selection()
+                    onLogWaterOnly()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "drop.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("仅记入\(dayWord)饮水 +\(activeML) ml（不占餐食时间轴）")
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(BojiColor.timerAccent)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 38)
+                    .background(BojiColor.timerAccentSoft.opacity(scheme == .dark ? 0.20 : 0.14), in: Capsule())
+                    .overlay(Capsule().strokeBorder(BojiColor.timerAccent.opacity(0.38), lineWidth: 1))
+                }
+                .buttonStyle(.bojiTap)
+            }
+        }
+        .padding(compact ? 12 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: compact ? 18 : 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: compact ? 18 : 22, style: .continuous)
+                .strokeBorder(BojiColor.outline, lineWidth: 0.5)
+        )
     }
 }

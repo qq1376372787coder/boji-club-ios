@@ -451,6 +451,7 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
 
     func syncPlan(from store: AppStore, on date: Date, endingBlock: Bool = false) {
         self.boundStore = store
+        BojiQ1PersonalTemplateStore.shared.bind(owner: store.editingAccountID)
         reloadProcessedEventsIfNeeded()
         flushUnresolvedEvents()
         let dateKey = ClubDates.key(date)
@@ -585,7 +586,8 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
 
     private func watchItems(
         _ exercises: [Exercise], store: AppStore, date: Date, defaultRest: Int,
-        smartRestEnabled: Bool, quality: BojiSenseQualityCenter
+        smartRestEnabled: Bool, quality: BojiSenseQualityCenter,
+        includeQ1Templates: Bool = true
     ) -> [BojiWatchExerciseItem] {
         exercises.map { ex in
             let resolution = quality.resolve(ex)
@@ -637,6 +639,9 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
                 motionFamily: BojiMotionFamily.infer(exerciseName: ex.displayName, muscle: ex.muscle, isCardio: ex.isCardioExercise),
                 senseTier: resolution.tier,
                 repCounterParameters: resolution.parameters,
+                q1Template: includeQ1Templates
+                    ? BojiQ1PersonalTemplateStore.shared.template(libraryID: ex.libraryID, exerciseName: ex.displayName)
+                    : nil,
                 isBodyweight: isGenuineBodyweight,
                 weightUnitLabel: ex.weightColumnLabel,
                 setTargets: ex.sets.map { set in
@@ -678,7 +683,7 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
                 }
             guard !exercises.isEmpty else { continue }
             templates.append(BojiWatchTemplate(id: pack.id, name: pack.draft.title,
-                exercises: watchItems(exercises, store: store, date: date, defaultRest: rest, smartRestEnabled: smart, quality: quality)))
+                exercises: watchItems(exercises, store: store, date: date, defaultRest: rest, smartRestEnabled: smart, quality: quality, includeQ1Templates: false)))
             if templates.count == 12 { break }
         }
         return templates
@@ -1297,6 +1302,26 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
             // 不该因此恒为 0——用事件里用户确认的原始次数，避免 Create ML 数据集失真。
             confirmedReps: event.reps
         )
+        // BOJI Q1.0：把手表确认/微调的真实波形同步沉淀到手机端个人发力指纹库，实现跨场次越练越准。
+        if !samples.isEmpty, event.reps > 0 {
+            let exModel = store.log(for: date).trainingLog.exercises.first(where: { $0.id == event.exerciseID })
+            let exKey = BojiSenseExerciseKey.make(libraryID: exModel?.libraryID, name: exerciseName)
+            let prevTpl = BojiQ1PersonalTemplateStore.shared.template(forKey: exKey)
+            if let learned = BojiQ1PersonalTemplateExtractor.extract(
+                from: samples,
+                confirmedReps: event.reps,
+                detectedReps: event.detectedReps,
+                exerciseKey: exKey,
+                exerciseName: exerciseName,
+                existing: prevTpl
+            ) {
+                BojiQ1PersonalTemplateStore.shared.upsert(learned)
+                BojiSenseQualityCenter.shared.notifyQ1TemplateChanged()
+                if event.kind == .adjustedSet {
+                    BojiToastCenter.shared.show("\(BojiQ1ModelIdentity.shortTitle) 已记住你的节奏", detail: "\(exerciseName) 下组更准")
+                }
+            }
+        }
         let exRest: Int = {
             let defaultRest = UserDefaults.standard.object(forKey: "training.rest.seconds") as? Int ?? 60
             guard let ex = store.log(for: date).trainingLog.exercises.first(where: { $0.id == event.exerciseID }) else { return defaultRest }

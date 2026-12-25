@@ -815,6 +815,14 @@ struct ClubWorkoutSummaryView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
+            .padding(.bottom, b180SegmentPinned ? 10 : 0)
+            .background {
+                if b180SegmentPinned {
+                    BojiProgressiveTopFade()
+                        .padding(.bottom, -12)
+                        .transition(.opacity)
+                }
+            }
             .animation(.spring(response: 0.3, dampingFraction: 0.86), value: b180SegmentPinned)
             .onPreferenceChange(B180SummaryTopBarMaxYKey.self) { maxY in
                 if abs(maxY - b180TopBarMaxY) > 0.5 { b180TopBarMaxY = maxY }

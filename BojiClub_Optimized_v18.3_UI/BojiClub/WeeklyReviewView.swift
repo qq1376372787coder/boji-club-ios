@@ -67,6 +67,7 @@ struct WeeklyReviewHistoryDetail: View {
             }
         }
         .sheet(item: $shareDraft) { ShareCardPreview(draft: $0) }
+        .modifier(SoftTopScrollEdge())
         .onAppear { if ownerID == nil { ownerID = store.editingAccountID } }
         .bojiOnChange(of: store.editingAccountID) { _, id in if id != ownerID { shareDraft = nil; dismiss() } }
     }
@@ -80,7 +81,35 @@ struct WeeklyReviewHistoryDetail: View {
             } header: {
                 BojiReportSectionNavBar(tabs: Self.sectionTabs, selection: $selectedTab)
                     .padding(.vertical, 4)
-                    .background(Color.appBackground.opacity(0.92))
+                    .background {
+                        ZStack {
+                            Rectangle()
+                                .fill(.ultraThinMaterial)
+                                .mask(
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: .black, location: 0.0),
+                                            .init(color: .black, location: 0.72),
+                                            .init(color: .clear, location: 1.0)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color.appBackground.opacity(0.84), location: 0.0),
+                                    .init(color: Color.appBackground.opacity(0.54), location: 0.72),
+                                    .init(color: Color.appBackground.opacity(0.0), location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        }
+                        .padding(.horizontal, -16)
+                        .padding(.bottom, -8)
+                        .allowsHitTesting(false)
+                    }
             }
 
             if selectedTab == "all" || selectedTab == "overview" {

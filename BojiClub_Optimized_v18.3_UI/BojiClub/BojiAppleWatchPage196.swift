@@ -27,17 +27,23 @@ struct BojiAppleWatchPage196: View {
     @EnvironmentObject private var account: AccountService
     @ObservedObject private var quality = BojiSenseQualityCenter.shared
     @State private var confirmReset: BojiSenseExerciseStats?
+    @State private var confirmResetTemplate: BojiQ1PersonalTemplate?
     @State private var showWatchInstallGuide = false
     @State private var showHealthConnectGuide = false
     @AppStorage(BojiExternalWorkouts.autoImportEnabledKey) private var autoImportExternalWorkouts = false
 
     private var connected: Bool { watchSync.isPaired && watchSync.isWatchAppInstalled }
 
+    private var q1Templates: [BojiQ1PersonalTemplate] {
+        _ = quality.q1TemplateRevision
+        return BojiQ1PersonalTemplateStore.shared.allTemplates()
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 BojiStatusHero(title: connected ? "Apple Watch 已就绪" : "连上 Apple Watch",
-                               subtitle: connected ? "手机放柜子里也能练，做完一组手表轻震提示确认。" : "配对手表并安装薄肌俱乐部 Watch 端，就能在腕上记组。") {
+                               subtitle: connected ? "搭载 \(BojiQ1ModelIdentity.displayTitle)，手机放柜子里也能在腕上精准记组。" : "配对手表并安装薄肌俱乐部 Watch 端，开启 \(BojiQ1ModelIdentity.shortTitle) 自动识别。") {
                     BojiOrbitArt(center: "applewatch", satellites: ["iphone", "heart.fill", "figure.strengthtraining.traditional", "airpodspro"], tint: BojiColor.textPrimary)
                 }
                 VStack(spacing: 0) {
@@ -62,9 +68,12 @@ struct BojiAppleWatchPage196: View {
                     .padding(.top, -12)
                 }
 
+                bojiQ1ModelSection
+                bojiQ1PersonalTemplatesSection
+
                 section("训练时") {
-                    ClubListToggleRow(symbol: "applewatch.radiowaves.left.and.right", title: "自动识别组数",
-                                      subtitle: "做完一组停稳后，手表轻震提示确认", isOn: $watchSync.autoDetectEnabled)
+                    ClubListToggleRow(symbol: "waveform.path.ecg", title: "\(BojiQ1ModelIdentity.shortTitle) 自动识别组数",
+                                      subtitle: "做完一组停稳后，手表轻震提示确认与掉速评估", isOn: $watchSync.autoDetectEnabled)
                         .bojiOnChange(of: watchSync.autoDetectEnabled) { _, _ in watchSync.syncPlan(from: store, on: Date()) }
                     AppListHairline()
                     ClubListToggleRow(symbol: "applewatch.and.arrow.forward", title: "手机开练时自动启动手表",
@@ -148,7 +157,7 @@ struct BojiAppleWatchPage196: View {
                 }
 
                 section("了解更多") {
-                    ClubListNavRow(symbol: "list.bullet.rectangle.portrait", title: "支持的动作", statusText: "自动计次 / 自动分组") {
+                    ClubListNavRow(symbol: "list.bullet.rectangle.portrait", title: "支持的动作与分级", statusText: "三档分级") {
                         BojiSenseSupportedExercisesView()
                     }
                     AppListHairline()
@@ -160,7 +169,7 @@ struct BojiAppleWatchPage196: View {
                         BojiAppleWatchGuideView()
                     }
                     AppListHairline()
-                    ClubListNavRow(symbol: "hand.tap", title: "体验一下", statusText: "试一试") {
+                    ClubListNavRow(symbol: "scope", title: "10 秒校准动作指纹", statusText: BojiQ1ModelIdentity.shortTitle) {
                         BojiSenseTryOutView()
                     }
                 }
@@ -174,8 +183,7 @@ struct BojiAppleWatchPage196: View {
         .background(Color.appBackground.ignoresSafeArea())
         .navigationTitle("Apple Watch")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarBackground(Color.appBackground.opacity(0.94), for: .navigationBar)
+        .modifier(SoftTopScrollEdge())
         .sheet(isPresented: $showWatchInstallGuide) { BojiWatchInstallGuideSheet() }
         .sheet(isPresented: $showHealthConnectGuide) { BojiHealthConnectSheet() }
         .onAppear {
@@ -190,8 +198,177 @@ struct BojiAppleWatchPage196: View {
             }
             Button("取消", role: .cancel) { confirmReset = nil }
         } message: {
-            Text("之前的记录不再用来调整这个动作的识别方式（比如你换了戴法）。")
+            Text("之前的记录与 \(BojiQ1ModelIdentity.shortTitle) 发力指纹都会重置，下次做组重新学习。")
         }
+        .confirmationDialog("清除这个动作的发力指纹？", isPresented: Binding(get: { confirmResetTemplate != nil }, set: { if !$0 { confirmResetTemplate = nil } }), titleVisibility: .visible) {
+            Button("清除并重新学习", role: .destructive) {
+                if let key = confirmResetTemplate?.exerciseKey {
+                    quality.resetQ1Template(key: key)
+                    watchSync.syncPlan(from: store, on: Date())
+                }
+                confirmResetTemplate = nil
+            }
+            Button("取消", role: .cancel) { confirmResetTemplate = nil }
+        } message: {
+            Text("清除后，\(BojiQ1ModelIdentity.shortTitle) 将回退到通用生物力学先验，下一次确认组会自动重新记录你的发力节奏。")
+        }
+    }
+
+    // MARK: - BOJI Q1.0 模型引擎状态卡与个人发力指纹
+
+    private var bojiQ1ModelSection: some View {
+        let templates = q1Templates
+        let lockedCount = templates.filter { $0.familiarity == .locked }.count
+        let ruleVersionText = quality.remoteRules.map { "规则 v\($0.version)" } ?? "内置基准"
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                BojiSectionLabel(title: "动作识别模型")
+                Text(BojiQ1ModelIdentity.shortTitle)
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(BojiColor.timerAccent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(BojiColor.timerAccent.opacity(0.14), in: Capsule())
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(BojiColor.timerAccent.opacity(0.14))
+                            .frame(width: 42, height: 42)
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(BojiColor.timerAccent)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(BojiQ1ModelIdentity.displayTitle)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(BojiColor.textPrimary)
+                            Circle()
+                                .fill(BojiSemantic.success)
+                                .frame(width: 6, height: 6)
+                            Text("端侧离线")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(BojiSemantic.success)
+                        }
+                        Text(BojiQ1ModelIdentity.capabilitiesSummary)
+                            .font(.caption)
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .lineLimit(2)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    q1MetricTile(title: "模型版本", value: "Q1.0", footnote: ruleVersionText)
+                    q1MetricTile(title: "个人指纹", value: "\(templates.count) 个", footnote: lockedCount > 0 ? "\(lockedCount) 个专属锁定" : "练完自动学习")
+                    q1MetricTile(title: "动作覆盖", value: "\(BojiQ1ModelIdentity.archetypeCount) 原型", footnote: "50Hz 零延迟")
+                }
+
+                NavigationLink {
+                    BojiSenseTryOutView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "scope")
+                            .font(.subheadline.weight(.semibold))
+                        Text("10 秒教 \(BojiQ1ModelIdentity.shortTitle) 认识你的发力习惯")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(BojiColor.timerAccent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(BojiColor.timerAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.bojiTap)
+            }
+            .padding(16)
+            .bojiDS3Card()
+            Text("所有 50Hz 传感器推理与发力指纹均在手表和手机本地完成。每当你确认或微调次数，\(BojiQ1ModelIdentity.shortTitle) 会自动吸收你的重力朝向与发力节律，后续组数越练越准，并把末段掉速信号同步给 Club AI 日报。")
+                .font(.footnote)
+                .foregroundStyle(BojiColor.textTertiary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func q1MetricTile(title: String, value: String, footnote: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(BojiColor.textTertiary)
+            Text(value)
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(BojiColor.textPrimary)
+                .lineLimit(1)
+            Text(footnote)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(BojiColor.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(BojiColor.subtleSurface.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var bojiQ1PersonalTemplatesSection: some View {
+        let templates = q1Templates
+        if !templates.isEmpty {
+            section("已学习的个人动作指纹", badge: "\(templates.count) 个", footer: "长按任意动作可清除发力指纹并重新学习。每次确认 3 组后即可锁定专属指纹。") {
+                let shown = Array(templates.prefix(6))
+                ForEach(Array(shown.enumerated()), id: \.element.id) { idx, tpl in
+                    q1TemplateRow(tpl)
+                    if idx < shown.count - 1 { AppListHairline() }
+                }
+            }
+        }
+    }
+
+    private func q1TemplateRow(_ tpl: BojiQ1PersonalTemplate) -> some View {
+        let tint: Color = tpl.familiarity == .locked ? BojiColor.timerAccent : BojiColor.textSecondary
+        return HStack(alignment: .center, spacing: ListMetrics.iconTitleSpacing) {
+            ZStack {
+                Circle()
+                    .stroke(BojiColor.subtleSurface, lineWidth: 2.5)
+                Circle()
+                    .trim(from: 0, to: tpl.familiarityProgress)
+                    .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 22, height: 22)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(tpl.exerciseName)
+                    .font(.body)
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .lineLimit(1)
+                Text(String(format: "已学 %d 组  均 %.1fs/次", tpl.sampleCount, tpl.medianCycleSeconds))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(BojiColor.textTertiary)
+            }
+            Spacer(minLength: 8)
+            Text(tpl.familiarity.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(tint.opacity(0.12), in: Capsule())
+        }
+        .padding(.horizontal, ListMetrics.horizontalPadding)
+        .frame(minHeight: 58)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("清除并重新学习", role: .destructive) {
+                confirmResetTemplate = tpl
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func section<Content: View>(_ title: String, badge: String? = nil, footer: String? = nil, @ViewBuilder content: @escaping () -> Content) -> some View {

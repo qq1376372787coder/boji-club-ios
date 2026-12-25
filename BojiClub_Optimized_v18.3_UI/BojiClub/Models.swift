@@ -400,6 +400,11 @@ struct TrainingSet: Identifiable, Codable, Equatable {
     var completedAt: Date? = nil
     var actualRestSeconds: Int? = nil
     var activeWorkSeconds: Int? = nil
+    // BOJI Q1.0：端侧模型测得的单次节奏、VBT 末段掉速比例、近力竭标记与节律一致性（可选字段，100% 兼容历史存档）。
+    var tempoSecondsPerRep: Double? = nil
+    var velocityLossRatio: Double? = nil
+    var isNearFailure: Bool? = nil
+    var repConsistencyScore: Double? = nil
     func shouldApplyWatchResult(_ event: BojiWatchSetEvent) -> Bool {
         guard validCompletion else { return true }
         guard isSplitSides, let target = event.actualTarget, target.isSplit else { return false }
@@ -444,6 +449,18 @@ struct TrainingSet: Identifiable, Codable, Equatable {
         }
         if let restOnly = Self.resolvedWatchRestSeconds(from: event, activeWorkSeconds: activeWorkSeconds) {
             actualRestSeconds = restOnly
+        }
+        if let tempo = event.tempoSecondsPerRep, tempo.isFinite, tempo > 0 {
+            tempoSecondsPerRep = (tempo * 10).rounded() / 10
+        }
+        if let vl = event.velocityLossRatio, vl.isFinite, vl >= 0 {
+            velocityLossRatio = min(0.95, max(0, (vl * 100).rounded() / 100))
+        }
+        if let near = event.isNearFailure {
+            isNearFailure = near
+        }
+        if let cons = event.repConsistencyScore, cons.isFinite, cons >= 0 {
+            repConsistencyScore = min(1.0, max(0, (cons * 100).rounded() / 100))
         }
     }
 

@@ -1039,6 +1039,12 @@ struct WatchMotionDetectorOutput: Equatable, Sendable {
     var repConfidence: Double? = nil
     var tempoSecondsPerRep: Double? = nil
     var liveDetectedReps: Int? = nil
+    /// BOJI Q1.0：VBT 末段掉速比例、近力竭标记、节律一致性与个人模板命中标记。
+    var velocityLossRatio: Double? = nil
+    var isNearFailure: Bool = false
+    var repConsistencyScore: Double? = nil
+    var usedPersonalTemplate: Bool = false
+    var modelTag: String = BojiQ1ModelIdentity.shortTitle
 }
 
 final class WatchSetMotionDetector {
@@ -1066,8 +1072,9 @@ final class WatchSetMotionDetector {
     private(set) var phase: WatchMotionDetectorOutput.Phase = .idle
     private var classifier: BojiMotionFamilyClassifier
     private let repCounter: BojiRepCounter
-    /// BUILD188 #10：可选的分段模型（没有模型文件时为 nil 或不可用，完全走原来的规则）。
-    private let segmenter: BojiSetSegmenter?
+    private let personalTemplate: BojiQ1PersonalTemplate?
+    /// BUILD188 #10 + BOJI Q1.0：分段模型（有 Core ML 时优先 Core ML，否则启用 Q1.0 物理抗干扰门控）。
+    private let segmenter: BojiSetSegmenter
     private var lastSegmentProbability: Double?
 
     // 降低手表功耗：每 25 样本 (0.5 秒) 执行一次 CoreML 分类推理
@@ -1094,7 +1101,8 @@ final class WatchSetMotionDetector {
         genericFallbackEnabled: Bool = false,
         classifier: BojiMotionFamilyClassifier = BojiMotionFamilyClassifier(),
         repCounterParameters: BojiRepCounterParameters = .standard,
-        segmenter: BojiSetSegmenter? = nil
+        segmenter: BojiSetSegmenter? = nil,
+        personalTemplate: BojiQ1PersonalTemplate? = nil
     ) {
         self.expectedFamily = expectedFamily
         self.sampleRateHz = sampleRateHz
@@ -1102,8 +1110,9 @@ final class WatchSetMotionDetector {
         self.stopStillnessSeconds = stopStillnessSeconds
         self.genericFallbackEnabled = genericFallbackEnabled
         self.classifier = classifier
-        self.repCounter = BojiRepCounter(parameters: repCounterParameters)
-        self.segmenter = (segmenter?.isAvailable == true) ? segmenter : nil
+        self.personalTemplate = personalTemplate
+        self.repCounter = BojiRepCounter(parameters: repCounterParameters, personalTemplate: personalTemplate)
+        self.segmenter = segmenter ?? BojiSetSegmenter()
     }
 
     /// BUILD169：按本组节奏自适应的「停稳多久算结束」。慢节奏、顶端停顿久的动作不再被切成两组。
@@ -1161,7 +1170,11 @@ final class WatchSetMotionDetector {
         // 每 0.5s (25 样本) 评估一次分类与双窗有符号自相关，兼顾快速开组与慢速离心
         if sampleCounter % 25 == 0 || cachedClassification == nil {
             let classWindow = Array(ringBuffer.suffix(classificationWindow))
-            cachedClassification = classifier.classify(samples: classWindow, expectedFamily: expectedFamily)
+            cachedClassification = classifier.classify(
+                samples: classWindow,
+                expectedFamily: expectedFamily,
+                personalTemplate: personalTemplate
+            )
 
             let longWindow = Array(ringBuffer.suffix(min(ringBuffer.count, periodicityWindow)))
             var bestScore = computePeriodicityScore(longWindow)
@@ -1170,7 +1183,11 @@ final class WatchSetMotionDetector {
                 bestScore = max(bestScore, computePeriodicityScore(shortWindow))
             }
             lastPeriodicScore = bestScore
-            lastSegmentProbability = segmenter?.activeProbability(classWindow)
+            lastSegmentProbability = segmenter.q1ActivityProbability(
+                classWindow,
+                expectedFamily: expectedFamily,
+                personalTemplate: personalTemplate
+            )
         }
 
         let classification = cachedClassification ?? BojiMotionClassificationResult(family: expectedFamily, confidence: 0.5, usedCoreML: false)
@@ -1291,7 +1308,12 @@ final class WatchSetMotionDetector {
                         detectedReps: repResult.reps > 0 ? repResult.reps : nil,
                         repConfidence: repResult.confidence,
                         tempoSecondsPerRep: repResult.tempoSecondsPerRep,
-                        liveDetectedReps: repResult.reps > 0 ? repResult.reps : nil
+                        liveDetectedReps: repResult.reps > 0 ? repResult.reps : nil,
+                        velocityLossRatio: repResult.velocityLossRatio,
+                        isNearFailure: repResult.isNearFailure,
+                        repConsistencyScore: repResult.consistencyScore,
+                        usedPersonalTemplate: repResult.usedPersonalTemplate,
+                        modelTag: BojiQ1ModelIdentity.shortTitle
                     )
                 } else {
                     // 运动时间不够 → 当作干扰，不产生记录
@@ -1363,8 +1385,8 @@ final class WatchSetMotionDetector {
         for i in stride(from: 0, to: window.count - 1, by: 2) {
             let a = window[i]
             let b = window[i + 1]
-            let la = a.linearAccelVector
-            let lb = b.linearAccelVector
+            let la = a.worldLinearAccelVector
+            let lb = b.worldLinearAccelVector
             linVecs.append(((la.0 + lb.0) * 0.5, (la.1 + lb.1) * 0.5, (la.2 + lb.2) * 0.5))
             gyroVecs.append(((a.gx + b.gx) * 0.5, (a.gy + b.gy) * 0.5, (a.gz + b.gz) * 0.5))
         }

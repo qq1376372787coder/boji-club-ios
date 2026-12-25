@@ -573,8 +573,7 @@ struct WorkoutFinishReview125: View {
     // 版式：大标题 → 一行三个大数字（用时 / 组数 / 容量）→ 动作状态行（同 iCloud 页「资源服务器 ✓」）→ 底部「按住结束」。
     // 按住结束后不放彩纸，直接进完成页的训练小票。
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
+        ZStack(alignment: .top) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     header
@@ -583,7 +582,7 @@ struct WorkoutFinishReview125: View {
                     if !exercises.isEmpty { exerciseRows }
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 4)
+                .padding(.top, 64)
                 .padding(.bottom, 24)
             }
             .scrollIndicators(.hidden)
@@ -593,6 +592,13 @@ struct WorkoutFinishReview125: View {
                     showDurationEditor = true
                 }
             }
+
+            topBar
+                .padding(.bottom, 10)
+                .background {
+                    BojiProgressiveTopFade()
+                        .padding(.bottom, -10)
+                }
         }
         .background(Color.appBackground.ignoresSafeArea())
     }

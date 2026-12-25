@@ -35,6 +35,11 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         var tier: BojiSenseTier = .autoSet
         /// v17 P2-02：在动作识别完成瞬间锁定的「上一组结束 → 本组完成」总间隔秒数，防止延迟点确认把等待时间算进休息。
         var interSetIntervalSeconds: Int? = nil
+        /// BOJI Q1.0：末段掉速比例、近力竭标记、节律一致性与个人模板命中状态。
+        var velocityLossRatio: Double? = nil
+        var isNearFailure: Bool = false
+        var repConsistencyScore: Double? = nil
+        var usedPersonalTemplate: Bool = false
     }
 
     enum TryOutPhase: Equatable {
@@ -1446,9 +1451,34 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             restTotalSeconds: restSec,
             workoutSessionID: activeLiveSessionID,
             ownerID: plan?.ownerID,
-            workoutStartedAt: wristWorkout?.startedAt
+            workoutStartedAt: wristWorkout?.startedAt,
+            velocityLossRatio: item.velocityLossRatio,
+            isNearFailure: item.isNearFailure ? true : nil,
+            repConsistencyScore: item.repConsistencyScore,
+            modelTag: BojiQ1ModelIdentity.shortTitle,
+            usedPersonalTemplate: item.usedPersonalTemplate ? true : nil
         )
         guard registerCompletedSet(event, samples: item.imuWindow) else { return }
+        // BOJI Q1.0 端侧闭环学习：确认或微调次数后立即更新本动作个人发力指纹，下一组即刻生效。
+        let exKey = BojiSenseExerciseKey.make(libraryID: item.exercise.libraryID, name: item.exercise.name)
+        let prevTemplate = resolvedQ1Template(for: item.exercise)
+        if let learned = BojiQ1PersonalTemplateExtractor.extract(
+            from: item.imuWindow,
+            confirmedReps: item.reps,
+            detectedReps: item.detectedReps,
+            exerciseKey: exKey,
+            exerciseName: item.exercise.name,
+            existing: prevTemplate
+        ) {
+            BojiQ1PersonalTemplateStore.shared.upsert(learned)
+            // 立即热刷新内存中的检测器，确保 0 秒休息、跳过休息或提前开练下一组时第 2 组即刻应用刚学到的个人指纹。
+            rebuildDetector()
+            if item.reps != item.proposedReps {
+                showWristNotice("\(BojiQ1ModelIdentity.shortTitle) 已记住你的节奏，下组更准")
+            } else if prevTemplate?.familiarity != .locked && learned.familiarity == .locked {
+                showWristNotice("\(BojiQ1ModelIdentity.shortTitle) 已锁定本动作专属指纹")
+            }
+        }
         pendingConfirm = nil
         queuedConfirmationCount = pendingQueue.count
         showNextPendingIfAny()
@@ -1704,35 +1734,69 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         }
     }
 
+    private nonisolated static func makeQ1Sample(from motion: CMDeviceMotion, isRightWrist: Bool) -> BojiSenseMotionSample {
+        let g = BojiQ1MotionTransform.normalizedGravity(
+            gx: motion.gravity.x,
+            gy: motion.gravity.y,
+            gz: motion.gravity.z,
+            isRightWrist: isRightWrist
+        )
+        let q = motion.attitude.quaternion
+        let w = BojiQ1MotionTransform.rotateToWorld(
+            ux: motion.userAcceleration.x,
+            uy: motion.userAcceleration.y,
+            uz: motion.userAcceleration.z,
+            qx: q.x, qy: q.y, qz: q.z, qw: q.w
+        )
+        return BojiSenseMotionSample(
+            t: motion.timestamp,
+            ax: motion.userAcceleration.x + motion.gravity.x,
+            ay: motion.userAcceleration.y + motion.gravity.y,
+            az: motion.userAcceleration.z + motion.gravity.z,
+            gx: motion.rotationRate.x,
+            gy: motion.rotationRate.y,
+            gz: motion.rotationRate.z,
+            ux: motion.userAcceleration.x,
+            uy: motion.userAcceleration.y,
+            uz: motion.userAcceleration.z,
+            gvx: g.0, gvy: g.1, gvz: g.2,
+            wx: w.wx, wy: w.wy, wz: w.wz
+        )
+    }
+
+    private func resolvedQ1Template(for exercise: BojiWatchExerciseItem?) -> BojiQ1PersonalTemplate? {
+        guard let exercise else { return nil }
+        let local = BojiQ1PersonalTemplateStore.shared.template(libraryID: exercise.libraryID, exerciseName: exercise.name)
+        let synced = exercise.q1Template
+        switch (local, synced) {
+        case let (l?, s?): return l.updatedAt >= s.updatedAt ? l : s
+        case let (l?, nil): return l
+        case let (nil, s?): return s
+        case (nil, nil): return nil
+        }
+    }
+
     private func startTryOutMotion(family: BojiMotionFamily) {
+        let tpl = BojiQ1PersonalTemplateStore.shared.template(libraryID: nil, exerciseName: tryOutExerciseName)
         tryOutDetector = WatchSetMotionDetector(
             expectedFamily: family,
             sampleRateHz: 50,
             minActiveSeconds: 3,
             stopStillnessSeconds: 2.0,
             genericFallbackEnabled: true,
-            classifier: classifier
+            classifier: classifier,
+            personalTemplate: tpl
         )
         ensureTryOutWorkoutSession()
         guard motionManager.isDeviceMotionAvailable else {
             finishTryOut(success: false, reason: "permission")
             return
         }
+        let isRightWrist = WKInterfaceDevice.current().wristLocation == .right
         motionManager.deviceMotionUpdateInterval = 1.0 / 50.0
         motionManager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, _ in
             guard let self, let motion else { return }
-            let sample = BojiSenseMotionSample(
-                t: motion.timestamp,
-                ax: motion.userAcceleration.x + motion.gravity.x,
-                ay: motion.userAcceleration.y + motion.gravity.y,
-                az: motion.userAcceleration.z + motion.gravity.z,
-                gx: motion.rotationRate.x,
-                gy: motion.rotationRate.y,
-                gz: motion.rotationRate.z,
-                ux: motion.userAcceleration.x,
-                uy: motion.userAcceleration.y,
-                uz: motion.userAcceleration.z
-            )
+            let sample = Self.makeQ1Sample(from: motion, isRightWrist: isRightWrist)
             self.imuLock.lock()
             self.tryOutSamples.append(sample)
             if self.tryOutSamples.count > 2000 {
@@ -1745,7 +1809,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             let liveCount: Int = {
                 if let reps { return reps }
                 guard shouldEstimate, self.tryOutSamples.count >= 50 else { return -1 }
-                return BojiRepCounter().countReps(samples: self.tryOutSamples, sampleRateHz: 50).reps
+                return BojiRepCounter(personalTemplate: tpl).countReps(samples: self.tryOutSamples, sampleRateHz: 50).reps
             }()
             self.imuLock.unlock()
 
@@ -1785,8 +1849,21 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         tryOutPhase = .finished
 
         if success {
-            let result = BojiRepCounter().countReps(samples: tryOutSamples, sampleRateHz: 50)
+            let exKey = BojiSenseExerciseKey.make(libraryID: nil, name: tryOutExerciseName)
+            let existingTpl = BojiQ1PersonalTemplateStore.shared.template(forKey: exKey)
+            let result = BojiRepCounter(personalTemplate: existingTpl).countReps(samples: tryOutSamples, sampleRateHz: 50)
             let reps = max(tryOutLiveReps, result.reps)
+            let learnedTpl = BojiQ1PersonalTemplateExtractor.extract(
+                from: tryOutSamples,
+                confirmedReps: max(1, reps > 0 ? reps : tryOutTargetReps),
+                detectedReps: reps > 0 ? reps : nil,
+                exerciseKey: exKey,
+                exerciseName: tryOutExerciseName,
+                existing: existingTpl
+            )
+            if let learnedTpl {
+                BojiQ1PersonalTemplateStore.shared.upsert(learnedTpl)
+            }
             emitTryOut(
                 BojiWatchTryOutMessage(
                     id: id,
@@ -1796,7 +1873,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                     targetReps: tryOutTargetReps,
                     detectedReps: reps > 0 ? reps : nil,
                     durationSeconds: duration,
-                    confidence: result.confidence
+                    confidence: result.confidence,
+                    learnedTemplate: learnedTpl
                 )
             )
             WKInterfaceDevice.current().play(.success)
@@ -2277,13 +2355,15 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     private func rebuildDetector() {
         let family = currentExercise?.motionFamily ?? .pushPress
         let parameters = currentExercise?.repCounterParameters ?? .standard
+        let template = resolvedQ1Template(for: currentExercise)
         let newDetector = WatchSetMotionDetector(
             expectedFamily: family,
             sampleRateHz: 50.0,
             genericFallbackEnabled: plan?.genericFallbackEnabled == true,
             classifier: classifier,
             repCounterParameters: parameters,
-            segmenter: segmenter
+            segmenter: segmenter,
+            personalTemplate: template
         )
         imuLock.lock()
         detector = newDetector
@@ -2310,21 +2390,11 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
               !isRestPaused,
               !isSessionPaused,
               segmentCardioExercise == nil else { return }
+        let isRightWrist = WKInterfaceDevice.current().wristLocation == .right
         motionManager.deviceMotionUpdateInterval = 1.0 / 50.0
         motionManager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, _ in
             guard let self, let motion else { return }
-            let sample = BojiSenseMotionSample(
-                t: motion.timestamp,
-                ax: motion.userAcceleration.x + motion.gravity.x,
-                ay: motion.userAcceleration.y + motion.gravity.y,
-                az: motion.userAcceleration.z + motion.gravity.z,
-                gx: motion.rotationRate.x,
-                gy: motion.rotationRate.y,
-                gz: motion.rotationRate.z,
-                ux: motion.userAcceleration.x,
-                uy: motion.userAcceleration.y,
-                uz: motion.userAcceleration.z
-            )
+            let sample = Self.makeQ1Sample(from: motion, isRightWrist: isRightWrist)
             let now = Date()
             self.imuLock.lock()
             let output = self.detector?.ingest(sample)
@@ -2493,7 +2563,11 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             activeSeconds: output.activeDurationSeconds,
             proposedReps: determinedReps,
             tier: tier,
-            interSetIntervalSeconds: actualRest
+            interSetIntervalSeconds: actualRest,
+            velocityLossRatio: output.velocityLossRatio,
+            isNearFailure: output.isNearFailure,
+            repConsistencyScore: output.repConsistencyScore,
+            usedPersonalTemplate: output.usedPersonalTemplate
         )
         // 必须由用户手动确认才写入记录。当前没有待确认的时候就顶上来，
         // 已经有一组待确认时排队等它处理完——直接覆盖会把前一组悄悄吞掉。
@@ -2524,7 +2598,12 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             restSecondsActual: actualRest,
             proposedReps: determinedReps,
             senseTier: tier,
-            activeSeconds: output.activeDurationSeconds
+            activeSeconds: output.activeDurationSeconds,
+            velocityLossRatio: output.velocityLossRatio,
+            isNearFailure: output.isNearFailure ? true : nil,
+            repConsistencyScore: output.repConsistencyScore,
+            modelTag: output.modelTag,
+            usedPersonalTemplate: output.usedPersonalTemplate ? true : nil
         )
         sendEventToPhone(autoEvent, imuSamples: window)
     }
@@ -2794,6 +2873,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     private func applyPlan(_ update: BojiWatchPlanPayload) {
         guard let incoming = update.resolvingUpdate(over: phonePlan) else { return }
+        BojiQ1PersonalTemplateStore.shared.bind(owner: incoming.ownerID)
         mergeDiscardMarks(incoming.discardedSessions)
         let previous = plan
         phonePlan = incoming

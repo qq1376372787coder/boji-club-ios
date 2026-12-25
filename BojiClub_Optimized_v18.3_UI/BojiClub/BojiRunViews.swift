@@ -4805,18 +4805,7 @@ struct BojiCardioCockpitRootView: View {
 
     private var dashboardBody: some View {
         ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
-                topLiquidGlassBar
-
-                if engine.targetMinutes > 0 {
-                    let targetSecs = engine.targetMinutes * 60
-                    let ratio = min(1.0, Double(engine.elapsedSeconds) / Double(max(1, targetSecs)))
-                    ProgressView(value: ratio)
-                        .tint(BojiColor.timerAccent)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 10)
-                }
-
+            ZStack(alignment: .top) {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
                         heroMetricsSection
@@ -4827,7 +4816,25 @@ struct BojiCardioCockpitRootView: View {
                         Color.clear.frame(height: 112).accessibilityHidden(true)
                     }
                     .padding(.horizontal, 18)
-                    .padding(.top, 20)
+                    .padding(.top, engine.targetMinutes > 0 ? 92 : 78)
+                }
+
+                VStack(spacing: 0) {
+                    topLiquidGlassBar
+
+                    if engine.targetMinutes > 0 {
+                        let targetSecs = engine.targetMinutes * 60
+                        let ratio = min(1.0, Double(engine.elapsedSeconds) / Double(max(1, targetSecs)))
+                        ProgressView(value: ratio)
+                            .tint(BojiColor.timerAccent)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 10)
+                    }
+                }
+                .padding(.bottom, 10)
+                .background {
+                    BojiProgressiveTopFade()
+                        .padding(.bottom, -10)
                 }
             }
 

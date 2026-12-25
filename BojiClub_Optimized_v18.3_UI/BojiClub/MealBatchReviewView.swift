@@ -63,6 +63,8 @@ struct MealBatchReviewView: View {
     @State private var nameOverrides: [String: String] = [:]
     @State private var fractionOverrides: [String: Double] = [:]
     @State private var excludedIDs: Set<String> = []
+    @State private var hydrationOverrides: [String: Bool] = [:]
+    @State private var hydrationMLOverrides: [String: Int] = [:]
     private var meals: [AIBatchMeal] { ai.job(jobID)?.result?.meals ?? [] }
     private var canAct: Bool { owner != nil && owner == store.editingAccountID && !store.hasAppliedAIJob(jobID) && ai.job(jobID)?.consumed != true }
     private func token(_ item: AIBatchMeal) -> String { MealBatchIdentity.sourceID(root: jobID, item: item.id) }
@@ -286,7 +288,10 @@ struct MealBatchReviewView: View {
                 // BUILD196: 行内份量倍数，本地即时换算，不需要 AI。
                 HStack(spacing: 10) {
                     Text("份量").font(.caption).foregroundStyle(BojiColor.textSecondary)
-                    Stepper(value: Binding(get: { fraction }, set: { fractionOverrides[item.id] = max(0.25, min(3, $0)) }), in: 0.25...3, step: 0.25) {
+                    Stepper(value: Binding(get: { fraction }, set: {
+                        fractionOverrides[item.id] = max(0.25, min(3, $0))
+                        hydrationMLOverrides.removeValue(forKey: item.id)
+                    }), in: 0.25...3, step: 0.25) {
                         Text("× \(fraction.formatted(.number.precision(.fractionLength(2))))")
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(BojiColor.textPrimary)
@@ -300,6 +305,32 @@ struct MealBatchReviewView: View {
                 macroChip("蛋白", protein, BojiColor.macroProtein)
                 macroChip("碳水", carbs, BojiColor.macroCarbs)
                 macroChip("脂肪", fat, BojiColor.macroFat)
+            }
+            if !done && !excluded,
+               let itemDate = usableDate(item),
+               let est = MealBeverageHydration219.estimate(
+                   mealName: displayName(item),
+                   components: components,
+                   fraction: fraction,
+                   totalCalories: calories
+               ) {
+                let recentWater = MealBeverageHydration219.hasRecentManualWater(in: store.log(for: itemDate).diet218)
+                let defaultOn = est.defaultEnabled && !recentWater
+                MealHydrationLinkRow219(
+                    estimate: est,
+                    hasRecentManualWater: recentWater,
+                    isEnabled: Binding(
+                        get: { hydrationOverrides[item.id] ?? defaultOn },
+                        set: { hydrationOverrides[item.id] = $0 }
+                    ),
+                    customML: Binding(
+                        get: { hydrationMLOverrides[item.id] },
+                        set: { hydrationMLOverrides[item.id] = $0 }
+                    ),
+                    isToday: ClubDates.calendar.isDateInToday(itemDate),
+                    compact: true
+                )
+                .disabled(!canAct)
             }
             if !components.isEmpty || !item.notes.isEmpty {
                 Button {
@@ -391,6 +422,7 @@ struct MealBatchReviewView: View {
         defer { savingAll = false }
         var tokens: [MealBatchUndoToken196] = []
         var handledJobIDs: [String] = []
+        var totalLinkedWaterML = 0
         var needsReview = 0
         for item in pendingMeals {
             guard let date = usableDate(item) else { needsReview += 1; continue }
@@ -413,6 +445,21 @@ struct MealBatchReviewView: View {
                 // `addMeal` 在 `sourceAIJobID != nil` 时会把落库后的 id 重写成 `stableID("meal/\(jobID)")`，
                 // 撤销要用这个最终 id，不能用 `meal.id`（本地初始随机值）。
                 let finalID = BojiStableID.uuid(for: "meal/\(sourceID)")
+                if let est = MealBeverageHydration219.estimate(
+                    mealName: meal.name,
+                    components: item.components,
+                    fraction: fraction,
+                    totalCalories: meal.calories
+                ) {
+                    let recentWater = MealBeverageHydration219.hasRecentManualWater(in: store.log(for: date).diet218)
+                    let enabled = hydrationOverrides[item.id] ?? (est.defaultEnabled && !recentWater)
+                    if enabled {
+                        let ml = max(10, min(5000, hydrationMLOverrides[item.id] ?? est.effectiveML))
+                        if store.recordLinkedMealWater219(mealID: finalID, ml: ml, label: est.sourceLabel, time: Date(), on: date) {
+                            totalLinkedWaterML += ml
+                        }
+                    }
+                }
                 tokens.append(MealBatchUndoToken196(mealID: finalID, dateKey: ClubDates.key(date)))
                 handledJobIDs.append(sourceID)
             } else {
@@ -426,7 +473,8 @@ struct MealBatchReviewView: View {
             savedFeedback &+= 1
             for id in handledJobIDs { ai.markConsumed(id) }
             let count = tokens.count
-            BojiToastCenter.shared.show("已记录 \(count) 餐", kind: .record, duration: 6, actionTitle: "撤销") {
+            let waterDetail: String? = totalLinkedWaterML > 0 ? "同步计入饮水 +\(totalLinkedWaterML) ml" : nil
+            BojiToastCenter.shared.show("已记录 \(count) 餐", detail: waterDetail, kind: .record, duration: 6, actionTitle: "撤销") {
                 for undoToken in tokens {
                     guard let date = ClubDates.date(fromKey: undoToken.dateKey) else { continue }
                     store.removeMeal(undoToken.mealID, on: date)

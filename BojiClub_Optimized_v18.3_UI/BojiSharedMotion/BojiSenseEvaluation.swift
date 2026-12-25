@@ -8,19 +8,7 @@ import Foundation
 // · BojiSenseReview：训练结束后挑出可能记错的组（规则版；联网后可以再叠一层大模型复核）。
 // · BojiSenseEvaluator：拿带真值的数据集（RecoFit / MM-Fit / 自己采的）离线评测计次和分组，搜计次参数，产出档位规则。
 
-// MARK: 动作的统计键
-
-enum BojiSenseExerciseKey {
-    /// 有动作库 id 用 id；没有（自定义动作、旧记录）用规整后的名字。
-    static func make(libraryID: String?, name: String) -> String {
-        if let libraryID, !libraryID.isEmpty { return "lib:" + libraryID }
-        return "name:" + normalize(name)
-    }
-
-    static func normalize(_ name: String) -> String {
-        String(name.lowercased().filter { $0.isLetter || $0.isNumber })
-    }
-}
+// MARK: 动作的统计键（BojiSenseExerciseKey 已迁至全 Target 共用的 BojiSenseContracts.swift，避免 watchOS 缺失符号）
 
 // MARK: 服务端下发的档位规则
 

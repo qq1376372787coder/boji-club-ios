@@ -36,6 +36,8 @@ final class BojiSenseQualityCenter: ObservableObject {
     }
     @Published private(set) var lastUploadAt: Date?
     @Published private(set) var lastUploadNote: String?
+    /// BOJI Q1.0 个人发力指纹变化信号，供 Apple Watch 模型页实时刷新。
+    @Published private(set) var q1TemplateRevision = UUID()
 
     private static let consentKey = "boji.sense.quality.uploadConsent"
     private static let samplesKey = "boji.sense.quality.includeSamples"
@@ -62,8 +64,10 @@ final class BojiSenseQualityCenter: ObservableObject {
     // MARK: 账号
 
     func bind(owner: Int?) {
+        BojiQ1PersonalTemplateStore.shared.bind(owner: owner)
         guard owner != self.owner else { return }
         self.owner = owner
+        q1TemplateRevision = UUID()
         outcomes = []
         resetAt = [:]
         cachedStats = nil
@@ -152,10 +156,29 @@ final class BojiSenseQualityCenter: ObservableObject {
         statsByKey.values.sorted { $0.detections > $1.detections }
     }
 
-    /// 个人校准从头再来（比如换了戴法）。
+    /// 个人校准从头再来（比如换了戴法），同时清除该动作的 BOJI Q1.0 个人发力指纹。
     func resetPersonal(key: String) {
         resetAt[key] = Date()
+        BojiQ1PersonalTemplateStore.shared.remove(forKey: key)
+        q1TemplateRevision = UUID()
         save()
+        objectWillChange.send()
+    }
+
+    func notifyQ1TemplateChanged() {
+        q1TemplateRevision = UUID()
+        objectWillChange.send()
+    }
+
+    func resetQ1Template(key: String) {
+        BojiQ1PersonalTemplateStore.shared.remove(forKey: key)
+        q1TemplateRevision = UUID()
+        objectWillChange.send()
+    }
+
+    func resetAllQ1Templates() {
+        BojiQ1PersonalTemplateStore.shared.removeAll()
+        q1TemplateRevision = UUID()
         objectWillChange.send()
     }
 

@@ -755,3 +755,1090 @@ enum B180SummaryText {
         return "最佳 \(top)  \(done.count) 组"
     }
 }
+
+// MARK: - BUILD219 记录页全面升级套件（7 日快切条 / 耗能 RPE 分布 / 14 周打卡热力墙 / 彩色时间轴 / 耗能色环月历）
+
+/// 训练耗能（RPE 1~10）五档语义色体系（与品牌钢蓝、翡翠绿、iOS 原生紫/绯红协调）。
+enum BojiEffortTier219: Int, CaseIterable, Identifiable {
+    case easy = 0
+    case moderate = 1
+    case hard = 2
+    case maximal = 3
+    case unrated = 4
+
+    var id: Int { rawValue }
+
+    init(rating: Int?) {
+        guard let r = rating, r > 0 else { self = .unrated; return }
+        switch r {
+        case 1...3: self = .easy
+        case 4...6: self = .moderate
+        case 7...8: self = .hard
+        default: self = .maximal
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .easy: return "轻松"
+        case .moderate: return "适中"
+        case .hard: return "困难"
+        case .maximal: return "竭尽全力"
+        case .unrated: return "未评"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .easy: return BojiColor.emerald
+        case .moderate: return BojiColor.timerAccent
+        case .hard: return Color(red: 0.56, green: 0.36, blue: 0.90)
+        case .maximal: return Color(red: 0.91, green: 0.27, blue: 0.44)
+        case .unrated: return Color.primary.opacity(0.20)
+        }
+    }
+
+    var ringColor: Color {
+        self == .unrated ? BojiColor.timerAccent.opacity(0.55) : color
+    }
+}
+
+/// 统一的单场已确认训练摘要模型（供 7 日条、耗能分布、14 周热力墙、彩色时间轴、耗能色环月历共用）。
+struct BojiWorkoutRecordItem219: Identifiable, Hashable {
+    let id: String
+    let sessionID: UUID
+    let dateKey: String
+    let date: Date
+    let startedAt: Date?
+    let title: String
+    let shortTag: String
+    let durationMinutes: Int
+    let calories: Int
+    let volumeKG: Double
+    let completedSets: Int
+    let effortRating: Int?
+    let placeName: String?
+    let isCardioOnly: Bool
+
+    var effortTier: BojiEffortTier219 { BojiEffortTier219(rating: effortRating) }
+}
+
+@MainActor
+enum BojiWorkoutRecordCollector219 {
+    private static var cachedVersion: Int = -1
+    private static var cachedOwner: Int? = nil
+    private static var cachedAllSorted: [BojiWorkoutRecordItem219] = []
+    private static var cachedByDateKey: [String: [BojiWorkoutRecordItem219]] = [:]
+
+    /// 修改耗能自评或关闭单场总结后主动失效缓存，确保最新自评色立即生效。
+    static func invalidate() {
+        cachedVersion = -1
+        cachedAllSorted = []
+        cachedByDateKey = [:]
+    }
+
+    private static func ensureCache(store: AppStore) {
+        let ver = store.stateVersion
+        let owner = store.editingAccountID
+        if cachedVersion == ver && cachedOwner == owner { return }
+
+        var items: [BojiWorkoutRecordItem219] = []
+        let bodyKG = store.state.profile.weight
+
+        for (key, day) in store.state.days {
+            guard let date = ClubDates.date(fromKey: key) else { continue }
+            let confirmed = day.confirmedTraining
+            let confirmedSessions = day.confirmedWorkoutSessions.filter { s in
+                day.exercises.contains { $0.workoutSessionID == s.id && $0.sets.contains(where: \.validCompletion) }
+            }
+            if !confirmedSessions.isEmpty {
+                for session in confirmedSessions {
+                    let exs = confirmed.exercises.filter { $0.workoutSessionID == session.id }
+                    let validExs = exs.isEmpty ? confirmed.exercises : exs
+                    let sets = validExs.reduce(0) { $0 + $1.sets.filter(\.validCompletion).count }
+                    guard sets > 0 else { continue }
+                    let vol = validExs.reduce(0.0) { $0 + $1.totalVolume }
+                    let mins: Int = {
+                        if let st = session.startedAt, let en = session.endedAt ?? session.savedAt, en > st {
+                            let raw = max(0, en.timeIntervalSince(st) - session.pausedSeconds(through: en))
+                            return max(1, Int((min(raw, 12 * 3600) / 60.0).rounded()))
+                        }
+                        return max(1, sets * 2)
+                    }()
+                    let kcal: Int = {
+                        if let est = BojiStrengthEnergy.estimate(
+                            sessionID: session.id,
+                            exercises: validExs,
+                            session: session,
+                            fallbackStart: session.startedAt,
+                            fallbackEnd: session.endedAt ?? session.savedAt ?? date,
+                            bodyKG: bodyKG
+                        ) {
+                            return max(1, Int(est.shownKcal.rounded()))
+                        }
+                        return max(5, mins * 5)
+                    }()
+                    let rpe = owner.flatMap { ClubWorkoutFeedbackStore.load(owner: $0, session: session.id)?.effortRating }
+                    let rawPlace = BojiWorkoutLocationCapture.shared.snapshot(for: session.id)?.placeName
+                    let place = (rawPlace != nil && rawPlace != "训练地点" && !(rawPlace?.isEmpty ?? true)) ? rawPlace : nil
+                    let isCardioOnly = !validExs.isEmpty && validExs.allSatisfy(\.isCardioExercise)
+                    let title = sessionTitle(for: validExs, explicitTitle: session.customTitle ?? day.workoutTitle)
+                    let tag = shortMuscleTag(for: validExs, isCardioOnly: isCardioOnly)
+                    items.append(BojiWorkoutRecordItem219(
+                        id: "\(key)-\(session.id.uuidString)",
+                        sessionID: session.id,
+                        dateKey: key,
+                        date: date,
+                        startedAt: session.startedAt ?? session.savedAt,
+                        title: title,
+                        shortTag: tag,
+                        durationMinutes: mins,
+                        calories: kcal,
+                        volumeKG: vol,
+                        completedSets: sets,
+                        effortRating: rpe,
+                        placeName: place,
+                        isCardioOnly: isCardioOnly
+                    ))
+                }
+            } else if confirmed.completedSets > 0 {
+                let validExs = confirmed.exercises
+                let sets = confirmed.completedSets
+                let vol = validExs.reduce(0.0) { $0 + $1.totalVolume }
+                let mins: Int = {
+                    if let st = confirmed.workoutStartedAt, let en = confirmed.workoutEndedAt ?? confirmed.workoutSavedAt, en > st {
+                        return max(1, Int((min(en.timeIntervalSince(st), 12 * 3600) / 60.0).rounded()))
+                    }
+                    return max(1, sets * 2)
+                }()
+                let sid = day.activeWorkoutSessionID ?? BojiStableID.uuid(for: "legacy-session-" + key)
+                let rpe = owner.flatMap { ClubWorkoutFeedbackStore.load(owner: $0, session: sid)?.effortRating }
+                let isCardioOnly = !validExs.isEmpty && validExs.allSatisfy(\.isCardioExercise)
+                let title = sessionTitle(for: validExs, explicitTitle: day.workoutTitle)
+                let tag = shortMuscleTag(for: validExs, isCardioOnly: isCardioOnly)
+                items.append(BojiWorkoutRecordItem219(
+                    id: "\(key)-\(sid.uuidString)",
+                    sessionID: sid,
+                    dateKey: key,
+                    date: date,
+                    startedAt: confirmed.workoutStartedAt ?? confirmed.workoutSavedAt,
+                    title: title,
+                    shortTag: tag,
+                    durationMinutes: mins,
+                    calories: max(5, mins * 5),
+                    volumeKG: vol,
+                    completedSets: sets,
+                    effortRating: rpe,
+                    placeName: nil,
+                    isCardioOnly: isCardioOnly
+                ))
+            }
+        }
+        items.sort { a, b in
+            if a.dateKey != b.dateKey { return a.dateKey > b.dateKey }
+            return (a.startedAt ?? a.date) > (b.startedAt ?? b.date)
+        }
+        var grouped: [String: [BojiWorkoutRecordItem219]] = [:]
+        for item in items { grouped[item.dateKey, default: []].append(item) }
+
+        cachedVersion = ver
+        cachedOwner = owner
+        cachedAllSorted = items
+        cachedByDateKey = grouped
+    }
+
+    /// 采集某日期范围内（或全量）所有已确认训练场次，按时间倒序排列（走 stateVersion 内存缓存，滑动零 IO）。
+    static func collect(store: AppStore, keys: [String]? = nil) -> [BojiWorkoutRecordItem219] {
+        ensureCache(store: store)
+        guard let keys else { return cachedAllSorted }
+        var result: [BojiWorkoutRecordItem219] = []
+        for k in keys {
+            if let list = cachedByDateKey[k] { result.append(contentsOf: list) }
+        }
+        result.sort { a, b in
+            if a.dateKey != b.dateKey { return a.dateKey > b.dateKey }
+            return (a.startedAt ?? a.date) > (b.startedAt ?? b.date)
+        }
+        return result
+    }
+
+    private static func sessionTitle(for exercises: [Exercise], explicitTitle: String?) -> String {
+        if let t = explicitTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+        if exercises.allSatisfy(\.isCardioExercise), let first = exercises.first?.displayName, !first.isEmpty {
+            return first
+        }
+        let muscles = Array(NSOrderedSet(array: exercises.compactMap { ex -> String? in
+            let m = ex.muscle.trimmingCharacters(in: .whitespacesAndNewlines)
+            return m.isEmpty ? nil : m
+        })) as? [String] ?? []
+        if muscles.isEmpty { return "力量训练" }
+        return muscles.prefix(2).joined(separator: "、") + "训练"
+    }
+
+    private static func shortMuscleTag(for exercises: [Exercise], isCardioOnly: Bool) -> String {
+        if isCardioOnly {
+            let name = exercises.first?.displayName ?? "有氧"
+            return String(name.prefix(4))
+        }
+        let firstMuscle = exercises.first(where: { !$0.muscle.isEmpty })?.muscle ?? ""
+        if firstMuscle.isEmpty { return "力量训练" }
+        return firstMuscle.split(whereSeparator: { "、,/ ".contains($0) }).first.map(String.init) ?? firstMuscle
+    }
+
+    /// 计算包含某日期的周一到周日 7 天数组。
+    static func mondayWeek(containing anchor: Date) -> [Date] {
+        let cal = ClubDates.calendar
+        let dayStart = cal.startOfDay(for: anchor)
+        let weekday = cal.component(.weekday, from: dayStart) // 1=Sun, 2=Mon...
+        let offsetFromMonday = (weekday + 5) % 7
+        guard let monday = cal.date(byAdding: .day, value: -offsetFromMonday, to: dayStart) else { return [dayStart] }
+        return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: monday) }
+    }
+}
+
+/// 彩色多段耗能圆环（用于 7 日快切条、月历视图中显示当天训练场次的耗能色环）。
+struct BojiTrainingMultiEffortRing219: View {
+    let tiers: [BojiEffortTier219]
+    var diameter: CGFloat = 34
+    var lineWidth: CGFloat = 3.0
+    var showCheckmark: Bool = false
+    var centerText: String? = nil
+    var selected: Bool = false
+
+    var body: some View {
+        let segments = Array(tiers.prefix(6))
+        ZStack {
+            if selected {
+                Circle()
+                    .fill(BojiColor.timerAccent.opacity(0.14))
+            }
+            if segments.isEmpty {
+                Circle()
+                    .stroke(selected ? BojiColor.timerAccent : Color.primary.opacity(0.10), lineWidth: selected ? 1.8 : 1.0)
+            } else if segments.count == 1 {
+                Circle()
+                    .stroke(segments[0].ringColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            } else {
+                let count = Double(segments.count)
+                let gap = min(0.06, 0.22 / count)
+                let span = max(0.04, (1.0 / count) - gap)
+                ForEach(Array(segments.enumerated()), id: \.offset) { idx, tier in
+                    let start = Double(idx) / count + gap * 0.5
+                    Circle()
+                        .trim(from: start, to: min(1.0, start + span))
+                        .stroke(tier.ringColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+            }
+
+            if showCheckmark {
+                Image(systemName: "checkmark")
+                    .font(.system(size: diameter * 0.36, weight: .bold))
+                    .foregroundStyle(selected ? BojiColor.timerAccent : BojiColor.textPrimary)
+            } else if let centerText {
+                Text(centerText)
+                    .font(.system(size: diameter * 0.40, weight: selected ? .bold : .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(selected ? BojiColor.timerAccent : BojiColor.textPrimary)
+            }
+        }
+        .frame(width: diameter, height: diameter)
+    }
+}
+
+/// 记录页顶部轻盈 7 日快切条（单指轻点一秒切天；按「训练 / 饮食 / 身体」分别呈现耗能色环 / 达标色点 / 称重蓝点）。
+struct BojiRecordsWeekQuickStrip219: View {
+    let category: String
+    @Binding var selectedDate: Date
+    let target: NutritionTarget
+    @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var health: HealthDataService
+
+    private static let weekdaySymbols = ["一", "二", "三", "四", "五", "六", "日"]
+
+    var body: some View {
+        let week = BojiWorkoutRecordCollector219.mondayWeek(containing: selectedDate)
+        let cal = ClubDates.calendar
+        let weekKeys = week.map(ClubDates.key)
+        let workoutsByDay: [String: [BojiEffortTier219]] = {
+            guard category == "训练" else { return [:] }
+            let list = BojiWorkoutRecordCollector219.collect(store: store, keys: weekKeys)
+            var map: [String: [BojiEffortTier219]] = [:]
+            for item in list { map[item.dateKey, default: []].append(item.effortTier) }
+            return map
+        }()
+
+        HStack(spacing: 4) {
+            ForEach(Array(week.enumerated()), id: \.offset) { idx, day in
+                let key = ClubDates.key(day)
+                let isSelected = cal.isDate(day, inSameDayAs: selectedDate)
+                let isFuture = ClubDates.isFuture(day)
+                let dayNum = "\(cal.component(.day, from: day))"
+                let label = Self.weekdaySymbols[idx % 7]
+
+                Button {
+                    guard !isFuture else { return }
+                    BojiHaptics.selection()
+                    var plain = Transaction(); plain.disablesAnimations = true
+                    withTransaction(plain) { selectedDate = day }
+                } label: {
+                    VStack(spacing: 5) {
+                        Text(label)
+                            .font(.system(size: 11, weight: isSelected ? .bold : .medium))
+                            .foregroundStyle(isSelected ? BojiColor.timerAccent : (isFuture ? BojiColor.textTertiary.opacity(0.6) : BojiColor.textTertiary))
+
+                        if category == "训练" {
+                            let tiers = workoutsByDay[key] ?? []
+                            BojiTrainingMultiEffortRing219(
+                                tiers: tiers,
+                                diameter: 34,
+                                lineWidth: tiers.isEmpty ? 1.5 : 2.8,
+                                showCheckmark: false,
+                                centerText: dayNum,
+                                selected: isSelected
+                            )
+                            .opacity(isFuture ? 0.34 : 1.0)
+                        } else {
+                            ZStack {
+                                Circle()
+                                    .fill(isSelected ? BojiColor.timerAccent.opacity(0.14) : Color.clear)
+                                Circle()
+                                    .stroke(isSelected ? BojiColor.timerAccent : Color.primary.opacity(0.10), lineWidth: isSelected ? 1.8 : 1.0)
+                                Text(dayNum)
+                                    .font(.system(size: 13.5, weight: isSelected ? .bold : .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(isSelected ? BojiColor.timerAccent : BojiColor.textPrimary)
+                            }
+                            .frame(width: 34, height: 34)
+                            .opacity(isFuture ? 0.34 : 1.0)
+                        }
+
+                        // 底部状态微点（饮食达标色 / 身体称重蓝点 / 训练今日蓝点）
+                        let dotColor = statusDotColor(for: day, key: key, isFuture: isFuture, trained: !(workoutsByDay[key] ?? []).isEmpty)
+                        Circle()
+                            .fill(dotColor ?? Color.clear)
+                            .frame(width: 4.5, height: 4.5)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isFuture)
+                .accessibilityLabel("\(ClubDates.label(day, format: "M月d日")) 星期\(label)")
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+    }
+
+    private func statusDotColor(for date: Date, key: String, isFuture: Bool, trained: Bool) -> Color? {
+        guard !isFuture else { return nil }
+        let log = store.state.days[key]
+        switch category {
+        case "训练":
+            return trained ? BojiColor.timerAccent : nil
+        case "饮食":
+            let kcal = log?.calories ?? 0
+            let water = log?.diet218?.total ?? 0
+            if kcal > 0 {
+                let budget = max(1, BojiEnergyLedgerEngine.ledger(store: store, health: health, target: target, date: date).budget)
+                let ratio = kcal / budget
+                if ratio > 1.15 { return BojiSemantic.danger }
+                if ratio > 1.03 { return Color.orange }
+                return BojiColor.emerald
+            }
+            return water > 0 ? BojiColor.timerAccent : nil
+        default:
+            let hasWeight = !(log?.weightMeasurements.isEmpty ?? true) || log?.bodyWeight != nil
+            return hasWeight ? BojiColor.timerAccent : nil
+        }
+    }
+}
+
+/// 耗能强度（RPE）彩色分段分布条（按时长汇总轻松 / 适中 / 困难 / 竭尽全力 / 未评）。
+struct BojiTrainingEffortBar219: View {
+    let items: [BojiWorkoutRecordItem219]
+    var title: String = "耗能分布"
+    var embedded: Bool = false
+
+    private var minutesByTier: [(tier: BojiEffortTier219, minutes: Int)] {
+        var map: [BojiEffortTier219: Int] = [:]
+        for item in items {
+            map[item.effortTier, default: 0] += max(1, item.durationMinutes)
+        }
+        return BojiEffortTier219.allCases.map { ($0, map[$0] ?? 0) }
+    }
+
+    private var dominantSummary: String? {
+        let rated = minutesByTier.filter { $0.tier != .unrated && $0.minutes > 0 }
+        guard let top = rated.max(by: { $0.minutes < $1.minutes }) else { return nil }
+        return "近期偏「\(top.tier.title)」"
+    }
+
+    var body: some View {
+        let buckets = minutesByTier
+        let totalMinutes = max(1, buckets.reduce(0) { $0 + $1.minutes })
+        let nonZero = buckets.filter { $0.minutes > 0 }
+
+        let content = VStack(alignment: .leading, spacing: 11) {
+            if !embedded {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                    Spacer()
+                    if let summary = dominantSummary {
+                        Text(summary)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(BojiColor.timerAccent)
+                    } else if items.isEmpty {
+                        Text("完成训练并自评后显示")
+                            .font(.caption)
+                            .foregroundStyle(BojiColor.textTertiary)
+                    }
+                }
+            }
+
+            GeometryReader { geo in
+                let totalW = max(1, geo.size.width)
+                let gap: CGFloat = nonZero.count > 1 ? 3 : 0
+                let usableW = max(1, totalW - gap * CGFloat(max(0, nonZero.count - 1)))
+                HStack(spacing: gap) {
+                    if nonZero.isEmpty {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.08))
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        ForEach(nonZero, id: \.tier) { entry in
+                            let ratio = CGFloat(entry.minutes) / CGFloat(totalMinutes)
+                            Capsule()
+                                .fill(entry.tier.color)
+                                .frame(width: max(8, usableW * ratio))
+                        }
+                    }
+                }
+            }
+            .frame(height: 9)
+
+            HStack(spacing: 0) {
+                ForEach(buckets, id: \.tier) { entry in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(entry.tier.color)
+                                .frame(width: 6, height: 6)
+                            Text(entry.tier.title)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(BojiColor.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Text("\(entry.minutes) 分")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(entry.minutes > 0 ? BojiColor.textPrimary : BojiColor.textTertiary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+
+        if embedded {
+            content
+        } else {
+            BojiCard { content }
+        }
+    }
+}
+
+/// 近 14 周训练坚持热力格子墙（GitHub 打卡墙风格，按日训练强度四级品牌蓝着色）。
+struct BojiTrainingHeatmap14WCard219: View {
+    let store: AppStore
+    var anchorDate: Date = Date()
+    var onTap: (() -> Void)? = nil
+
+    private struct DayCell {
+        let key: String
+        let minutes: Int
+        let sessions: Int
+        let sets: Int
+        let isFuture: Bool
+    }
+
+    private func buildGrid() -> (weeks: [[DayCell]], totalSessions: Int, activeDays: Int) {
+        let cal = ClubDates.calendar
+        let currentWeek = BojiWorkoutRecordCollector219.mondayWeek(containing: anchorDate)
+        guard let thisMonday = currentWeek.first else { return ([], 0, 0) }
+        var allKeys: [String] = []
+        var weekDates: [[Date]] = []
+        for w in stride(from: 13, through: 0, by: -1) {
+            guard let weekStart = cal.date(byAdding: .day, value: -w * 7, to: thisMonday) else { continue }
+            let days = (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: weekStart) }
+            weekDates.append(days)
+            allKeys.append(contentsOf: days.map(ClubDates.key))
+        }
+        let items = BojiWorkoutRecordCollector219.collect(store: store, keys: allKeys)
+        var byKey: [String: (mins: Int, sessions: Int, sets: Int)] = [:]
+        for item in items {
+            let cur = byKey[item.dateKey] ?? (0, 0, 0)
+            byKey[item.dateKey] = (cur.mins + item.durationMinutes, cur.sessions + 1, cur.sets + item.completedSets)
+        }
+        var activeDays = 0
+        var totalSessions = 0
+        let grid: [[DayCell]] = weekDates.map { days in
+            days.map { d in
+                let k = ClubDates.key(d)
+                let stat = byKey[k] ?? (0, 0, 0)
+                if stat.sessions > 0 { activeDays += 1; totalSessions += stat.sessions }
+                return DayCell(key: k, minutes: stat.mins, sessions: stat.sessions, sets: stat.sets, isFuture: ClubDates.isFuture(d))
+            }
+        }
+        return (grid, totalSessions, activeDays)
+    }
+
+    private func cellColor(for cell: DayCell) -> Color {
+        if cell.isFuture { return Color.primary.opacity(0.03) }
+        guard cell.sessions > 0 else { return Color.primary.opacity(0.065) }
+        if cell.minutes >= 65 || cell.sessions >= 2 || cell.sets >= 20 { return BojiColor.timerAccent }
+        if cell.minutes >= 40 || cell.sets >= 12 { return BojiColor.timerAccent.opacity(0.76) }
+        if cell.minutes >= 20 || cell.sets >= 6 { return BojiColor.timerAccent.opacity(0.50) }
+        return BojiColor.timerAccent.opacity(0.28)
+    }
+
+    var body: some View {
+        let result = buildGrid()
+        let cardContent = BojiCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center) {
+                    BojiRecordCardHeader(
+                        title: "最近 14 周",
+                        symbol: "calendar.badge.checkmark",
+                        tint: BojiColor.timerAccent
+                    ) {
+                        HStack(spacing: 4) {
+                            Text("少")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(BojiColor.textTertiary)
+                            ForEach([0.07, 0.28, 0.50, 0.76, 1.0], id: \.self) { op in
+                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                    .fill(op < 0.1 ? Color.primary.opacity(0.07) : BojiColor.timerAccent.opacity(op))
+                                    .frame(width: 9, height: 9)
+                            }
+                            Text("久")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(BojiColor.textTertiary)
+                        }
+                    }
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(result.totalSessions)")
+                        .font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(result.totalSessions == 0 ? BojiColor.zeroValueInk : BojiColor.textPrimary)
+                    Text("次训练")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(BojiColor.textSecondary)
+                    Spacer()
+                    if result.activeDays > 0 {
+                        Text("活跃 \(result.activeDays) 天")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(BojiColor.timerAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(BojiColor.timerAccentSoft.opacity(0.16), in: Capsule())
+                    }
+                }
+
+                // 14 列 × 7 行等比圆角方格矩阵
+                HStack(spacing: 4) {
+                    ForEach(Array(result.weeks.enumerated()), id: \.offset) { _, week in
+                        VStack(spacing: 4) {
+                            ForEach(Array(week.enumerated()), id: \.offset) { _, cell in
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(cellColor(for: cell))
+                                    .aspectRatio(1, contentMode: .fit)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let onTap {
+            Button {
+                BojiHaptics.tick()
+                onTap()
+            } label: {
+                cardContent
+            }
+            .buttonStyle(.bojiTap)
+        } else {
+            cardContent
+        }
+    }
+}
+
+/// 训练明细工作台 — 视图 2：竖向彩色时间轴（顶部 7 日耗能圆环条 + 耗能分布条 + 彩色时间线列表）。
+struct BojiTrainingTimelineView219: View {
+    @Binding var anchorDate: Date
+    let searchQuery: String
+    let onSelectSession: (BojiWorkoutRecordItem219) -> Void
+    @EnvironmentObject private var store: AppStore
+
+    private var weekItems: [BojiWorkoutRecordItem219] {
+        let weekKeys = BojiWorkoutRecordCollector219.mondayWeek(containing: anchorDate).map(ClubDates.key)
+        return BojiWorkoutRecordCollector219.collect(store: store, keys: weekKeys)
+    }
+
+    private var allFilteredItems: [BojiWorkoutRecordItem219] {
+        let all = BojiWorkoutRecordCollector219.collect(store: store)
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return Array(all.prefix(80)) }
+        return all.filter {
+            $0.title.lowercased().contains(q)
+            || $0.shortTag.lowercased().contains(q)
+            || ($0.placeName?.lowercased().contains(q) ?? false)
+            || $0.dateKey.contains(q)
+        }
+    }
+
+    private var groupedByDate: [(dateKey: String, date: Date, sessions: [BojiWorkoutRecordItem219])] {
+        var order: [String] = []
+        var map: [String: [BojiWorkoutRecordItem219]] = [:]
+        for item in allFilteredItems {
+            if map[item.dateKey] == nil { order.append(item.dateKey) }
+            map[item.dateKey, default: []].append(item)
+        }
+        return order.compactMap { key in
+            guard let list = map[key], let first = list.first else { return nil }
+            return (key, first.date, list)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if searchQuery.isEmpty {
+                weekHeaderStrip
+                BojiTrainingEffortBar219(items: weekItems, embedded: true)
+                    .padding(.horizontal, 2)
+            }
+
+            if groupedByDate.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "figure.strengthtraining.traditional")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(BojiColor.textTertiary)
+                    Text(searchQuery.isEmpty ? "还没有已确认的训练记录" : "没有找到匹配的训练记录")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(BojiColor.textSecondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 48)
+            } else {
+                ForEach(groupedByDate, id: \.dateKey) { group in
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            if ClubDates.calendar.isDateInToday(group.date) {
+                                Text("今天")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(BojiColor.timerAccent)
+                            }
+                            Text(ClubDates.label(group.date, format: "M月d日 EEEE"))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(BojiColor.textSecondary)
+                            Spacer()
+                            Text("\(group.sessions.count) 场")
+                                .font(.caption.weight(.medium).monospacedDigit())
+                                .foregroundStyle(BojiColor.textTertiary)
+                        }
+
+                        VStack(spacing: 0) {
+                            ForEach(Array(group.sessions.enumerated()), id: \.element.id) { idx, item in
+                                timelineRow(item, isLast: idx == group.sessions.count - 1)
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+            }
+        }
+    }
+
+    private var weekHeaderStrip: some View {
+        let week = BojiWorkoutRecordCollector219.mondayWeek(containing: anchorDate)
+        let cal = ClubDates.calendar
+        let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+        var tiersByKey: [String: [BojiEffortTier219]] = [:]
+        for item in weekItems { tiersByKey[item.dateKey, default: []].append(item.effortTier) }
+
+        return HStack(spacing: 4) {
+            ForEach(Array(week.enumerated()), id: \.offset) { idx, day in
+                let key = ClubDates.key(day)
+                let isSelected = cal.isDate(day, inSameDayAs: anchorDate)
+                let isFuture = ClubDates.isFuture(day)
+                Button {
+                    guard !isFuture else { return }
+                    BojiHaptics.selection()
+                    anchorDate = day
+                } label: {
+                    VStack(spacing: 5) {
+                        Text(weekdays[idx % 7])
+                            .font(.system(size: 11, weight: isSelected ? .bold : .medium))
+                            .foregroundStyle(isSelected ? BojiColor.timerAccent : BojiColor.textTertiary)
+                        BojiTrainingMultiEffortRing219(
+                            tiers: tiersByKey[key] ?? [],
+                            diameter: 34,
+                            lineWidth: (tiersByKey[key]?.isEmpty ?? true) ? 1.4 : 3.0,
+                            showCheckmark: false,
+                            centerText: "\(cal.component(.day, from: day))",
+                            selected: isSelected
+                        )
+                        .opacity(isFuture ? 0.34 : 1)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.plain)
+                .disabled(isFuture)
+            }
+        }
+    }
+
+    private func timelineRow(_ item: BojiWorkoutRecordItem219, isLast: Bool) -> some View {
+        Button {
+            BojiHaptics.tick()
+            onSelectSession(item)
+        } label: {
+            HStack(alignment: .top, spacing: 14) {
+                // 左侧彩色耗能节点 + 连续时间线
+                VStack(spacing: 0) {
+                    Circle()
+                        .fill(item.effortTier.color)
+                        .frame(width: 9, height: 9)
+                        .padding(.top, 6)
+                    if !isLast {
+                        Rectangle()
+                            .fill(BojiColor.divider)
+                            .frame(width: 1.5)
+                            .frame(maxHeight: .infinity)
+                            .padding(.top, 4)
+                    }
+                }
+                .frame(width: 12)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 8) {
+                        if let st = item.startedAt {
+                            Text(ClubDates.label(st, format: "HH:mm"))
+                        }
+                        Text("\(item.durationMinutes) 分钟")
+                        if item.volumeKG > 0 {
+                            Text("\(Int(item.volumeKG.rounded())) kg")
+                        } else {
+                            Text("\(item.calories) 千卡")
+                        }
+                    }
+                    .font(.system(size: 13).monospacedDigit())
+                    .foregroundStyle(BojiColor.textSecondary)
+
+                    if let place = item.placeName, !place.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "mappin.and.ellipse")
+                                .font(.system(size: 10.5))
+                            Text(place)
+                                .lineLimit(1)
+                        }
+                        .font(.system(size: 12))
+                        .foregroundStyle(BojiColor.textTertiary)
+                    }
+                }
+                .padding(.bottom, isLast ? 6 : 18)
+
+                Spacer(minLength: 8)
+
+                // 右侧来源视觉徽章（力量用品牌黑底「薄」徽章，有氧用品牌蓝圆环徽章）
+                if item.isCardioOnly {
+                    ZStack {
+                        Circle()
+                            .stroke(BojiColor.timerAccent.opacity(0.24), lineWidth: 4.5)
+                        Circle()
+                            .trim(from: 0, to: 0.78)
+                            .stroke(item.effortTier.ringColor, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Image(systemName: "figure.run")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                    }
+                    .frame(width: 44, height: 44)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(BojiColor.inkPrimary)
+                        Text("薄")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(BojiColor.invertedInk)
+                    }
+                    .frame(width: 44, height: 44)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.bojiTapRow)
+    }
+}
+
+/// 训练明细工作台 — 视图 3：耗能色环月历（整月色环打卡 + 下方选中日耗能自评场次列表）。
+struct BojiTrainingEffortCalendarView219: View {
+    @Binding var selectedDate: Date
+    let onSelectSession: (BojiWorkoutRecordItem219) -> Void
+    @EnvironmentObject private var store: AppStore
+    @State private var displayedMonth: Date
+
+    init(selectedDate: Binding<Date>, onSelectSession: @escaping (BojiWorkoutRecordItem219) -> Void) {
+        self._selectedDate = selectedDate
+        self.onSelectSession = onSelectSession
+        self._displayedMonth = State(initialValue: selectedDate.wrappedValue)
+    }
+
+    private var monthDays: [Date?] {
+        let cal = ClubDates.calendar
+        guard let range = cal.range(of: .day, in: .month, for: displayedMonth),
+              let first = cal.date(from: cal.dateComponents([.year, .month], from: displayedMonth)) else { return [] }
+        let weekday = cal.component(.weekday, from: first)
+        let leadingBlanks = (weekday + 5) % 7
+        var cells: [Date?] = Array(repeating: nil, count: leadingBlanks)
+        for day in range {
+            if let d = cal.date(byAdding: .day, value: day - 1, to: first) {
+                cells.append(d)
+            }
+        }
+        return cells
+    }
+
+    var body: some View {
+        let cal = ClubDates.calendar
+        let days = monthDays
+        let validDates = days.compactMap { $0 }
+        let monthItems = BojiWorkoutRecordCollector219.collect(store: store, keys: validDates.map(ClubDates.key))
+        var byKey: [String: [BojiWorkoutRecordItem219]] = [:]
+        for item in monthItems { byKey[item.dateKey, default: []].append(item) }
+        let selectedKey = ClubDates.key(selectedDate)
+        let selectedSessions = byKey[selectedKey] ?? BojiWorkoutRecordCollector219.collect(store: store, keys: [selectedKey])
+
+        VStack(alignment: .leading, spacing: 16) {
+            // 月份切换 + 耗能图例
+            HStack {
+                Button {
+                    BojiHaptics.selection()
+                    if let prev = cal.date(byAdding: .month, value: -1, to: displayedMonth) { displayedMonth = prev }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .frame(width: 32, height: 32)
+                        .background(BojiColor.subtleSurface, in: Circle())
+                }
+                .buttonStyle(.bojiTap)
+
+                Spacer()
+
+                Text(ClubDates.label(displayedMonth, format: "yyyy年M月"))
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(BojiColor.textPrimary)
+
+                Spacer()
+
+                let canGoNextMonth = !cal.isDate(displayedMonth, equalTo: Date(), toGranularity: .month) && displayedMonth < Date()
+                Button {
+                    guard canGoNextMonth else { return }
+                    BojiHaptics.selection()
+                    if let next = cal.date(byAdding: .month, value: 1, to: displayedMonth) { displayedMonth = next }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(canGoNextMonth ? BojiColor.textPrimary : BojiColor.textTertiary.opacity(0.4))
+                        .frame(width: 32, height: 32)
+                        .background(BojiColor.subtleSurface, in: Circle())
+                }
+                .buttonStyle(.bojiTap)
+                .disabled(!canGoNextMonth)
+            }
+
+            // 耗能色环图例
+            HStack(spacing: 12) {
+                Text("耗能")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(BojiColor.textTertiary)
+                ForEach([BojiEffortTier219.easy, .moderate, .hard, .maximal], id: \.self) { tier in
+                    HStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .fill(tier.color)
+                            .frame(width: 8, height: 8)
+                        Text(tier.title)
+                            .font(.caption)
+                            .foregroundStyle(BojiColor.textSecondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            // 星期标题
+            HStack(spacing: 0) {
+                ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { wd in
+                    Text(wd)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BojiColor.textTertiary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+
+            // 月历网格
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 10) {
+                ForEach(Array(days.enumerated()), id: \.offset) { _, maybeDate in
+                    if let d = maybeDate {
+                        let key = ClubDates.key(d)
+                        let daySessions = byKey[key] ?? []
+                        let isSel = cal.isDate(d, inSameDayAs: selectedDate)
+                        let isFuture = ClubDates.isFuture(d)
+                        let dayNum = "\(cal.component(.day, from: d))"
+
+                        Button {
+                            guard !isFuture else { return }
+                            BojiHaptics.selection()
+                            selectedDate = d
+                        } label: {
+                            VStack(spacing: 4) {
+                                if !daySessions.isEmpty {
+                                    BojiTrainingMultiEffortRing219(
+                                        tiers: daySessions.map(\.effortTier),
+                                        diameter: 34,
+                                        lineWidth: 2.8,
+                                        showCheckmark: true,
+                                        selected: isSel
+                                    )
+                                    let firstTag = daySessions[0].shortTag
+                                    let tagText = daySessions.count > 1 ? "\(firstTag) +\(daySessions.count - 1)" : firstTag
+                                    Text(tagText)
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(isSel ? BojiColor.timerAccent : BojiColor.textSecondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                } else {
+                                    Text(dayNum)
+                                        .font(.system(size: 14, weight: isSel ? .bold : .medium, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(isSel ? BojiColor.timerAccent : (isFuture ? BojiColor.textTertiary.opacity(0.45) : BojiColor.textPrimary))
+                                        .frame(width: 34, height: 34)
+                                    Text(" ")
+                                        .font(.system(size: 9.5))
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(
+                                isSel ? BojiColor.timerAccent.opacity(0.10) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isFuture)
+                    } else {
+                        Color.clear.frame(height: 50)
+                    }
+                }
+            }
+
+            Divider().overlay(BojiColor.divider)
+
+            // 选中日期场次摘要 + 自评色块列表
+            HStack(alignment: .firstTextBaseline) {
+                if cal.isDateInToday(selectedDate) {
+                    Text("今天")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(BojiColor.timerAccent)
+                }
+                Text(ClubDates.label(selectedDate, format: "M月d日 EEEE"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                Spacer()
+                if !selectedSessions.isEmpty {
+                    let mins = selectedSessions.reduce(0) { $0 + $1.durationMinutes }
+                    Text("\(selectedSessions.count) 次  \(mins) 分")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(BojiColor.textSecondary)
+                }
+            }
+
+            if selectedSessions.isEmpty {
+                Text("这一天暂无已确认的训练记录")
+                    .font(.subheadline)
+                    .foregroundStyle(BojiColor.textTertiary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 18)
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(selectedSessions) { item in
+                        Button {
+                            BojiHaptics.tick()
+                            onSelectSession(item)
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(spacing: 2) {
+                                    Text(item.effortRating.map { "\($0)" } ?? "—")
+                                        .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(item.effortRating != nil ? .white : BojiColor.textSecondary)
+                                        .frame(width: 34, height: 34)
+                                        .background(
+                                            item.effortRating != nil ? item.effortTier.color : BojiColor.subtleSurface,
+                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        )
+                                    Text(item.effortRating != nil ? "自评" : "未评")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(BojiColor.textTertiary)
+                                }
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.title)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(BojiColor.textPrimary)
+                                        .lineLimit(1)
+                                    HStack(spacing: 8) {
+                                        if let st = item.startedAt {
+                                            Text(ClubDates.label(st, format: "HH:mm"))
+                                        }
+                                        Text("\(item.durationMinutes) 分钟")
+                                        if item.volumeKG > 0 {
+                                            Text("\(Int(item.volumeKG.rounded())) kg")
+                                        } else {
+                                            Text("\(item.calories) 千卡")
+                                        }
+                                    }
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(BojiColor.textSecondary)
+                                }
+
+                                Spacer(minLength: 6)
+
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(BojiColor.textTertiary)
+                            }
+                            .padding(12)
+                            .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(BojiColor.borderHairline, lineWidth: 0.6)
+                            )
+                        }
+                        .buttonStyle(.bojiTap)
+                    }
+                }
+            }
+        }
+        .bojiOnChange(of: selectedDate) { _, newDate in
+            if !cal.isDate(newDate, equalTo: displayedMonth, toGranularity: .month) {
+                displayedMonth = newDate
+            }
+        }
+    }
+}

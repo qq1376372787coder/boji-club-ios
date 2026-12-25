@@ -717,14 +717,30 @@ struct BojiStudioHome: View {
         return homeTrainingSegments.total > 0 ? "段" : ""
     }
 
+    private var isTodayPlannedRestDay: Bool {
+        guard trainingLog.exercises.isEmpty else { return false }
+        let todayKey = ClubDates.key(Date())
+        guard let cycle = rawDayLog.planCycle, cycle.dates.contains(todayKey) else { return false }
+        return !cycle.plannedDates.contains(todayKey)
+    }
+
     private var homeTrainingCaption: String {
         let cardio = trainingLog.exercises.filter(\.isCardioExercise)
-        if trainingLog.exercises.isEmpty { return "待安排" }
+        if trainingLog.exercises.isEmpty {
+            return isTodayPlannedRestDay ? "今天休息" : "待安排"
+        }
         if !cardio.isEmpty, trainingLog.bojiStrengthSetProgress.total > 0 {
             return "有氧 \(cardio.filter { $0.sets.contains(where: \.validCompletion) }.count)/\(cardio.count)"
         }
         let seg = homeTrainingSegments
-        return seg.done >= seg.total ? "已完成" : "剩 \(seg.total - seg.done)"
+        if seg.done >= seg.total { return "已完成" }
+        if activeWorkout != nil || seg.done > 0 {
+            if let nextName = trainingLog.exercises.first(where: { $0.sets.contains(where: { !$0.validCompletion }) })?.displayName,
+               !nextName.isEmpty {
+                return nextName
+            }
+        }
+        return "\(trainingLog.exercises.count) 个动作"
     }
 
     /// 全站统一当日热量账本（与饮食页主卡、热量详情页 100% 同源，彻底消灭数据打架）。
@@ -872,16 +888,31 @@ struct BojiStudioHome: View {
         store.effectiveWeightKilograms(for: Date())
     }
 
+    /// BUILD219 方案 A：Club AI 实验室只讲 AI 专属报告/复盘状态，不再复读上方已显示的训练次数和体重。
     private var homeAIDynamicStatus: String {
-        let trainedToday = rawDayLog.isTrainingConfirmed || rawDayLog.trainingLog.completedSets > 0 || rawDayLog.hasConfirmedTraining
-        let statusPrefix = trainedToday ? "今日已训练" : "今日未训练"
-        let weekWorkouts = currentWeekWorkoutCount
-        let weekPart = "本周 \(weekWorkouts) 次"
-        if let weight = weightKilograms {
-            let weightPart = "上次体重 \(weight.formatted(.number.precision(.fractionLength(0...1))))kg"
-            return "\(statusPrefix)  \(weekPart)  \(weightPart)"
+        let deleted = Set(store.state.deletedAIJobIDs ?? [])
+        let todayKey = ClubDates.key(Date())
+        let hasTodayReport = ai.jobs.contains {
+            $0.request.kind == "report" && $0.request.date == todayKey && $0.status == "succeeded" && !deleted.contains($0.id)
         }
-        return "\(statusPrefix)  \(weekPart)"
+        if hasTodayReport {
+            return "今日日报已生成，轻点查看"
+        }
+        let now = Date()
+        let hasRecentWeekly = ai.jobs.contains {
+            $0.request.kind == "weekly"
+                && $0.status == "succeeded"
+                && !deleted.contains($0.id)
+                && now.timeIntervalSince($0.created) < 7 * 86400
+        }
+        let hasTodayActivity = rawDayLog.isTrainingConfirmed || rawDayLog.trainingLog.completedSets > 0 || !rawDayLog.meals.isEmpty
+        if hasTodayActivity && automation.settings.dailyEnabled && ai.routingConsentGranted && ai.memberAIAllowed {
+            return "今晚 \(automation.settings.timeText215) 自动为你复盘"
+        }
+        if hasRecentWeekly {
+            return "本周周报已就绪，轻点查看复盘"
+        }
+        return "日报、周报与智能恢复洞察"
     }
 
     private var currentWeekWorkoutCount: Int {
@@ -1081,7 +1112,7 @@ struct BojiStudioHome: View {
     /// BUILD191 #11：不再带动画，也不再用「pending 里存的那个值」——那常常是面板收回途中的过渡值。
     /// 统一交给 scheduleHeroGeometrySettle：等位置静止后用最后一次量到的值。
     private func applyPendingHeroGeometry() {
-        guard titleProbe.hasPendingTitle || pendingHeaderBottom != nil || titleProbe.latestDockTop != nil else { return }
+        guard pendingHeaderBottom != nil || titleProbe.latestDockTop != nil else { return }
         scheduleHeroGeometrySettle()
     }
 
@@ -1095,17 +1126,12 @@ struct BojiStudioHome: View {
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 if let header = pendingHeaderBottom { heroHeaderBottom = header }
-                if titleProbe.hasPendingTitle, let latest = titleProbe.latest, abs(latest - heroTitleTop) > 1 {
-                    heroTitleTop = latest
-                    BojiHomeGeometryCache.store(.titleTop, latest)
-                }
                 if let latestDock = titleProbe.latestDockTop, abs(latestDock - dockTop) > 1 {
                     dockTop = latestDock
                     BojiHomeGeometryCache.store(.dockTop, latestDock)
                 }
             }
             pendingHeaderBottom = nil
-            titleProbe.hasPendingTitle = false
         }
     }
 
@@ -1282,16 +1308,18 @@ struct BojiStudioHome: View {
     }
 
     private var latestAIInsight: String? {
-        // BUILD197-v9：过滤已下线的赛季/成长季/俱乐部服务端旧文案，自动回退到本机真实训练与体重状态。
-        let retiredKeywords = ["赛季", "成长季", "俱乐部"]
+        // BUILD219：过滤已下线模块词，以及「最近 7 天已确认 X 次训练」这类和上方数据重复的机械流水账，
+        // 只在服务端返回真正有价值的洞察标题时展示，否则走清晰有用的 Club AI 报告/复盘状态。
+        let noisyKeywords = ["赛季", "成长季", "俱乐部", "已确认", "最近 7 天", "最近7天", "次训练"]
         if let insight = ai.homeInsight?.title, !insight.isEmpty,
-           !retiredKeywords.contains(where: { insight.contains($0) }) {
+           !noisyKeywords.contains(where: { insight.contains($0) }) {
             return insight
         }
         let deleted = Set(store.state.deletedAIJobIDs ?? [])
-        if let latestReport = ai.jobs.last(where: { $0.request.kind == "report" && $0.status == "succeeded" && !deleted.contains($0.id) }) {
-            if let title = latestReport.result?.title, !title.isEmpty,
-               !retiredKeywords.contains(where: { title.contains($0) }) {
+        let todayKey = ClubDates.key(Date())
+        if let todayReport = ai.jobs.last(where: { $0.request.kind == "report" && $0.request.date == todayKey && $0.status == "succeeded" && !deleted.contains($0.id) }) {
+            if let title = todayReport.result?.title, !title.isEmpty,
+               !noisyKeywords.contains(where: { title.contains($0) }) {
                 return title
             }
         }
@@ -1360,8 +1388,6 @@ struct BojiStudioHome: View {
     /// BUILD168 P1-3：hero 可用空白区（屏幕坐标），用于摆放舞台。
     /// BUILD188 #9：先用上次量到的值（按屏幕尺寸存），启动第一帧就按真实位置布局，不再先用估算值画一帧再跳。
     @State private var heroHeaderBottom: CGFloat = BojiHomeGeometryCache.value(.headerBottom)
-    /// BUILD191 #11：标题位置也按屏幕尺寸缓存，启动第一帧就是最终位置，不用等量到再跳。
-    @State private var heroTitleTop: CGFloat = BojiHomeGeometryCache.value(.titleTop)
     /// BUILD191 #11 + v27：拖动中所有高频几何都写进引用探针，绝不触发首页 120Hz 重算。
     @State private var titleProbe = BojiHeroTitleProbe191()
     /// BUILD185 #7：首页不在前台 / 面板展开时量到的新位置先存着，回到首页、面板收起后再用上。
@@ -1444,8 +1470,6 @@ struct BojiStudioHome: View {
 
                     Spacer(minLength: 10)
 
-                    homeSceneTitle(compact: compact)
-
                     homeDock(compact: compact, maxExpandHeight: maxExpandHeight, dockShape: dockShape, dockMaxWidth: dockMaxWidth)
                 }
                 .frame(width: fullWidth, height: safeGeo.size.height, alignment: .top)
@@ -1476,42 +1500,6 @@ struct BojiStudioHome: View {
         heroHeaderBottom = value
         pendingHeaderBottom = nil
         BojiHomeGeometryCache.store(.headerBottom, value)
-    }
-
-    // BUILD170：去掉标题上方的「BOJI CLUB」花体字和背后的渐隐底色，标题直接压在画面上。
-    private func homeSceneTitle(compact: Bool) -> some View {
-        VStack(spacing: 4) {
-            Text(sceneCopy.headline)
-                .font(.system(size: compact ? 23 : 26, weight: .semibold))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 28)
-                .accessibilityIdentifier("home-scene-headline")
-            Text(sceneCopy.subline)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 28)
-        }
-        .padding(.vertical, compact ? 8 : 10)
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { value in
-            sceneTitleTopChanged(value)
-        }
-        .padding(.bottom, 8)
-        .allowsHitTesting(false)
-    }
-
-    private func sceneTitleTopChanged(_ value: CGFloat) {
-        // v27：面板拖动或展开期间只静默记录探针值，不改 @State、不重启 Task，彻底消除 120Hz 重算。
-        titleProbe.latest = value
-        guard abs(value - heroTitleTop) > 1 else { titleProbe.hasPendingTitle = false; return }
-        if heroTitleTop == 0 {
-            heroTitleTop = value
-            BojiHomeGeometryCache.store(.titleTop, value)
-            return
-        }
-        titleProbe.hasPendingTitle = true
-        guard !dockExpanded, titleProbe.dragBaseHeight == nil, dockSpring.value < 1 else { return }
-        scheduleHeroGeometrySettle()
     }
 
     private var dockPhaseTitle: String {
@@ -1607,17 +1595,76 @@ struct BojiStudioHome: View {
         }
     }
 
-    // BUILD170（二改）：长条进度换成三栏「大数字 + 小图示」——训练（分段胶囊：一组一格）、
-    // 饮食（刻度条：浅色带是目标区间，圆点是现在吃到哪）、体重（和上周比）。
-    // 原来下面还有一排重复的「训练组 / 摄入 / 体重」小数字，合并进这三栏。
+    /// 方案 A：今日训练焦点（收进抽屉眉题，优先展示计划休息日 / 自定义场次标题，其次部位方向，不重复下方组数）。
+    private var homeDockFocusLabel: String? {
+        if isTodayPlannedRestDay { return "计划休息日" }
+        let exercises = trainingLog.exercises
+        guard !exercises.isEmpty else { return nil }
+        let targetSessionID = activeWorkout?.sessionID ?? rawDayLog.activeWorkoutSessionID
+        if let sid = targetSessionID,
+           let custom = rawDayLog.workoutSessions?.first(where: { $0.id == sid && $0.cancelledAt == nil })?.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
+        if targetSessionID == nil,
+           let custom = rawDayLog.workoutSessions?.last(where: { $0.cancelledAt == nil })?.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
+        if let dayTitle = rawDayLog.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !dayTitle.isEmpty {
+            return dayTitle
+        }
+        let strength = exercises.filter { !$0.isCardioExercise }
+        if strength.isEmpty {
+            return exercises.first?.displayName ?? "有氧训练"
+        }
+        var seen: [String] = []
+        for ex in strength {
+            let raw = ex.muscle.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { continue }
+            for token in raw.split(whereSeparator: { "、,/ ".contains($0) }).map(String.init) where !token.isEmpty {
+                if !seen.contains(token) { seen.append(token) }
+            }
+        }
+        if seen.isEmpty { return "力量训练" }
+        if seen.count == 1 { return seen[0] }
+        return "\(seen[0])与\(seen[1])"
+    }
+
+    /// 方案 A：抽屉眉题右侧只补充三栏未展开的「蛋白缺口 / 达标」，零热量数字重复。
+    private var homeDockProteinHint: (text: String, reached: Bool)? {
+        let targetPro = Int(nutritionTarget.targetProteinGrams.rounded())
+        guard targetPro > 0 else { return nil }
+        let remainPro = max(0, targetPro - Int(rawDayLog.protein.rounded()))
+        if remainPro == 0 && rawDayLog.protein > 0 {
+            return ("蛋白已达标", true)
+        }
+        return ("蛋白还差 \(remainPro)g", false)
+    }
+
+    // BUILD170（二改）+ BUILD219 方案 A：顶部眉题承接「今日焦点 + 蛋白差」，三栏专注精准进度数字，零重复。
     private var homeDockSummary: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(dockPhaseTitle)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                // BUILD182 #11：「你的第一份日报写好了 / 今日简报已写好」胶囊去掉，改成 Club AI 胶囊右上角的小角标。
+                if let focus = homeDockFocusLabel {
+                    Rectangle()
+                        .fill(BojiColor.divider)
+                        .frame(width: 1, height: 11)
+                    Text(focus)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if let proteinHint = homeDockProteinHint {
+                    Text(proteinHint.text)
+                        .font(.system(size: 12, weight: proteinHint.reached ? .semibold : .medium).monospacedDigit())
+                        .foregroundStyle(proteinHint.reached ? BojiColor.emerald : BojiColor.textSecondary)
+                        .lineLimit(1)
+                }
             }
             HStack(alignment: .top, spacing: 0) {
                 homeColumn(label: "训练", value: homeTrainingValue, unit: homeTrainingUnit, caption: homeTrainingCaption, action: onOpenTraining) {
@@ -2275,7 +2322,7 @@ struct BojiStudioHome: View {
 
             BojiStageModeIndicator(mode: shown, progress: stageProgress, showName: showStageName, onSelect: { selectStage($0) },
                                    onOpenGallery: { showStageGallery = true })
-                .position(x: fullWidth / 2, y: freeTop - 10 + (showStageName ? 17 : 0))
+                .position(x: fullWidth / 2, y: freeTop - 10)
                 .opacity(stagePagerReady ? 1 : 0)
         }
         .frame(width: fullWidth, alignment: .top)
@@ -2374,11 +2421,11 @@ struct BojiStudioHome: View {
         }
     }
 
-    /// 舞台区的位置：顶栏下沿到标题上沿之间。首页 body 里的景深层、新手指引也按这个摆。
+    /// 舞台区的位置：顶栏下沿到底部抽屉上沿之间（方案 A 移除了中间大字后，把完整空间还给黑胶/照片舞台）。
     private func stageGeometry(topSafe: CGFloat, stageOriginY: CGFloat, stageHeight: CGFloat) -> (freeTop: CGFloat, freeHeight: CGFloat) {
-        let freeTop = (heroHeaderBottom > 0 ? heroHeaderBottom : topSafe + 64) + 22
-        let measuredBottom = heroTitleTop > 0 ? heroTitleTop - 10 : stageOriginY + stageHeight * 0.58
-        return (freeTop, max(140, measuredBottom - freeTop))
+        let freeTop = (heroHeaderBottom > 0 ? heroHeaderBottom : topSafe + 64) + 20
+        let measuredBottom = dockTop > 0 ? dockTop - 12 : stageOriginY + stageHeight * 0.64
+        return (freeTop, max(160, measuredBottom - freeTop))
     }
 
     /// 分页里的一页。「我的画面」这一页是挂件 / 占位卡，其余为对应互动舞台。
@@ -2697,266 +2744,14 @@ struct BojiStudioMe: View {
         NavigationStack(path: $mePath) {
             // BUILD216 #12：头像与昵称点击直接编辑、身高回归数据栏可点编辑，右上角只保留一枚极简圆形「设置」按钮。
             ZStack(alignment: .top) {
-            BojiMeTopBar {
-                NavigationLink {
-                    BojiMoreSettingsHub(onAccount: onAccount, onMeals: onMeals)
-                        .clubPushDestination132()
-                        .toolbar(.hidden, for: .tabBar)
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(BojiColor.textPrimary)
-                        .frame(width: 40, height: 40)
-                        .bojiControlGlass(in: Circle(), interactive: true)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.bojiTap)
-                .accessibilityLabel("设置")
-            }
-            .zIndex(1)
-            List {
-                // 1. 身份区（方案 A）：不放卡片，直接放在页面底色上，居中排版，零分割线。
-                //    头像 88 → 昵称 24（点按编辑头像与昵称）→ 训练目标玻璃胶囊 → 三项数据（身高 / 体重 / 今日预算，均可直接点按编辑）。
-                Section {
-                    VStack(spacing: 0) {
-                        Button {
-                            BojiHaptics.tick()
-                            showIdentityEditor = true
-                        } label: {
-                            VStack(spacing: 0) {
-                                ClubAvatarView(profile: profile, size: 88, ringOpacity: 0.06, ringWidth: 0.5)
-                                    .shadow(color: .black.opacity(0.08), radius: 11, y: 8)
-
-                                Text(displayName)
-                                    .font(.system(size: 24, weight: .semibold))
-                                    .tracking(-0.3)
-                                    .foregroundStyle(BojiColor.textPrimary)
-                                    .lineLimit(1)
-                                    .padding(.top, 14)
-                            }
-                            .padding(.horizontal, 24)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.bojiTap)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityHint("编辑头像与昵称")
-                        .accessibilityIdentifier("me_identity_edit_button")
-
-                        // 训练目标：玻璃小胶囊，点开还是原来的 Menu（一键秒切，预算数字联动翻牌）
-                        Menu {
-                            ForEach(MemberProfile.standardGoals, id: \.self) { item in
-                                Button {
-                                    quickSwitchGoal(item)
-                                } label: {
-                                    if profile.normalizedGoal == item {
-                                        Label(item, systemImage: "checkmark")
-                                    } else {
-                                        Text(item)
-                                    }
-                                }
-                            }
-                            Divider()
-                            Button {
-                                BojiHaptics.tick()
-                                statEditorKind = .goal
-                            } label: {
-                                Label("目标说明与设置…", systemImage: "slider.horizontal.3")
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(profile.normalizedGoal)
-                                    .foregroundStyle(BojiColor.textPrimary)
-                                Rectangle()
-                                    .fill(BojiColor.outline)
-                                    .frame(width: 1, height: 10)
-                                Text(goalDirectionShortLabel)
-                                    .foregroundStyle(BojiColor.textSecondary)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(BojiColor.textTertiary)
-                                    .padding(.leading, 1)
-                            }
-                            .font(.system(size: 13, weight: .medium))
-                            .contentTransition(.numericText())
-                            .lineLimit(1)
-                            .padding(.horizontal, 13)
-                            .frame(height: 30)
-                            .bojiControlGlass(in: Capsule(), interactive: true)
-                            .contentShape(Capsule())
-                        }
-                        .padding(.top, 12)
-                        .accessibilityLabel("训练目标：\(profile.normalizedGoal)，\(goalDirectionShortLabel)")
-                        .accessibilityIdentifier("me_stat_goal")
-
-                        // 三项数据：居中一排，无分割线；数字在上、标签在下（身高 / 体重 / 今日预算均可直接轻点修改）
-                        HStack(alignment: .top, spacing: 0) {
-                            let heightCm = profile.height
-                            meHeroStat(
-                                value: heightCm > 0 ? "\(Int(heightCm.rounded()))" : "—",
-                                unit: "cm",
-                                label: "身高"
-                            ) {
-                                statEditorKind = .height
-                            }
-                            .accessibilityLabel(heightCm > 0 ? "身高 \(Int(heightCm.rounded())) 厘米" : "身高未填写")
-                            .accessibilityHint("轻点修改身高")
-                            .accessibilityIdentifier("me_stat_height")
-
-                            let currentW = store.effectiveWeightKilograms() ?? profile.weight
-                            meHeroStat(
-                                value: currentW > 0 ? String(format: "%.1f", currentW) : "—",
-                                unit: "kg",
-                                label: "体重"
-                            ) {
-                                showWeightSheet = true
-                            }
-                            .accessibilityIdentifier("me_stat_weight")
-
-                            let todayBudget = BojiEnergyLedgerEngine.ledger(store: store, health: health, target: nutritionTarget, date: Date()).budget
-                            meHeroStat(
-                                value: Int(todayBudget.rounded()).formatted(),
-                                unit: "kcal",
-                                label: "今日预算"
-                            ) {
-                                calorieTargetFocus = .calories
-                            }
-                            .accessibilityIdentifier("me_stat_budget")
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.top, 20)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 2)
-                    .padding(.bottom, 8)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                }
-
-                // BUILD196（用户反馈）：成长季整个下线，不再保留入口；俱乐部已在上一步关闭。
-                // 原「我的」页在名片下面并排两张活卡片（成长季 / 俱乐部），现在两张都不显示。
-
-                // 2. AI 实验室与训练档案（原生 List 分组，无顶部小字）
-                // 分隔线一律自绘（`clubSettingsRowDivider`），和 AirPods / Watch 教程
-                // 那些自绘卡片页共用同一段画线代码，粗细才是 1/scale 而不是系统的 1pt。
-                // BUILD170：只留 Club AI 实验室一行（训练包、全部报告、报告时间都在实验室里），带和首页一样的 AI 角标。
-                Section {
-                    BojiMeListRow {
-                        mePath.append(MeRoute.clubAI)
-                    } label: {
-                        // 和其他行同一套尺寸（图标 18 / 列宽 24 / 间距 16 / 标题 17 / 行高 52），
-                        // 只是标题右上角挂一枚 AI 角标。
-                        HStack(alignment: .center, spacing: ListMetrics.iconTitleSpacing) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: ListMetrics.iconSize, weight: .medium))
-                                .foregroundStyle(BojiColor.textPrimary)
-                                .frame(width: ListMetrics.iconColumnWidth, height: ListMetrics.iconColumnWidth)
-                                .accessibilityHidden(true)
-                            HStack(alignment: .top, spacing: 3) {
-                                Text("Club AI 实验室")
-                                    .font(.system(size: ListMetrics.titleFontSize, weight: .regular))
-                                    .foregroundStyle(BojiColor.textPrimary)
-                                    .lineLimit(1)
-                                MeAIBadge()
-                                    .offset(y: -5)
-                            }
-                            Spacer(minLength: 8)
-                            BojiDisclosureChevron()
-                        }
-                        .frame(minHeight: ListMetrics.rowHeight)
-                        .contentShape(Rectangle())
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("Club AI 实验室")
-                    }
-                    // 跳转触感仍由 mePath 变化统一给（见 body 末尾 bojiFeedback）。
-                    .clubSettingsRowChrome()
-                    .clubSettingsRowDivider()
-                    // #10 ⑥：日报 / 周报的时间与通知一个入口直达（原来要进实验室再找「生成设置」）。
-                    meLink(.reportSettings, symbol: "doc.text", title: "日报与周报") {
-                        BojiReportScheduleSummaryText()
-                    }
-                    .clubSettingsRowDivider()
-                    trainingPreferencesRow
-                }
-
-                // 3. 穿戴设备与健康数据
-                Section {
-                    meLink(.wearables, symbol: "applewatch", title: "穿戴设备") {
-                        WearableSummaryDot()
-                    }
-                    .clubSettingsRowDivider()
-                    healthRow
-                }
-
-                // 4. 偏好与账户管理（通知已统一收归右上角「设置」，避免重复入口）
-                Section {
-                    meLink(.theme, symbol: "rectangle.stack", title: "首页舞台")
-                        .clubSettingsRowDivider()
-                    meLink(.sync, symbol: "icloud", title: "同步") {
-                        CloudSyncStatusView(monitor: store.syncStatusMonitor) { status in
-                            Text(status.label)
-                                .font(.system(size: ListMetrics.trailingFontSize))
-                                .foregroundStyle(BojiColor.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .clubSettingsRowDivider()
-                    membershipRow
-                }
-
-                Section {
-                    accountRow
-                }
-            }
-            .clubSettingsListChrome()
-            // 系统分隔线粗细由 iOS 决定（3x 屏约 1pt / 3px），代码改不动，
-            // 所以整页关掉系统线，改由每一行自己铺 `ListRowHairline`。
-            .listRowSeparator(.hidden)
-            // 给浮动胶囊让出 56pt：safeAreaInset 只改滚动内容的起点，内容仍然能滚到胶囊下面（iOS 16 起可用）。
-            .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: BojiMeTopBar<EmptyView>.height) }
-            .bojiMargins(.top, 4)
+                meTopBar
+                    .zIndex(1)
+                meListContent
             }
             .background(Color.appBackground.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MeRoute.self) { route in
-                switch route {
-                case .clubAI:
-                    BojiObservationHubView()
-                        .clubPushDestination132()
-                        .toolbar(.hidden, for: .tabBar)
-                case .planPack:
-                    BojiPlanPackSheet(date: Date())
-                        .clubPushDestination132()
-                        .toolbar(.hidden, for: .tabBar)
-                case .reports:
-                    ReportLibraryView()
-                        .clubPushDestination132()
-                        .toolbar(.hidden, for: .tabBar)
-                case .reportSettings:
-                    ClubAIGenerationSettingsView(anchor: .settings)
-                        .clubPushDestination132()
-                        .toolbar(.hidden, for: .tabBar)
-                case .wearables:
-                    BojiWearablesHubView()
-                        .clubPushDestination132()
-                        .toolbar(.hidden, for: .tabBar)
-                case .health:
-                    HealthConnectionsView(date: Date(), embeddedInNavigation: true)
-                        .clubPushDestination132()
-                        .toolbar(.hidden, for: .tabBar)
-                case .theme:
-                    BojiThemeSettingsView()
-                        .clubPushDestination132()
-                        .toolbar(.hidden, for: .tabBar)
-                case .preferences:
-                    // BUILD178f #7：「通知」直接进通知页，不再先进「更多设置」再点一次「通知与提醒」。
-                    NotificationSettingsView()
-                        .clubPushDestination132()
-                        .toolbar(.hidden, for: .tabBar)
-                case .sync:
-                    CloudStorageUsageView()
-                        .clubPushDestination132()
-                        .toolbar(.hidden, for: .tabBar)
-                }
+                meDestination(for: route)
             }
             .sheet(isPresented: $showIdentityEditor) {
                 MemberIdentityEditor()
@@ -2978,6 +2773,280 @@ struct BojiStudioMe: View {
         .tint(BojiColor.inkPrimary)
         // BUILD182 #15：进 / 出二级页给一次选中触感（原来靠行上的点按手势，那个手势会吞掉跳转）。
         .bojiFeedback(.selection, trigger: mePath.count)
+    }
+
+    private var meTopBar: some View {
+        BojiMeTopBar {
+            NavigationLink {
+                BojiMoreSettingsHub(onAccount: onAccount, onMeals: onMeals)
+                    .clubPushDestination132()
+                    .toolbar(.hidden, for: .tabBar)
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .frame(width: 40, height: 40)
+                    .bojiControlGlass(in: Circle(), interactive: true)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.bojiTap)
+            .accessibilityLabel("设置")
+        }
+    }
+
+    private var meListContent: some View {
+        List {
+            // 1. 身份区（方案 A）：不放卡片，直接放在页面底色上，居中排版，零分割线。
+            //    头像 88 → 昵称 24（点按编辑头像与昵称）→ 训练目标玻璃胶囊 → 三项数据（身高 / 体重 / 今日预算，均可直接点按编辑）。
+            meIdentitySection
+
+            // 2. AI 实验室与训练档案（原生 List 分组，无顶部小字）
+            Section {
+                meClubAIRow
+                // #10 ⑥：日报 / 周报的时间与通知一个入口直达（原来要进实验室再找「生成设置」）。
+                meLink(.reportSettings, symbol: "doc.text", title: "日报与周报") {
+                    BojiReportScheduleSummaryText()
+                }
+                .clubSettingsRowDivider()
+                trainingPreferencesRow
+            }
+
+            // 3. 穿戴设备与健康数据
+            Section {
+                meLink(.wearables, symbol: "applewatch", title: "穿戴设备") {
+                    WearableSummaryDot()
+                }
+                .clubSettingsRowDivider()
+                healthRow
+            }
+
+            // 4. 偏好与账户管理（通知已统一收归右上角「设置」，避免重复入口）
+            Section {
+                meLink(.theme, symbol: "rectangle.stack", title: "首页舞台")
+                    .clubSettingsRowDivider()
+                meLink(.sync, symbol: "icloud", title: "同步") {
+                    CloudSyncStatusView(monitor: store.syncStatusMonitor) { status in
+                        Text(status.label)
+                            .font(.system(size: ListMetrics.trailingFontSize))
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                .clubSettingsRowDivider()
+                membershipRow
+            }
+
+            Section {
+                accountRow
+            }
+        }
+        .clubSettingsListChrome()
+        // 系统分隔线粗细由 iOS 决定（3x 屏约 1pt / 3px），代码改不动，
+        // 所以整页关掉系统线，改由每一行自己铺 `ListRowHairline`。
+        .listRowSeparator(.hidden)
+        // 给浮动胶囊让出 56pt：safeAreaInset 只改滚动内容的起点，内容仍然能滚到胶囊下面（iOS 16 起可用）。
+        .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: BojiMeTopBar<EmptyView>.height) }
+        .bojiMargins(.top, 4)
+    }
+
+    private var meIdentitySection: some View {
+        Section {
+            VStack(spacing: 0) {
+                Button {
+                    BojiHaptics.tick()
+                    showIdentityEditor = true
+                } label: {
+                    VStack(spacing: 0) {
+                        ClubAvatarView(profile: profile, size: 88, ringOpacity: 0.06, ringWidth: 0.5)
+                            .shadow(color: .black.opacity(0.08), radius: 11, y: 8)
+
+                        Text(displayName)
+                            .font(.system(size: 24, weight: .semibold))
+                            .tracking(-0.3)
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .lineLimit(1)
+                            .padding(.top, 14)
+                    }
+                    .padding(.horizontal, 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.bojiTap)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint("编辑头像与昵称")
+                .accessibilityIdentifier("me_identity_edit_button")
+
+                meGoalMenu
+                meHeroStatsRow
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 2)
+            .padding(.bottom, 8)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    private var meGoalMenu: some View {
+        let currentGoal = profile.normalizedGoal
+        let shortDirection = goalDirectionShortLabel
+        return Menu {
+            ForEach(MemberProfile.standardGoals, id: \.self) { item in
+                Button {
+                    quickSwitchGoal(item)
+                } label: {
+                    if currentGoal == item {
+                        Label(item, systemImage: "checkmark")
+                    } else {
+                        Text(item)
+                    }
+                }
+            }
+            Divider()
+            Button {
+                BojiHaptics.tick()
+                statEditorKind = .goal
+            } label: {
+                Label("目标说明与设置…", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(currentGoal)
+                    .foregroundStyle(BojiColor.textPrimary)
+                Rectangle()
+                    .fill(BojiColor.outline)
+                    .frame(width: 1, height: 10)
+                Text(shortDirection)
+                    .foregroundStyle(BojiColor.textSecondary)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(BojiColor.textTertiary)
+                    .padding(.leading, 1)
+            }
+            .font(.system(size: 13, weight: .medium))
+            .contentTransition(.numericText())
+            .lineLimit(1)
+            .padding(.horizontal, 13)
+            .frame(height: 30)
+            .bojiControlGlass(in: Capsule(), interactive: true)
+            .contentShape(Capsule())
+        }
+        .padding(.top, 12)
+        .accessibilityLabel("训练目标：\(currentGoal)，\(shortDirection)")
+        .accessibilityIdentifier("me_stat_goal")
+    }
+
+    private var meHeroStatsRow: some View {
+        let heightCm = profile.height
+        let currentW = store.effectiveWeightKilograms() ?? profile.weight
+        let todayBudget = BojiEnergyLedgerEngine.ledger(store: store, health: health, target: nutritionTarget, date: Date()).budget
+        return HStack(alignment: .top, spacing: 0) {
+            meHeroStat(
+                value: heightCm > 0 ? "\(Int(heightCm.rounded()))" : "—",
+                unit: "cm",
+                label: "身高"
+            ) {
+                statEditorKind = .height
+            }
+            .accessibilityLabel(heightCm > 0 ? "身高 \(Int(heightCm.rounded())) 厘米" : "身高未填写")
+            .accessibilityHint("轻点修改身高")
+            .accessibilityIdentifier("me_stat_height")
+
+            meHeroStat(
+                value: currentW > 0 ? String(format: "%.1f", currentW) : "—",
+                unit: "kg",
+                label: "体重"
+            ) {
+                showWeightSheet = true
+            }
+            .accessibilityIdentifier("me_stat_weight")
+
+            meHeroStat(
+                value: Int(todayBudget.rounded()).formatted(),
+                unit: "kcal",
+                label: "今日预算"
+            ) {
+                calorieTargetFocus = .calories
+            }
+            .accessibilityIdentifier("me_stat_budget")
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 20)
+    }
+
+    private var meClubAIRow: some View {
+        BojiMeListRow {
+            mePath.append(MeRoute.clubAI)
+        } label: {
+            // 和其他行同一套尺寸（图标 18 / 列宽 24 / 间距 16 / 标题 17 / 行高 52），
+            // 只是标题右上角挂一枚 AI 角标。
+            HStack(alignment: .center, spacing: ListMetrics.iconTitleSpacing) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: ListMetrics.iconSize, weight: .medium))
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .frame(width: ListMetrics.iconColumnWidth, height: ListMetrics.iconColumnWidth)
+                    .accessibilityHidden(true)
+                HStack(alignment: .top, spacing: 3) {
+                    Text("Club AI 实验室")
+                        .font(.system(size: ListMetrics.titleFontSize, weight: .regular))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .lineLimit(1)
+                    MeAIBadge()
+                        .offset(y: -5)
+                }
+                Spacer(minLength: 8)
+                BojiDisclosureChevron()
+            }
+            .frame(minHeight: ListMetrics.rowHeight)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Club AI 实验室")
+        }
+        // 跳转触感仍由 mePath 变化统一给（见 body 末尾 bojiFeedback）。
+        .clubSettingsRowChrome()
+        .clubSettingsRowDivider()
+    }
+
+    @ViewBuilder
+    private func meDestination(for route: MeRoute) -> some View {
+        switch route {
+        case .clubAI:
+            BojiObservationHubView()
+                .clubPushDestination132()
+                .toolbar(.hidden, for: .tabBar)
+        case .planPack:
+            BojiPlanPackSheet(date: Date())
+                .clubPushDestination132()
+                .toolbar(.hidden, for: .tabBar)
+        case .reports:
+            ReportLibraryView()
+                .clubPushDestination132()
+                .toolbar(.hidden, for: .tabBar)
+        case .reportSettings:
+            ClubAIGenerationSettingsView(anchor: .settings)
+                .clubPushDestination132()
+                .toolbar(.hidden, for: .tabBar)
+        case .wearables:
+            BojiWearablesHubView()
+                .clubPushDestination132()
+                .toolbar(.hidden, for: .tabBar)
+        case .health:
+            HealthConnectionsView(date: Date(), embeddedInNavigation: true)
+                .clubPushDestination132()
+                .toolbar(.hidden, for: .tabBar)
+        case .theme:
+            BojiThemeSettingsView()
+                .clubPushDestination132()
+                .toolbar(.hidden, for: .tabBar)
+        case .preferences:
+            // BUILD178f #7：「通知」直接进通知页，不再先进「更多设置」再点一次「通知与提醒」。
+            NotificationSettingsView()
+                .clubPushDestination132()
+                .toolbar(.hidden, for: .tabBar)
+        case .sync:
+            CloudStorageUsageView()
+                .clubPushDestination132()
+                .toolbar(.hidden, for: .tabBar)
+        }
     }
 
     // MARK: - 「我的」页行与路由
@@ -3192,19 +3261,9 @@ private struct BojiMeTopBar<Trailing: View>: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity)
-        .background(alignment: .top) {
-            LinearGradient(
-                stops: [
-                    .init(color: Color.appBackground, location: 0),
-                    .init(color: Color.appBackground, location: 0.55),
-                    .init(color: Color.appBackground.opacity(0), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 20)
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
+        .background {
+            BojiProgressiveTopFade()
+                .padding(.bottom, -10)
         }
     }
 }

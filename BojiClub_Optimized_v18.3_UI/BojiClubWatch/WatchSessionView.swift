@@ -690,15 +690,15 @@ struct WatchSessionView: View {
         .accessibilityLabel("当前\(right ? "右侧" : "左侧")，轻点切换")
     }
 
-    /// BUILD213 #3：力量主页右上角的自动识别开关。看起来 26pt，可点区域 32pt。
+    /// BUILD213 #3 + BOJI Q1.0：力量主页右上角的 BOJI Q1.0 自动识别开关。看起来 26pt，可点区域 32pt。
     private var detectToggle: some View {
         let on = manager.isAutoDetectEnabled
-        let tint: Color = on ? .purple : .gray
+        let tint: Color = on ? Color(red: 0.48, green: 0.62, blue: 0.84) : .gray
         return Button {
             manager.toggleAutoDetect()
-            flashHint(on ? "已关闭自动识别，记组请点完成本组" : "已开启自动识别")
+            flashHint(on ? "\(BojiQ1ModelIdentity.shortTitle) 已暂停，记组请点完成本组" : "\(BojiQ1ModelIdentity.shortTitle) 自动识别已开启")
         } label: {
-            Image(systemName: on ? "wand.and.stars" : "wand.and.stars.inverse")
+            Image(systemName: on ? "waveform.path.ecg" : "hand.raised.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 26, height: 26)
@@ -708,7 +708,7 @@ struct WatchSessionView: View {
         }
         .buttonStyle(.plain)
         .padding(.top, -4)
-        .accessibilityLabel(on ? "自动识别已开启" : "自动识别已关闭")
+        .accessibilityLabel(on ? "\(BojiQ1ModelIdentity.shortTitle) 自动识别已开启" : "\(BojiQ1ModelIdentity.shortTitle) 自动识别已关闭")
         .accessibilityHint("轻点切换")
     }
 
@@ -775,17 +775,29 @@ struct WatchSessionView: View {
 
     private func confirmationPrimary(_ item: WatchWorkoutManager.PendingSetConfirmation) -> some View {
         let needsWeight = manager.pendingNeedsWeightEntry
-        let subtitle = item.usedDetectedReps ? (item.isTentativeReps ? "请核对识别次数" : "识别到一组") : "请核对计划次数"
+        let baseSubtitle = item.usedDetectedReps
+            ? (item.isTentativeReps ? "\(BojiQ1ModelIdentity.shortTitle) 请核对次数" : "\(BojiQ1ModelIdentity.shortTitle) 识别完成")
+            : "\(BojiQ1ModelIdentity.shortTitle) 请核对计划次数"
+        let effortTag: String = {
+            if item.isNearFailure, let vl = item.velocityLossRatio {
+                return "  掉速 \(Int((vl * 100).rounded()))% 近力竭"
+            }
+            if let tempo = item.tempoSecondsPerRep, tempo > 0 {
+                return String(format: "  均 %.1fs/次", tempo)
+            }
+            return ""
+        }()
         let queued = manager.queuedConfirmationCount > 0 ? "，另有 \(manager.queuedConfirmationCount) 组" : ""
+        let brandBlue = Color(red: 0.48, green: 0.62, blue: 0.84)
         return VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.exercise.name)
                     .font(.system(size: 16, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text(subtitle + queued)
+                Text(baseSubtitle + effortTag + queued)
                     .font(.caption2)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(item.isNearFailure ? Color.orange : brandBlue)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }

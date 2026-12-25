@@ -570,6 +570,10 @@ final class AIService: ObservableObject {
                 if let kind = $0.setKind, kind != .working { obj["set_kind"] = .string(kind.rawValue) }
                 if let rest = $0.actualRestSeconds, rest > 0 { obj["actual_rest_seconds"] = .number(Double(rest)) }
                 if let work = $0.activeWorkSeconds, work > 0 { obj["active_work_seconds"] = .number(Double(work)) }
+                if let tempo = $0.tempoSecondsPerRep, tempo > 0 { obj["tempo_s_per_rep"] = .number(tempo) }
+                if let vl = $0.velocityLossRatio, vl >= 0 { obj["velocity_loss_ratio"] = .number(vl) }
+                if $0.isNearFailure == true { obj["near_failure"] = .bool(true) }
+                if let cons = $0.repConsistencyScore, cons > 0 { obj["rep_consistency"] = .number(cons) }
                 if done { obj["record_status"] = .string("已完成") }
                 return .object(obj)
             })]
@@ -665,6 +669,47 @@ final class AIService: ObservableObject {
                                                   target: target,
                                                   goalText: goalContext?.days.last?.profile?.goal) {
             payload["_recent_context"] = recent
+        }
+        // BOJI Q1.0 运动遥测摘要（下划线前缀，不改变历史日报提交指纹；供 Club AI 日报/周报识别真实末段掉速与近力竭刺激）。
+        if dims.training {
+            var q1TrackedSets = 0
+            var q1NearFailureSets = 0
+            var q1TempoSum = 0.0
+            var q1TempoCount = 0
+            var q1Notable: [JSONValue] = []
+            for ex in log.exercises where !ex.isCardioExercise {
+                let completedSets = ex.sets.filter(\.validCompletion)
+                let withTempo = completedSets.compactMap(\.tempoSecondsPerRep).filter { $0 > 0 }
+                let nearSets = completedSets.filter { $0.isNearFailure == true || ($0.velocityLossRatio ?? 0) >= 0.25 }
+                if !withTempo.isEmpty || !nearSets.isEmpty {
+                    q1TrackedSets += max(withTempo.count, nearSets.count)
+                    q1NearFailureSets += nearSets.count
+                    q1TempoSum += withTempo.reduce(0, +)
+                    q1TempoCount += withTempo.count
+                    let peakLoss = completedSets.compactMap(\.velocityLossRatio).max()
+                    if let peakLoss, peakLoss >= 0.22 {
+                        q1Notable.append(.object([
+                            "exercise": .string(String(ex.displayName.prefix(40))),
+                            "near_failure_sets": .number(Double(nearSets.count)),
+                            "peak_velocity_loss_pct": .number((peakLoss * 100).rounded())
+                        ]))
+                    }
+                }
+            }
+            if q1TrackedSets > 0 {
+                var q1Summary: [String: JSONValue] = [
+                    "model": .string(BojiQ1ModelIdentity.shortTitle),
+                    "tracked_sets": .number(Double(q1TrackedSets)),
+                    "near_failure_sets": .number(Double(q1NearFailureSets))
+                ]
+                if q1TempoCount > 0 {
+                    q1Summary["avg_tempo_s_per_rep"] = .number(((q1TempoSum / Double(q1TempoCount)) * 10).rounded() / 10)
+                }
+                if !q1Notable.isEmpty {
+                    q1Summary["notable_fatigue_exercises"] = .array(Array(q1Notable.prefix(5)))
+                }
+                payload["_boji_q1_telemetry"] = .object(q1Summary)
+            }
         }
         return AIInput(kind: "report", date: ClubDates.key(date), payload: payload)
     }
