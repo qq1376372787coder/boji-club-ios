@@ -1,0 +1,160 @@
+name: iOS Ship
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 运行模式
+        type: choice
+        options:
+          - preview
+          - check
+          - ship
+        default: ship
+      version:
+        description: Marketing Version（留空 = 用工程里的值）
+        type: string
+        default: ""
+      build_number:
+        description: Build Number（留空 = 自动取唯一值）
+        type: string
+        default: ""
+      group:
+        description: TestFlight 群组名（留空 = 用 config/ios-ship.env 里的 BETA_GROUP）
+        type: string
+        default: ""
+      runner:
+        description: macOS runner 镜像
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+          - macos-latest
+        default: macos-15
+      xcode:
+        description: Xcode 版本目录（留空 = 用镜像默认，如 16.4）
+        type: string
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    name: Build & Ship
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 90
+    env:
+      MODE: ${{ inputs.mode || 'ship' }}
+      ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+      TEAM_ID: ${{ vars.TEAM_ID }}
+      SCHEME: ${{ vars.SCHEME }}
+      CONFIGURATION: ${{ vars.CONFIGURATION }}
+      BUNDLE_ID: ${{ vars.BUNDLE_ID }}
+      PROJECT_DIR: ${{ vars.PROJECT_DIR }}
+      MARKETING_VERSION: ${{ inputs.version }}
+      BUILD_NUMBER: ${{ inputs.build_number }}
+      BETA_GROUP: ${{ inputs.group || vars.BETA_GROUP }}
+      ASC_KEY_PATH: ${{ github.workspace }}/.keys/AuthKey.p8
+      CONFIG_FILE: ${{ github.workspace }}/config/ios-ship.env
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 选择 Xcode
+        if: ${{ inputs.xcode != '' }}
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_${{ inputs.xcode }}.app"
+          xcodebuild -version
+
+      - name: 环境信息
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          sw_vers
+          python3 --version
+
+      - name: 准备 ASC 私钥
+        env:
+          P8_B64: ${{ secrets.ASC_API_KEY_P8_B64 }}
+          P8_RAW: ${{ secrets.ASC_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$ASC_KEY_PATH")"
+          if [ -n "$P8_B64" ]; then
+            python3 -c "import base64,sys;open(sys.argv[2],'wb').write(base64.b64decode(sys.argv[1]))" "$P8_B64" "$ASC_KEY_PATH"
+          elif [ -n "$P8_RAW" ]; then
+            printf '%s' "$P8_RAW" > "$ASC_KEY_PATH"
+          else
+            echo "::error::缺少 secret ASC_API_KEY_P8_B64（或 ASC_API_KEY_P8）"
+            exit 1
+          fi
+          chmod 600 "$ASC_KEY_PATH"
+          test -s "$ASC_KEY_PATH"
+
+      - name: 安装 XcodeGen（工程用 project.yml 时才需要）
+        run: |
+          set -euo pipefail
+          if git ls-files | grep -Eq '(^|/)project\.yml$'; then
+            brew install xcodegen
+          fi
+
+      - name: 预览编译（不签名）
+        if: ${{ env.MODE == 'preview' }}
+        run: bash scripts/build.sh preview
+
+      - name: 编译校验（设备 SDK，不签名不上传）
+        if: ${{ env.MODE == 'check' }}
+        run: bash scripts/build.sh check
+
+      - name: 编译 + 导出 IPA
+        if: ${{ env.MODE == 'ship' }}
+        run: bash scripts/build.sh archive
+
+      - name: 上传到 App Store Connect
+        if: ${{ env.MODE == 'ship' }}
+        run: bash scripts/upload.sh
+
+      - name: 加入 TestFlight 群组
+        if: ${{ env.MODE == 'ship' && env.BETA_GROUP != '' }}
+        run: |
+          set -euo pipefail
+          source build/metadata.env
+          bash scripts/testflight.sh "$MARKETING_VERSION" "$BUILD_NUMBER" "$BETA_GROUP"
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-${{ github.run_number }}
+          path: |
+            build/export/*.ipa
+            build/export/*.dSYM
+            build/logs/*.log
+          if-no-files-found: ignore
+
+      - name: 汇总
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "### iOS Ship"
+            echo ""
+            if [ -f build/metadata.env ]; then
+              source build/metadata.env
+              echo "- 版本: $MARKETING_VERSION ($BUILD_NUMBER)"
+              echo "- IPA: $IPA_PATH"
+            else
+              echo "- 未产出构建"
+            fi
+            echo "- 模式: $MODE"
+          } >> "$GITHUB_STEP_SUMMARY"

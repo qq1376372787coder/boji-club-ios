@@ -1,0 +1,23 @@
+{
+  "build": "1.0.0 (203)",
+  "checked_on": "2026-12-05",
+  "enforce": false,
+  "checks": {
+    "demo_account": "todo",
+    "live_backend": "todo",
+    "review_notes": "todo",
+    "screenshots_match_build": "todo",
+    "account_deletion_device_test": "todo",
+    "privacy_labels_match_runtime": "todo",
+    "iap_reachable_by_reviewer": "todo"
+  },
+  "notes": {
+    "demo_account": "Verify boji_review (user_id 970176) login and active membership + AI quota after adding api.bojiclub.fun CNAME.",
+    "live_backend": "Add Cloudflare CNAME api -> c642a983-d20a-4f17-85e1-cdfd192aabac.cfargotunnel.com (Proxied) and verify https://api.bojiclub.fun/account/v1/me returns 401.",
+    "review_notes": "Paste bilingual notes from AppStore_Review_Notes_v12.md and attach 1-minute device screen recording.",
+    "screenshots_match_build": "Upload iPhone Dynamic Island (6.9\" / 6.7\") + Apple Watch screenshots captured from 1.0.0 (203). iPad support disabled (TARGETED_DEVICE_FAMILY=1).",
+    "account_deletion_device_test": "Test Settings -> 账号、同步与数据 -> 注销账号 on a real device and verify old account does not resurrect on re-login.",
+    "privacy_labels_match_runtime": "Verify App Store Connect Privacy Nutrition Labels match PrivacyInfo.xcprivacy (Name, User ID, Device ID, Health, Fitness, Photos/Videos, Other User Content, Purchase History, Customer Support; all Tracking=No).",
+    "iap_reachable_by_reviewer": "Attach annual subscription product (nianfu) to version 1.0.0 in App Store Connect and verify Sandbox purchase + Restore Purchases."
+  }
+}

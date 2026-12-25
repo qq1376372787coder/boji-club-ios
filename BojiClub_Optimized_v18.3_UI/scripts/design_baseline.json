@@ -1,0 +1,1290 @@
+{
+ "AICards.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "AIRunStream.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "AIService.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "AIViews.swift": {
+  "color": 8,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "AccountService.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "AppStore.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BodyFactsView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BodyWeightResolver196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "Boji180Body.swift": {
+  "color": 1,
+  "font": 21,
+  "glass": 0,
+  "nested": 0,
+  "radius": 3
+ },
+ "Boji180Meal.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "Boji180Plan.swift": {
+  "color": 0,
+  "font": 8,
+  "glass": 0,
+  "nested": 0,
+  "radius": 1
+ },
+ "Boji180Report.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "Boji180Settings.swift": {
+  "color": 11,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "Boji180Training.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "Boji180Workout.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiAirPodsMotionService.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiAppleWatchPage196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 1
+ },
+ "BojiArtworkPalette196.swift": {
+  "color": 1,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiAuthAndOnboarding.swift": {
+  "color": 0,
+  "font": 23,
+  "glass": 0,
+  "nested": 0,
+  "radius": 3
+ },
+ "BojiAuthTransition196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiBadges189.swift": {
+  "color": 1,
+  "font": 6,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiBento183.swift": {
+  "color": 2,
+  "font": 12,
+  "glass": 0,
+  "nested": 0,
+  "radius": 5
+ },
+ "BojiBodyQuickEntry196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiBuild179.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiCanvasEditor187.swift": {
+  "color": 0,
+  "font": 5,
+  "glass": 0,
+  "nested": 0,
+  "radius": 1
+ },
+ "BojiClubApp.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiClubWall194.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiCommunity189.swift": {
+  "color": 1,
+  "font": 34,
+  "glass": 0,
+  "nested": 0,
+  "radius": 5
+ },
+ "BojiComponents.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiCoreSupport.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiCountdown182.swift": {
+  "color": 5,
+  "font": 4,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiDailyPosters182.swift": {
+  "color": 13,
+  "font": 14,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiDayFilm181.swift": {
+  "color": 0,
+  "font": 5,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiDayFilmEngine181.swift": {
+  "color": 3,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiDayFilmScenes181.swift": {
+  "color": 32,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 1
+ },
+ "BojiDesignKit.swift": {
+  "color": 1,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiDesignSystem195.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiDesignSystem196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiDiet195.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiDietCards196.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 1
+ },
+ "BojiDietCards197.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiDietJournal189.swift": {
+  "color": 13,
+  "font": 26,
+  "glass": 0,
+  "nested": 0,
+  "radius": 3
+ },
+ "BojiEnergyLedger189.swift": {
+  "color": 0,
+  "font": 8,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiGrowthClub190.swift": {
+  "color": 0,
+  "font": 19,
+  "glass": 0,
+  "nested": 0,
+  "radius": 3
+ },
+ "BojiHitchMonitor.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiHomeStage181.swift": {
+  "color": 30,
+  "font": 16,
+  "glass": 0,
+  "nested": 0,
+  "radius": 5
+ },
+ "BojiHomeStage182.swift": {
+  "color": 3,
+  "font": 11,
+  "glass": 0,
+  "nested": 0,
+  "radius": 3
+ },
+ "BojiIMUFlywheelStore.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiIslandPrinter196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiKeepsakeBox194.swift": {
+  "color": 3,
+  "font": 7,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiLoaders178.swift": {
+  "color": 0,
+  "font": 2,
+  "glass": 0,
+  "nested": 0,
+  "radius": 3
+ },
+ "BojiLocker194.swift": {
+  "color": 11,
+  "font": 6,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiLoginBarrage.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiLoopPager184.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiMaterial194.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiMealConfirm196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 1,
+  "radius": 0
+ },
+ "BojiMedal194.swift": {
+  "color": 1,
+  "font": 6,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiMedalRack194.swift": {
+  "color": 6,
+  "font": 5,
+  "glass": 0,
+  "nested": 0,
+  "radius": 1
+ },
+ "BojiMuscleGlyph189.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 2
+ },
+ "BojiMusic181.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiMusicPicker187.swift": {
+  "color": 0,
+  "font": 7,
+  "glass": 0,
+  "nested": 0,
+  "radius": 2
+ },
+ "BojiNavigation196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiObservationHubView.swift": {
+  "color": 1,
+  "font": 2,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPackMarket189.swift": {
+  "color": 0,
+  "font": 23,
+  "glass": 0,
+  "nested": 0,
+  "radius": 1
+ },
+ "BojiPackPoster183.swift": {
+  "color": 4,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 3
+ },
+ "BojiPackShare189.swift": {
+  "color": 0,
+  "font": 11,
+  "glass": 0,
+  "nested": 0,
+  "radius": 2
+ },
+ "BojiPendulumHost194.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPersonalRecords178.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPlanBoard195.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPlanComposer196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPlanDesign196.swift": {
+  "color": 0,
+  "font": 7,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPlanFlow191.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPlanMembership196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPlanPoster197.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPlanSquare190.swift": {
+  "color": 1,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPlanSquareFeed195.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPlanWorkbench197.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiPosterCamera181.swift": {
+  "color": 2,
+  "font": 4,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiQuest191.swift": {
+  "color": 28,
+  "font": 29,
+  "glass": 0,
+  "nested": 0,
+  "radius": 8
+ },
+ "BojiQuickIntents.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiRecordsDashboard.swift": {
+  "color": 59,
+  "font": 5,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiReportExperienceViews.swift": {
+  "color": 2,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiReportV4.swift": {
+  "color": 3,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiRunEngine.swift": {
+  "color": 1,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiRunPoster179.swift": {
+  "color": 11,
+  "font": 9,
+  "glass": 0,
+  "nested": 0,
+  "radius": 2
+ },
+ "BojiRunViews.swift": {
+  "color": 6,
+  "font": 39,
+  "glass": 0,
+  "nested": 0,
+  "radius": 1
+ },
+ "BojiSeason189.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSenseCards183.swift": {
+  "color": 6,
+  "font": 4,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSenseFieldTest195.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSenseFlywheelDataView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSenseHabitAdapter.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSenseHubView.swift": {
+  "color": 6,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSenseQuality188.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSenseStatusKit.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSenseSupportedExercisesView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSenseTryOutView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSenseViews.swift": {
+  "color": 1,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSettings178.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiSplitFlap194.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiStrengthEnergy.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiStudioProfileViews.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiStudioV3.swift": {
+  "color": 19,
+  "font": 16,
+  "glass": 0,
+  "nested": 0,
+  "radius": 6
+ },
+ "BojiTabHeader185.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiThemeEngine.swift": {
+  "color": 0,
+  "font": 27,
+  "glass": 0,
+  "nested": 0,
+  "radius": 16
+ },
+ "BojiTrainingAnalytics.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiTrainingFlow196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiTrainingHub184.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiTreasureArt193.swift": {
+  "color": 1,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 3
+ },
+ "BojiTreasureMap193.swift": {
+  "color": 7,
+  "font": 4,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiViewfinder183.swift": {
+  "color": 2,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiWallObjects194.swift": {
+  "color": 10,
+  "font": 5,
+  "glass": 0,
+  "nested": 0,
+  "radius": 1
+ },
+ "BojiWatchSyncService.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiWeightHistory196.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiWorkoutKeypad185.swift": {
+  "color": 2,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "BojiWorkoutPoster.swift": {
+  "color": 56,
+  "font": 49,
+  "glass": 0,
+  "nested": 0,
+  "radius": 5
+ },
+ "CloudSync.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubAIRows.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubAIShell.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubAdaptive.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubAutomation.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubAutomationService.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubHistory.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubHomeInsight.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubInsightLedger.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubInsightRules.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubPlanFollowup.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubPlanFollowupView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubProposalSync.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubRemotePush.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubSeason.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubWorkoutSummary.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ClubWorkoutSummaryView.swift": {
+  "color": 15,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "DailyExperience.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "DailyReportPage.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "DashboardComponents.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "Design.swift": {
+  "color": 4,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "DesignTokens.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ExerciseLibraryView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ExerciseVisibleCatalog.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "FlowDesign.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "FoodComponents.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "FoodCutoutView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "HealthData.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "HealthViews.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "JourneyComponents.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "JourneyRules.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ManagedPlanEditor126.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ManualPlan.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ManualPlanView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "MealBatchReviewView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "MealCamera.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "MealEditorView.swift": {
+  "color": 9,
+  "font": 3,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "MealSpeechInput.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "MemberFeedback128.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "MemberFeedbackViews128.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 2
+ },
+ "MembershipService.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "Models.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "NativeData134.swift": {
+  "color": 4,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "NativeInterface132.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "NutritionView.swift": {
+  "color": 7,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "OnboardingV2.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "PlanExplanation.swift": {
+  "color": 1,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "PlanHubViews.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "PlanManagement.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "PlanRemindersView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "PlanShiftViews.swift": {
+  "color": 0,
+  "font": 2,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "PlanView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ProductArchitecture.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ProfileView.swift": {
+  "color": 1,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "RecordReliability.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "RecordRepairViews.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ReportLibraryView.swift": {
+  "color": 3,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "ReportShareViews.swift": {
+  "color": 30,
+  "font": 5,
+  "glass": 0,
+  "nested": 0,
+  "radius": 4
+ },
+ "RevenueCatViews.swift": {
+  "color": 28,
+  "font": 6,
+  "glass": 0,
+  "nested": 0,
+  "radius": 5
+ },
+ "TCXImport.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "TaskCenterView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "TrainingPlansView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "TrainingRegistrationViews.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "TrendAnalysis.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "WeeklyReportPage.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "WeeklyReview.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "WeeklyReviewView.swift": {
+  "color": 0,
+  "font": 0,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "WorkoutExperience125.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ },
+ "WorkoutView.swift": {
+  "color": 0,
+  "font": 1,
+  "glass": 0,
+  "nested": 0,
+  "radius": 0
+ }
+}

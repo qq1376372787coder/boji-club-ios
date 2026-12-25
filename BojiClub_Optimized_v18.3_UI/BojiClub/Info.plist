@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AccountAPIBaseURL</key>
+	<string>https://api.bojiclub.fun/account/v1</string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.bojiclub.app.reports</string>
+	</array>
+	<key>BojiAPNSEnvironment</key>
+	<string>$(BOJI_APNS_ENVIRONMENT)</string>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<key>ExerciseAPIBaseURL</key>
+	<string>https://api.bojiclub.fun</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>薄肌俱乐部</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.bojiclub.training</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>bojiclub</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>在首页唱机上播放、暂停和切换你的 Apple Music，在 App 里浏览你的歌单、最近播放并搜索歌曲，显示正在播放的专辑封面；可选把训练时听的歌记进这场训练的分享海报。不会上传你的音乐数据。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>拍摄训练分享照片、你主动选择发送的照片，或用于饮食记录和自愿的身体记录；发送或保存前会由你核对。</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>读取你允许共享的身体测量、步数、静息与活动热量、锻炼时长、心率与恢复（HRV/静息心率/VO₂max/血氧）、呼吸、睡眠分期及运动记录，用于身体与训练看板；仅在你开启云端 AI 后，步数、睡眠时长、活动能量、心率、静息心率和身体指标的汇总才会用于日报和周报分析。</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>在你开启训练写入后，把已保存训练的类型、开始和结束时间、距离写入 Apple 健康；没有手表等设备实测时，写入按体重和训练时长估算的活动能量并标注为估算。在你开启“手动记录写入”后，把你手动记录的体重、体脂率和腰围写入 Apple 健康。不会写入心率或组次。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>在户外跑步期间记录 GPS 运动轨迹、实时距离、配速与海拔爬升，用于生成跑步实况与路线回顾；定位仅在你主动开始户外跑步时采集。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>把你说的餐食转成文字，方便补记饮食；录音不保存、不上传。</string>
+	<key>NSMotionUsageDescription</key>
+	<string>读取 AirPods 头部姿态与运动传感数据，用于在跑步时提醒低头与跑姿疲劳、支持点头快捷确认；并在你开启本地动作飞轮后保存 50Hz 纯运动波形用于动作识别改进，所有姿态识别均在本地完成。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>把你生成的训练海报和分享卡片保存到相册。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>选择你主动提供的照片，用于饮食记录或自愿的身体记录。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>仅使用手机本地识别把餐食语音转为文字；不支持时可直接打字。</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>RevenueCatAnnualProductID</key>
+	<string>nianfu</string>
+	<key>RevenueCatMemberEntitlementID</key>
+	<string>薄肌俱乐部_pro</string>
+	<key>RevenueCatPublicSDKKey</key>
+	<string>$(REVENUECAT_PUBLIC_SDK_KEY)</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>ZCOOLKuaiLe-Regular.ttf</string>
+		<string>SourceHanSansSC-Heavy-Subset.otf</string>
+		<string>ArchivoBlack-Regular.ttf</string>
+	</array>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>location</string>
+		<string>fetch</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+		<key>UIImageName</key>
+		<string>BojiLaunchMark</string>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>

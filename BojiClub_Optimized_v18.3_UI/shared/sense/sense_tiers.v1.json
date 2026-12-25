@@ -1,0 +1,150 @@
+{
+  "version": 2,
+  "published_at": "2026-11-27T00:00:00Z",
+  "rules": [
+    {
+      "keyword": "哑铃弯举",
+      "tier": "autoCount",
+      "min_build": 188,
+      "evidence": "BUILD196：收窄到具体弯举（原「弯举」会命中单臂 / 交替等变式）"
+    },
+    {
+      "keyword": "杠铃弯举",
+      "tier": "autoCount",
+      "min_build": 196,
+      "evidence": "BUILD196：与内置规则对齐"
+    },
+    {
+      "keyword": "推肩",
+      "tier": "autoCount",
+      "min_build": 188,
+      "evidence": "BUILD188 内置白名单，待评测"
+    },
+    {
+      "keyword": "肩推",
+      "tier": "autoCount",
+      "min_build": 188,
+      "evidence": "BUILD188 内置白名单，待评测"
+    },
+    {
+      "keyword": "卧推",
+      "tier": "autoSet",
+      "min_build": 188,
+      "evidence": "BUILD196：与内置规则对齐（手腕轨迹受握法影响大，先只分组）"
+    },
+    {
+      "keyword": "高位下拉",
+      "tier": "autoCount",
+      "min_build": 188,
+      "evidence": "BUILD188 内置白名单，待评测"
+    },
+    {
+      "keyword": "坐姿划船",
+      "tier": "autoCount",
+      "min_build": 188,
+      "evidence": "BUILD188 内置白名单，待评测"
+    },
+    {
+      "keyword": "深蹲",
+      "tier": "autoSet",
+      "min_build": 188,
+      "evidence": "BUILD196：与内置规则对齐（手腕轨迹受握法影响大，先只分组）"
+    },
+    {
+      "keyword": "腿举",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "腿弯举",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "腿屈伸",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "腿伸展",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "平板支撑",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "靠墙",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "静蹲",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "支撑",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "悬垂",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "臀桥",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "提踵",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "腿外展",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "腿内收",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "髋外展",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "髋内收",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    },
+    {
+      "keyword": "臀推机",
+      "tier": "unsupported",
+      "min_build": 188,
+      "evidence": "BUILD188 内置：手腕几乎不动"
+    }
+  ]
+}

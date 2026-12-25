@@ -1,0 +1,62 @@
+--- a/public/weekly.php
++++ b/public/weekly.php
+@@ -234,7 +234,8 @@
+         $serverId = aiJobID($user, $clientId, $config);
+         $clientPurpose = (string)($requestBody['payload']['purpose'] ?? 'dialogue');
+         if (!in_array($clientPurpose, ['dialogue','workout','weekly'], true)) { $clientPurpose = 'dialogue'; }
+-        $serverPurpose = $kind === 'coach' ? $clientPurpose : '';
++        $isPlanAdjustment = $kind === 'parse_plan' && ($requestBody['payload']['operation'] ?? '') === 'adjust_intent';
++        $serverPurpose = $isPlanAdjustment ? 'plan_adjustment' : ($kind === 'coach' ? $clientPurpose : '');
+         $onboardingSessionId = null;
+         $contextSnapshot = null;
+         $planOnboardingSession = null;
+@@ -306,7 +307,7 @@
+             $existing->execute([(int)$user['id'], $clientId]);
+             $existingJob = $existing->fetch(PDO::FETCH_ASSOC) ?: null;
+             if ($existingJob && $existingJob['kind'] !== $kind) { $db->rollBack(); fail('任务编号已经用于其他分析。', 409); }
+-            if ($existingJob && $kind === 'coach' && (string)($existingJob['purpose'] ?? '') !== $serverPurpose) { $db->rollBack(); fail('同一任务编号不能更换对话用途。', 409); }
++            if ($existingJob && ($kind === 'coach' || $isPlanAdjustment || ($existingJob['purpose'] ?? '') === 'plan_adjustment') && (string)($existingJob['purpose'] ?? '') !== $serverPurpose) { $db->rollBack(); fail('同一任务编号不能更换对话用途。', 409); }
+             if (!$existingJob && $kind === 'coach') {
+                 try { chatValidateInput($db,(int)$user['id'],$requestBody); }
+                 catch (RuntimeException $e) { $db->rollBack(); fail($e->getMessage(), in_array($e->getCode(),[409,422],true)?$e->getCode():422); }
+@@ -320,7 +321,7 @@
+             if (!$existingJob) {
+                 $insert = $db->prepare('INSERT INTO ai_user_jobs(user_id,client_job_id,server_job_id,kind,purpose,onboarding_session_id,created_at) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP())');
+                 $insert->execute([(int)$user['id'], $clientId, $serverId, $kind,
+-                                  $kind === 'coach' ? $serverPurpose : null,
++                                  $serverPurpose !== '' ? $serverPurpose : null,
+                                   $onboardingSessionId]);
+             }
+             if ($kind === 'coach' && $serverPurpose === 'onboarding_assist' && !$existingJob) {
+--- a/public/task-center.php
++++ b/public/task-center.php
+@@ -77,7 +77,7 @@
+         r.id AS run_id,r.status AS run_status,r.error_code,r.trace_id AS run_trace,r.conversation_id,r.updated_at AS run_updated
+         FROM ai_user_jobs j
+         LEFT JOIN ai_runs r ON r.user_id=j.user_id AND r.client_message_id=j.client_job_id
+-        WHERE j.user_id=? AND j.created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 90 DAY)
++        WHERE j.user_id=? AND COALESCE(j.purpose,'') <> 'plan_adjustment' AND j.created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 90 DAY)
+         ORDER BY sort_at DESC,j.client_job_id DESC");
+     $query->execute([$uid]);
+     $rows = [];
+@@ -281,7 +281,8 @@
+     $id = strtolower($id);
+     if($type==='profile_proposal'){$p=profileProposalPublic($db,$uid,$id);return ['task'=>['task_key'=>'profile_proposal/'.$id,'type'=>$type,'id'=>$id,'kind'=>'profile_change','status'=>$p['status'],'business_status'=>$p['status']==='committed'?'committed':'not_committed','available_actions'=>['open_preview']],'profile_proposal'=>$p,'steps'=>[]];}
+     if ($type === 'ai_job') {
+-        $query = $db->prepare('SELECT client_job_id,server_job_id,kind,completed_at,created_at FROM ai_user_jobs WHERE user_id=? AND client_job_id=?');
++        $query = $db->prepare("SELECT client_job_id,server_job_id,kind,completed_at,created_at FROM ai_user_jobs
++            WHERE user_id=? AND client_job_id=? AND COALESCE(purpose,'') <> 'plan_adjustment'");
+         $query->execute([$uid, $id]);
+         $job = $query->fetch(PDO::FETCH_ASSOC);
+         if (!$job) throw new RuntimeException('任务不存在。', 404);
+--- a/public/task-recovery.php
++++ b/public/task-recovery.php
+@@ -14,7 +14,7 @@
+     $target=$query['id']??null;
+     if($target!==null && (!is_string($target)||!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/D',$target)))fail('任务编号不正确。');
+     try{$position=taskRecoveryPosition((string)($query['cursor']??''));}catch(InvalidArgumentException){fail('任务分页标识不正确。');}
+-    $sql='SELECT client_job_id,server_job_id,kind,created_at FROM ai_user_jobs WHERE user_id=?';$args=[$uid];
++    $sql="SELECT client_job_id,server_job_id,kind,created_at FROM ai_user_jobs WHERE user_id=? AND COALESCE(purpose,'') <> 'plan_adjustment'";$args=[$uid];
+     if($target!==null){$sql.=' AND client_job_id=?';$args[]=$target;}
+     else {
+         // Archived reports remain discoverable beyond temporary task retention.

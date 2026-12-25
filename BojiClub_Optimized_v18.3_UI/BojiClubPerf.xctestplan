@@ -1,0 +1,27 @@
+{
+  "configurations" : [
+    {
+      "id" : "9C3C5706-6F73-4D3A-80E8-E69721220978",
+      "name" : "BojiClubPerf",
+      "options" : {
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:BojiClub.xcodeproj",
+      "identifier" : "000000000000000000000005",
+      "name" : "BojiClub"
+    }
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:BojiClub.xcodeproj",
+        "identifier" : "000000000000000000007005",
+        "name" : "BojiClubUITests"
+      }
+    }
+  ],
+  "version" : 1
+}

@@ -1,0 +1,550 @@
+diff --git a/bojiclub-account/check-ai-job-consent.php b/bojiclub-account/check-ai-job-consent.php
+new file mode 100644
+index 0000000..ab97a23
+--- /dev/null
++++ b/bojiclub-account/check-ai-job-consent.php
+@@ -0,0 +1,19 @@
++<?php
++declare(strict_types=1);
++
++if (PHP_SAPI !== 'cli' || $argc !== 2 || !preg_match('/^[a-f0-9-]{36}$/D', $argv[1])) exit(1);
++require_once __DIR__.'/public/ai-consent.php';
++try {
++    $config = require __DIR__.'/config.php';
++    $db = new PDO($config['dsn'], $config['db_user'], $config['db_password'], [
++        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
++        PDO::ATTR_EMULATE_PREPARES => false,
++    ]);
++    $statement = $db->prepare('SELECT j.user_id FROM ai_user_jobs j JOIN users u ON u.id=j.user_id AND u.status=\'active\' WHERE j.server_job_id=?');
++    $statement->execute([$argv[1]]);
++    $owner = $statement->fetchColumn();
++    if ($owner === false || !aiProviderConsentAllowed($db, (int)$owner)) exit(2);
++} catch (Throwable $error) {
++    exit(3);
++}
++exit(0);
+diff --git a/bojiclub-account/migrate-report-health.sql b/bojiclub-account/migrate-report-health.sql
+new file mode 100644
+index 0000000..e3e7637
+--- /dev/null
++++ b/bojiclub-account/migrate-report-health.sql
+@@ -0,0 +1,20 @@
++CREATE TABLE IF NOT EXISTS report_health_consents (
++    user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
++    allowed TINYINT(1) NOT NULL,
++    notice_version VARCHAR(80) NOT NULL,
++    revision BIGINT UNSIGNED NOT NULL,
++    updated_at DATETIME NOT NULL,
++    CONSTRAINT report_health_consent_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
++) ENGINE=InnoDB;
++
++CREATE TABLE IF NOT EXISTS report_health_days (
++    user_id BIGINT UNSIGNED NOT NULL,
++    date_key DATE NOT NULL,
++    consent_revision BIGINT UNSIGNED NOT NULL,
++    steps INT UNSIGNED NULL,
++    sleep_minutes SMALLINT UNSIGNED NULL,
++    resting_heart_rate SMALLINT UNSIGNED NULL,
++    updated_at DATETIME NOT NULL,
++    PRIMARY KEY (user_id, date_key),
++    CONSTRAINT report_health_day_user_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
++) ENGINE=InnoDB;
+diff --git a/bojiclub-account/process-club-automation.php b/bojiclub-account/process-club-automation.php
+index cb0ba66..7facac4 100644
+--- a/bojiclub-account/process-club-automation.php
++++ b/bojiclub-account/process-club-automation.php
+@@ -4,6 +4,8 @@ if(PHP_SAPI!=='cli')exit(1);
+ require __DIR__.'/public/automation.php';
+ require __DIR__.'/public/cloud-parts.php';
+ require __DIR__.'/public/ai-response.php';
++require_once __DIR__.'/public/report-health.php';
++require_once __DIR__.'/public/ai-consent.php';
+ $config=require __DIR__.'/config.php';
+ $db=new PDO($config['dsn'],$config['db_user'],$config['db_password'],[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
+ $lockPath=sys_get_temp_dir().'/bojiclub-automation-'.substr(hash('sha256',(string)$db->query('SELECT DATABASE()')->fetchColumn()),0,16).'.lock';
+@@ -18,12 +20,6 @@ $db->exec("UPDATE club_automation_runs SET outcome='failed',error_summary='inter
+ $batch=max(1,min(1000,(int)($config['automation_accounts_per_run']??100)));
+ $due=$db->query('SELECT user_id FROM club_automation WHERE enabled=1 AND paused=0 AND next_run<=UTC_TIMESTAMP() AND (COALESCE(last_status,\'\') NOT LIKE \'failed%\' OR retry_count < '.$retryLimit.') ORDER BY next_run,user_id LIMIT '.$batch)->fetchAll();
+ $deadline=microtime(true)+max(5,min(55,(int)($config['automation_run_seconds']??50)));
+-function clubAutomationHealthHasData(mixed $health): bool {
+-    if(!is_array($health))return false;
+-    if(!empty($health['workouts']))return true;
+-    foreach(['steps','activeEnergy','heartRate','restingHeartRate','sleep','bodyMass','bodyFatPercentage','leanBodyMass','height','bodyMassIndex','waistCircumference'] as $key)if(($health[$key]??null)!==null)return true;
+-    return false;
+-}
+ foreach($due as $item) {
+     if(microtime(true)>$deadline)break;
+     $uid=(int)$item['user_id'];
+@@ -41,6 +37,12 @@ foreach($due as $item) {
+         $q=$db->prepare('SELECT * FROM club_automation WHERE user_id=? AND enabled=1 AND paused=0 FOR UPDATE');$q->execute([$uid]);$row=$q->fetch();
+         if(!$row){$db->rollBack();$finish('skipped','settings_gone');continue;}
+         $revision=(int)$row['revision'];
++        if (!aiProviderConsentAllowed($db,$uid)) {
++            $db->prepare("UPDATE club_automation SET next_run=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE),last_status='provider_consent_required' WHERE user_id=? AND revision=?")->execute([$uid,$revision]);
++            $db->commit();
++            $finish('skipped','provider_consent_required');
++            continue;
++        }
+         $db->prepare('UPDATE club_automation SET next_run=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 1 MINUTE) WHERE user_id=?')->execute([$uid]);
+         $q=$db->prepare("SELECT 1 FROM membership_entitlements WHERE user_id=? AND status='active' AND expires_at>UTC_TIMESTAMP()");$q->execute([$uid]);
+         if(!$q->fetchColumn()){$db->prepare("UPDATE club_automation SET last_status='membership_required' WHERE user_id=?")->execute([$uid]);$db->commit();$finish('skipped','membership_required');continue;}
+@@ -50,10 +52,9 @@ foreach($due as $item) {
+         $state=cloudStoredState($db,$uid,$first,$today,true,true);
+         $state['automationGoalBaseline']=clubAutomationGoalBaseline($db,$uid,$state,$first,$zone);
+         $state['days']=array_filter($state['days']??[],fn($key)=>$key>=$first&&$key<=$today,ARRAY_FILTER_USE_KEY);
+-        // 应执行但跳过：近 35 天没有任何训练/饮食/体重/已确认分享的健康记录时不做空转分析（“无数据”）。
+-        // 健康数据与 Python 资格白名单保持一致；普通 day.health 仅包含用户确认分享的汇总。
++        $state['days']=array_map('withoutReportPrivateHealth',$state['days']);
+         $hasData=false;
+-        foreach(($state['days']??[]) as $key=>$day)if(!empty($day['meals'])||!empty($day['exercises'])||!empty($day['workoutSessions'])||!empty($day['bodyWeight'])||clubAutomationHealthHasData($day['health']??null)){$hasData=true;break;}
++        foreach($state['days'] as $day)if(!empty($day['meals'])||!empty($day['exercises'])||!empty($day['workoutSessions'])||!empty($day['bodyWeight'])){$hasData=true;break;}
+         if(!$hasData){$db->prepare("UPDATE club_automation SET next_run=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 MINUTE),last_status='no_data',retry_count=0 WHERE user_id=? AND revision=?")->execute([$uid,$revision]);$db->commit();$finish('skipped','no_data');continue;}
+         $coverage=[];$claims=json_decode($row['coverage_json'],true,32,JSON_THROW_ON_ERROR);
+         foreach($claims as $key=>$claim) {
+@@ -63,7 +64,7 @@ foreach($due as $item) {
+         // Never send identity fields, drafts, avatars, addresses, or full saved conversations.
+         $state=array_intersect_key($state,array_flip(['days','aiJobs','automationGoalBaseline']));
+         foreach(($state['days']??[]) as $key=>$day) {
+-            $clean=array_intersect_key($day,array_flip(['exercises','meals','workoutSessions','workoutStartedAt','workoutEndedAt','workoutSavedAt','health','linkedDeviceWorkoutID','bodyWeight','nutritionTarget','planCycle','goalVersions']));
++            $clean=array_intersect_key($day,array_flip(['exercises','meals','workoutSessions','workoutStartedAt','workoutEndedAt','workoutSavedAt','bodyWeight','nutritionTarget','planCycle','goalVersions']));
+             $clean['exercises']=array_map(fn($ex)=>array_intersect_key($ex,array_flip(['id','name','muscle','sets','workoutSessionID','libraryID','customExerciseID'])), $day['exercises']);
+             $clean['meals']=array_map(fn($meal)=>array_intersect_key($meal,array_flip(['name','calories','protein','carbs','fat','nutritionKnown'])), $day['meals']);
+             if(!empty($clean['goalVersions'])) {
+@@ -83,6 +84,7 @@ foreach($due as $item) {
+             if(!clubAutomationCurrent($db,$uid,$revision)){$finish('skipped','revision_changed');continue 2;}
+             $metadata=clubAutomationPrivate($config,'/v1/jobs/metadata',['ids'=>$ids]);
+             foreach($metadata['items']??[] as $m)if(isset($byServer[$m['id']])) {
++                if (($m['error_code'] ?? null) === 'provider_consent_required') continue;
+                 $known[]=$byServer[$m['id']];
+                 // Map date→source revision (C07): a changed source needs a new report version, not a skip.
+                 if($m['kind']==='report' && !in_array($m['status'],['deleted','expired','discarded','rejected'],true))$existingReports[$m['date']]=$m['source_revision']??null;
+@@ -90,6 +92,7 @@ foreach($due as $item) {
+         }
+         if(microtime(true)>$deadline){$finish('retry_pending','deadline');continue;}
+         if(!clubAutomationCurrent($db,$uid,$revision)){$finish('skipped','revision_changed');continue;}
++        if (!aiProviderConsentAllowed($db,$uid)) {$finish('skipped','provider_consent_required');continue;}
+         $prepared=clubAutomationPrivate($config,'/v1/automation/prepare',['owner'=>$uid,'state'=>$state,'settings'=>$settings,'coverage'=>(object)$coverage,'coverage_current'=>true,'known_ids'=>$known,'existing_reports'=>$existingReports]);
+         $abort='';
+         // BUILD195 #2：自动日报一天只出一份。原来分析服务看到「记录变了」（例如手表又同步了步数）就出一个新版本，
+@@ -114,6 +117,12 @@ foreach($due as $item) {
+             if($existing && $existing!==$request['kind'])throw new RuntimeException('task identity conflict');
+             $found=clubAutomationPrivate($config,'/v1/jobs/metadata',['ids'=>[$server]]);
+             if($found['items']??[]) {
++                if (($found['items'][0]['error_code'] ?? null) === 'provider_consent_required'
++                    && ($found['items'][0]['status'] ?? null) === 'failed'
++                    && aiProviderConsentAllowed($db,$uid)) {
++                    clubAutomationPrivate($config,'/v1/jobs/'.$server.'/retry',['_quota_owner'=>aiQuotaOwner($uid,$config)]);
++                    $attempts++;
++                }
+                 // 业务任务按唯一 client_job 计数：补登记映射算一条业务任务，不算供应商尝试。
+                 if(!$existing){$db->prepare('INSERT INTO ai_user_jobs(user_id,client_job_id,server_job_id,kind,created_at) VALUES(?,?,?,?,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE client_job_id=VALUES(client_job_id)')->execute([$uid,$client,$server,$request['kind']]);$count++;}
+                 continue;
+@@ -123,6 +132,7 @@ foreach($due as $item) {
+             $request['id']=$server;$request['_quota_owner']=aiQuotaOwner($uid,$config);
+             if(!$existing)$db->prepare('INSERT INTO ai_user_jobs(user_id,client_job_id,server_job_id,kind,created_at) VALUES(?,?,?,?,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE client_job_id=VALUES(client_job_id)')->execute([$uid,$client,$server,$request['kind']]);
+             if(!clubAutomationCurrent($db,$uid,$revision)){$abort='revision_changed';break;}
++            if (!aiProviderConsentAllowed($db,$uid)) {$abort='provider_consent_required';break;}
+             clubAutomationPrivate($config,'/v1/jobs',$request);
+             $attempts++; // 供应商尝试：含修复重提，不计为用户使用次数
+             if(!$existing)$count++; // 业务任务：只按唯一 client_job 首次提交计数
+@@ -133,7 +143,7 @@ foreach($due as $item) {
+         $nextMinutes=$final==='needs_record_check'?10:30;
+         $db->prepare('UPDATE club_automation SET retry_count=0,last_status=?,next_run=DATE_ADD(UTC_TIMESTAMP(),INTERVAL '.$nextMinutes.' MINUTE) WHERE user_id=? AND revision=? AND enabled=1')->execute([$final,$uid,$revision]);
+         if($abort==='deadline')$finish('retry_pending','deadline');
+-        elseif($abort==='revision_changed')$finish('skipped','revision_changed');
++        elseif(in_array($abort,['revision_changed','provider_consent_required'],true))$finish('skipped',$abort);
+         else $finish($final);
+     } catch(Throwable $error) {
+         // Keep a reserved mapping even after an uncertain upstream response.
+diff --git a/bojiclub-account/public/ai-consent.php b/bojiclub-account/public/ai-consent.php
+index 1514424..a944eb4 100644
+--- a/bojiclub-account/public/ai-consent.php
++++ b/bojiclub-account/public/ai-consent.php
+@@ -1,48 +1,35 @@
+ <?php
+ declare(strict_types=1);
+ 
+-// BUILD178：模型换为 Step / MiniMax / DeepSeek / MiMo（均经腾讯云 TokenHub），说明版本随之升级，老用户需重新同意。
+-const AI_PROVIDER_NOTICE_VERSION = '2026-11-23.step-minimax-deepseek-mimo-v1';
+-// 仍接受旧 App 提交旧版本号。
+-const AI_PROVIDER_NOTICE_ACCEPTED = ['2026-11-23.step-minimax-deepseek-mimo-v1', '2026-11-18.hy4-glm-v1'];
++const AI_PROVIDER_NOTICE_VERSION = '2026-12-04.optional-cloud-ai-v1';
++const AI_PROVIDER_NOTICE_ACCEPTED = [AI_PROVIDER_NOTICE_VERSION];
++
++function aiProviderConsentAllowed(PDO $db, int $uid): bool {
++    $query = $db->prepare('SELECT allowed,notice_version FROM ai_provider_consents WHERE user_id=?' . ($db->inTransaction() ? ' FOR UPDATE' : ''));
++    $query->execute([$uid]);
++    $row = $query->fetch(PDO::FETCH_ASSOC);
++    return (bool)($row['allowed'] ?? false) && ($row['notice_version'] ?? null) === AI_PROVIDER_NOTICE_VERSION;
++}
+ 
+-/**
+- * BUILD179 #5：App 报「AI计划生成失败…请先核对并同意新版云端分析说明」。
+- *
+- * 根因有两条：
+- *  1) App 同步「同意」与提交任务是同时发出的（并发），任务先到时库里还是旧版本号 → 403；
+- *  2) 旧 App 曾把旧版本号写进库里，之后新 App 带 _routing_version=3 的任务一律 403，重新勾选也无法自愈。
+- *
+- * 新规则：
+- *  - 用户明确关闭过（allowed=0）→ 仍然 403，尊重撤回；
+- *  - _routing_version=3 只有在用户于新版 App 里点过「同意并继续」后才会出现在请求体里，
+- *    它本身就是新版说明已被确认的凭据：没有记录或版本号落后时，就地补写为当前版本并放行。
+- */
+ function aiProviderConsentAssert(PDO $db, int $uid, array $payload, bool $businessWrite = false): void {
+-    $requiresNotice = ($payload['_routing_version'] ?? null) === 3;
+-    if (!$requiresNotice && !$businessWrite) return;
+-    $q=$db->prepare('SELECT allowed,notice_version FROM ai_provider_consents WHERE user_id=?'.($db->inTransaction()?' FOR UPDATE':''));
+-    $q->execute([$uid]); $row=$q->fetch(PDO::FETCH_ASSOC);
+-    if ($row && !(bool)$row['allowed']) {
+-        throw new RuntimeException('云端分析已在隐私设置里关闭，请先在「我的 → 隐私」重新开启。',403);
+-    }
+-    if (!$requiresNotice) return;
+-    if (!$row || $row['notice_version'] !== AI_PROVIDER_NOTICE_VERSION) {
+-        $db->prepare('INSERT INTO ai_provider_consents(user_id,allowed,notice_version,updated_at) VALUES(?,1,?,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE notice_version=IF(allowed=1,VALUES(notice_version),notice_version),updated_at=IF(allowed=1,VALUES(updated_at),updated_at)')
+-            ->execute([$uid, AI_PROVIDER_NOTICE_VERSION]);
++    if (!aiProviderConsentAllowed($db, $uid)) {
++        throw new RuntimeException('请先在隐私设置中主动开启云端 AI 分析。', 403);
+     }
+ }
+ 
+-/** Serialize withdrawal against domain writes using the same account lock. */
+ function aiProviderConsentSet(PDO $db, int $uid, bool $allowed, string $version = AI_PROVIDER_NOTICE_VERSION): void {
+-    // BUILD179 #5：无论 App 送来的是哪个被接受的版本号，统一记为当前版本；未知版本同样按当前版本记。
+-    $version = AI_PROVIDER_NOTICE_VERSION;
++    if ($version !== AI_PROVIDER_NOTICE_VERSION) throw new InvalidArgumentException('AI notice version');
+     if ($db->inTransaction()) throw new LogicException('consent_requires_own_transaction');
+     $db->beginTransaction();
+     try {
+-        lockActiveUser($db,$uid);
++        lockActiveUser($db, $uid);
++        $wasAllowed = aiProviderConsentAllowed($db, $uid);
+         $db->prepare('INSERT INTO ai_provider_consents(user_id,allowed,notice_version,updated_at) VALUES(?,?,?,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE allowed=VALUES(allowed),notice_version=VALUES(notice_version),updated_at=VALUES(updated_at)')
+-            ->execute([$uid,(int)$allowed,$version]);
++            ->execute([$uid, (int)$allowed, $version]);
++        if ($allowed && !$wasAllowed) {
++            $db->prepare("UPDATE club_automation SET next_run=UTC_TIMESTAMP(),retry_count=0,last_status='checked' WHERE user_id=? AND enabled=1 AND paused=0")
++                ->execute([$uid]);
++        }
+         $db->commit();
+     } catch (Throwable $error) {
+         if ($db->inTransaction()) $db->rollBack();
+diff --git a/bojiclub-account/public/cloud-parts.php b/bojiclub-account/public/cloud-parts.php
+index 96e5c69..040e288 100644
+--- a/bojiclub-account/public/cloud-parts.php
++++ b/bojiclub-account/public/cloud-parts.php
+@@ -39,6 +39,8 @@ function cloudPartNormalizeDictionaries(array $value): array {
+     return $value;
+ }
+ function cloudPartPut(PDO $db,int $uid,string $key,array $value): void {
++    require_once __DIR__.'/report-health.php';
++    if (str_starts_with($key,'d/')) $value=withoutReportPrivateHealth($value);
+     $value=cloudPartNormalizeDictionaries($value);
+     $raw=json_encode($value,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+     if(strlen($raw)>CLOUD_PART_BYTES) fail('单日记录或单份分析超过4MiB，请联系支持处理；本机和云端原记录保留。',413);
+@@ -384,7 +386,11 @@ function cloudPartRoutes(PDO $db,array $config,string $method,string $path): voi
+         foreach($parts as $part) {
+             $key=$part['key']??'';$value=$part['value']??null;
+             if(!is_string($key)||!cloudPartKey($key)||($value!==null&&!is_array($value)))fail('记录分块格式不正确。');
+-            if(str_starts_with($key,'d/')&&!cloudDateValid(substr($key,2)))fail('记录日期不正确。');
++            if(str_starts_with($key,'d/')) {
++                if(!cloudDateValid(substr($key,2))) fail('记录日期不正确。');
++                require_once __DIR__.'/report-health.php';
++                if (is_array($value)) $value=withoutReportPrivateHealth($value);
++            }
+             $raw=$value===null?null:json_encode($value,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+             if($raw!==null && strlen($raw)>CLOUD_PART_BYTES)fail('单条记录超过4MiB，原记录保留。',413);
+             cloudPartQuery($db,'INSERT INTO cloud_upload_parts(upload_id,part_key,payload_json) VALUES(?,?,?) ON DUPLICATE KEY UPDATE payload_json=VALUES(payload_json)',[$id,$key,$raw]);
+diff --git a/bojiclub-account/public/index.php b/bojiclub-account/public/index.php
+index 9ddc7fb..20e66b0 100644
+--- a/bojiclub-account/public/index.php
++++ b/bojiclub-account/public/index.php
+@@ -222,9 +222,11 @@ function cleanText(mixed $value, int $maximum): string {
+ 
+ require __DIR__.'/cloud-validation.php';
+ require_once __DIR__.'/cloud-parts.php';
++require_once __DIR__.'/report-health.php';
+ 
+ function decodedState(array $input, bool $requireDays = true): array {
+     $state = $input['state'] ?? null;
++    if (is_array($state['days'] ?? null)) $state['days']=array_map('withoutReportPrivateHealth',$state['days']);
+     cloudValidate($state,'state');
+     if(!cloudWorkoutSessionsValid($state)) fail('当天多次训练的编号或时段不完整，请更新 App 并重新同步。',400);
+     $days = is_array($state) ? ($state['days'] ?? null) : null;
+@@ -431,6 +433,18 @@ require __DIR__ . '/revenuecat.php';
+ require_once __DIR__ . '/action-sync.php';
+ 
+ try {
++    // Health consent and summaries belong to the authenticated account.
++    reportHealthRoute($db, $method, $path);
++
++    if ($method === 'GET' && $path === '/me/ai/consent') {
++        $user = authenticated($db);
++        require_once __DIR__ . '/ai-consent.php';
++        respond(200, [
++            'allowed' => aiProviderConsentAllowed($db, (int)$user['id']),
++            'notice_version' => AI_PROVIDER_NOTICE_VERSION,
++        ]);
++    }
++
+     // Apply the same gate before any business route can dispatch, including
+     // cloud writes, task reads, proposal confirmation and legacy AI transports.
+     if (membershipRouteRequiresAccess($method, $path)) {
+@@ -718,9 +732,14 @@ try {
+         // 客户端按 memory_export.has_more 连续拉取直至导完。
+         $memoryOffset = filter_var($_GET['memory_offset'] ?? 0, FILTER_VALIDATE_INT);
+         $memoryLimit = filter_var($_GET['memory_limit'] ?? 500, FILTER_VALIDATE_INT);
+-        respond(200, accountDataExport($db, (int)$user['id'],
++        $export = accountDataExport($db, (int)$user['id'],
+             $memoryOffset === false ? 0 : max(0, (int)$memoryOffset),
+-            $memoryLimit === false ? 500 : (int)$memoryLimit));
++            $memoryLimit === false ? 500 : (int)$memoryLimit);
++        $export['report_health'] = [
++            'decision' => reportHealthDecision($db, (int)$user['id']),
++            'days' => reportHealthDays($db, (int)$user['id'], '1000-01-01', '9999-12-31'),
++        ];
++        respond(200, $export);
+     }
+ 
+     require __DIR__ . '/weekly.php';
+diff --git a/bojiclub-account/public/report-health.php b/bojiclub-account/public/report-health.php
+new file mode 100644
+index 0000000..2a53516
+--- /dev/null
++++ b/bojiclub-account/public/report-health.php
+@@ -0,0 +1,129 @@
++<?php
++declare(strict_types=1);
++
++const REPORT_HEALTH_NOTICE = '2026-12-04.report-health-v1';
++
++function reportHealthDecision(PDO $db, int $uid): array {
++    $q = $db->prepare('SELECT allowed,notice_version,revision FROM report_health_consents WHERE user_id=?');
++    $q->execute([$uid]);
++    $row = $q->fetch(PDO::FETCH_ASSOC);
++    return [
++        'allowed' => (bool)($row['allowed'] ?? false) && ($row['notice_version'] ?? null) === REPORT_HEALTH_NOTICE,
++        'revision' => (int)($row['revision'] ?? 0),
++    ];
++}
++
++function reportHealthSet(PDO $db, int $uid, bool $allowed): array {
++    $db->beginTransaction();
++    try {
++        lockActiveUser($db, $uid);
++        $previous = reportHealthDecision($db, $uid);
++        if ($previous['revision'] === 0 || $previous['allowed'] !== $allowed) {
++            $next = $previous['revision'] + 1;
++            $db->prepare('INSERT INTO report_health_consents(user_id,allowed,notice_version,revision,updated_at) VALUES(?,?,?,?,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE allowed=VALUES(allowed),notice_version=VALUES(notice_version),revision=VALUES(revision),updated_at=VALUES(updated_at)')
++                ->execute([$uid, (int)$allowed, REPORT_HEALTH_NOTICE, $next]);
++            $previous = ['allowed' => $allowed, 'revision' => $next];
++        }
++        if (!$allowed) {
++            $db->prepare('DELETE FROM report_health_days WHERE user_id=?')->execute([$uid]);
++        }
++        $db->commit();
++        return $previous;
++    } catch (Throwable $error) {
++        if ($db->inTransaction()) $db->rollBack();
++        throw $error;
++    }
++}
++
++function reportHealthSummary(array $value): array {
++    $fields = ['steps' => [0, 200000], 'sleep_minutes' => [0, 1440], 'resting_heart_rate' => [20, 250]];
++    if (array_diff_key($value, $fields)) throw new InvalidArgumentException('健康摘要包含未经授权的字段。');
++    $result = [];
++    foreach ($fields as $key => [$min, $max]) {
++        $metric = $value[$key] ?? null;
++        if ($metric !== null && (!is_int($metric) || $metric < $min || $metric > $max)) {
++            throw new InvalidArgumentException('健康摘要数值不正确。');
++        }
++        $result[$key] = $metric;
++    }
++    if (!array_filter($result, static fn($item) => $item !== null)) {
++        throw new InvalidArgumentException('健康摘要为空。');
++    }
++    return $result;
++}
++
++function reportHealthDays(PDO $db, int $uid, string $start, string $end): array {
++    $q = $db->prepare('SELECT d.date_key,d.steps,d.sleep_minutes,d.resting_heart_rate FROM report_health_days d JOIN report_health_consents c ON c.user_id=d.user_id AND c.allowed=1 AND c.revision=d.consent_revision AND c.notice_version=? WHERE d.user_id=? AND d.date_key BETWEEN ? AND ?');
++    $q->execute([REPORT_HEALTH_NOTICE, $uid, $start, $end]);
++    $result = [];
++    foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
++        $date = $row['date_key'];
++        unset($row['date_key']);
++        $result[$date] = array_map(static fn($value) => $value === null ? null : (int)$value, $row);
++    }
++    return $result;
++}
++
++function reportHealthRoute(PDO $db, string $method, string $path): void {
++    if ($path === '/me/report-health/consent') {
++        $uid = (int)authenticated($db)['id'];
++        if ($method === 'GET') respond(200, reportHealthDecision($db, $uid));
++        if ($method !== 'POST') fail('不支持此操作。', 405);
++        $input = body(2048);
++        if (!is_bool($input['allowed'] ?? null) || ($input['notice_version'] ?? null) !== REPORT_HEALTH_NOTICE) {
++            fail('请先阅读新版健康日报说明。', 422);
++        }
++        respond(200, reportHealthSet($db, $uid, $input['allowed']));
++    }
++    if (!preg_match('#^/me/report-health/days/(\d{4}-\d{2}-\d{2})$#D', $path, $match)) return;
++    $uid = (int)authenticated($db)['id'];
++    $key = $match[1];
++    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $key);
++    if (!$date || $date->format('Y-m-d') !== $key) fail('日期不正确。', 422);
++    if ($method === 'GET') respond(200, ['summary' => reportHealthDays($db, $uid, $key, $key)[$key] ?? null]);
++    if ($method !== 'PUT') fail('不支持此操作。', 405);
++    $input = body(4096);
++    if (!is_int($input['revision'] ?? null) || !is_string($input['zone'] ?? null) || !is_array($input['summary'] ?? null)) {
++        fail('健康摘要格式不正确。', 422);
++    }
++    try {
++        $zone = new DateTimeZone($input['zone']);
++        $today = new DateTimeImmutable('today', $zone);
++        $summary = reportHealthSummary($input['summary']);
++    } catch (Exception $error) {
++        fail('健康摘要格式或时区不正确。', 422);
++    }
++    if ($key < $today->modify('-1 day')->format('Y-m-d') || $key > $today->format('Y-m-d')) {
++        fail('仅同步今天和昨天的健康摘要。', 422);
++    }
++
++    $db->beginTransaction();
++    try {
++        lockActiveUser($db, $uid);
++        $decision = reportHealthDecision($db, $uid);
++        if (!$decision['allowed'] || $input['revision'] !== $decision['revision']) {
++            $db->rollBack();
++            fail('健康日报授权已更新。', 409, 'report_health_consent_changed');
++        }
++        $db->prepare('INSERT INTO report_health_days(user_id,date_key,consent_revision,steps,sleep_minutes,resting_heart_rate,updated_at) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE consent_revision=VALUES(consent_revision),steps=VALUES(steps),sleep_minutes=VALUES(sleep_minutes),resting_heart_rate=VALUES(resting_heart_rate),updated_at=VALUES(updated_at)')
++            ->execute([$uid, $key, $decision['revision'], $summary['steps'], $summary['sleep_minutes'], $summary['resting_heart_rate']]);
++        $db->commit();
++    } catch (Throwable $error) {
++        if ($db->inTransaction()) $db->rollBack();
++        throw $error;
++    }
++    respond(200, ['saved' => true]);
++}
++
++function withoutReportPrivateHealth(array $day): array {
++    unset($day['health'], $day['linkedDeviceWorkoutID']);
++    if (($day['bodyWeight']['source'] ?? null) === 'healthkit') unset($day['bodyWeight']);
++    if (isset($day['bodyMeasurements'])) {
++        $day['bodyMeasurements'] = array_values(array_filter($day['bodyMeasurements'], static fn($entry) => ($entry['source'] ?? null) !== 'healthkit'));
++    }
++    if (isset($day['workoutSessions'])) {
++        foreach ($day['workoutSessions'] as &$session) unset($session['linkedDeviceWorkoutID']);
++        unset($session);
++    }
++    return $day;
++}
+diff --git a/bojiclub-account/public/weekly.php b/bojiclub-account/public/weekly.php
+index e8a6862..085ab7d 100644
+--- a/bojiclub-account/public/weekly.php
++++ b/bojiclub-account/public/weekly.php
+@@ -301,7 +301,8 @@ if ($path === '/me/ai/jobs' || preg_match('#^/me/ai/jobs/([a-f0-9-]{36})(/retry)
+         $requestBody['payload']['_fast_intent_enabled']=appFeatureEnabled($db,'ai_fast_intent_v1');
+         $requestBody['payload']['_router_v3']=appFeatureEnabled($db,'ai_router_v3');
+         require_once __DIR__.'/ai-context.php';
+-        aiProviderConsentAssert($db,(int)$user['id'],$requestBody['payload']);
++        try { aiProviderConsentAssert($db,(int)$user['id'],$requestBody['payload']); }
++        catch (RuntimeException $e) { fail($e->getMessage(),403,'provider_consent_required'); }
+         unset($requestBody['payload']['_references'],$requestBody['payload']['_intent'],$requestBody['payload']['reference_selection']);
+         if($kind==='coach'&&isset($requestBody['payload']['context_bundle_id'])){
+             require_once __DIR__.'/ai-context.php';
+@@ -465,6 +466,7 @@ if ($path === '/me/ai/jobs' || preg_match('#^/me/ai/jobs/([a-f0-9-]{36})(/retry)
+             fail('AI 重试保存失败，请稍后重试。', 503);
+         }
+         if ($db->inTransaction()) $db->commit();
++        if (!aiProviderConsentAllowed($db,(int)$user['id'])) fail('请先在隐私设置中主动开启云端 AI 分析。',403,'provider_consent_required');
+         aiProxy($config, 'POST', '/v1/jobs/' . $serverId . '/retry', ['_quota_owner'=>aiQuotaOwner((int)$user['id'],$config)], $clientId);
+     }
+     if ($method !== 'GET') fail('不支持此操作。', 405);
+diff --git a/bojiclub-ai/authorized_reports.py b/bojiclub-ai/authorized_reports.py
+new file mode 100644
+index 0000000..67a04f7
+--- /dev/null
++++ b/bojiclub-ai/authorized_reports.py
+@@ -0,0 +1,29 @@
++"""Account checks and data minimization for queued vendor work."""
++from subprocess import DEVNULL, SubprocessError, run
++
++
++def provider_allowed(job_id):
++    try:
++        result = run(
++            ["php", "/opt/bojiclub-account/check-ai-job-consent.php", job_id],
++            stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, timeout=5,
++            check=False,
++        )
++        return result.returncode == 0
++    except (OSError, SubprocessError):
++        return False
++
++
++def without_health_payload(value):
++    if isinstance(value, list):
++        return [without_health_payload(item) for item in value
++                if not (isinstance(item, dict) and str(item.get("key", "")).startswith("health."))]
++    if not isinstance(value, dict):
++        return value
++    blocked = {"health", "health_summary", "health_active_kcal", "health_interpretation",
++               "healthKit", "workout_link", "standalone_watch_workouts", "linkedDeviceWorkoutID",
++               "weightSamples", "deletedWeightSampleIDs", "average_heart_rate"}
++    if value.get("body_measurement_source") == "healthkit":
++        blocked.update({"body_weight_kg", "body_fat_percentage", "waist_circumference_cm",
++                        "body_measurement_source", "body_measurement_recorded_at"})
++    return {key: without_health_payload(item) for key, item in value.items() if key not in blocked}
+diff --git a/bojiclub-ai/server.py b/bojiclub-ai/server.py
+index feea776..c1972e6 100644
+--- a/bojiclub-ai/server.py
++++ b/bojiclub-ai/server.py
+@@ -16,6 +16,7 @@ import uuid
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from urllib.parse import parse_qs, urlparse
+ 
++from authorized_reports import provider_allowed, without_health_payload
+ from ai_core import AIError, PROVIDER_DEFAULTS, Router, canonical, fingerprint, load_env, providers_from_env, validate_request, validate_new_plan_start
+ import fitness_intelligence
+ import nutrition_engine
+@@ -713,7 +714,7 @@ class JobStore:
+         with self.connect() as db:
+             # CA-08：source_revision 优先取归档列（审计摘要 30 天后过期，归档永久保留）；
+             # source_status 随行返回，供客户端把旧版本与当前版本区分开（B05）。
+-            rows=db.execute("SELECT j.id,j.kind,CASE WHEN j.status='deleted' AND r.job_id IS NOT NULL THEN 'succeeded' ELSE j.status END AS status,j.created,COALESCE(r.purpose,CASE WHEN j.kind='coach' AND json_valid(j.payload) THEN json_extract(j.payload,'$.payload.purpose') END) AS purpose,COALESCE(r.date,CASE WHEN json_valid(a.summary) THEN json_extract(a.summary,'$.date') END) AS date,COALESCE(r.source_revision,CASE WHEN json_valid(a.summary) THEN json_extract(a.summary,'$.source_revision') END) AS source_revision,r.source_status AS source_status FROM jobs j LEFT JOIN task_audits a ON a.job_id=j.id LEFT JOIN report_archive r ON r.job_id=j.id WHERE j.id IN ("+marks+")",ids).fetchall()
++            rows=db.execute("SELECT j.id,j.kind,CASE WHEN j.status='deleted' AND r.job_id IS NOT NULL THEN 'succeeded' ELSE j.status END AS status,j.created,j.error_code,COALESCE(r.purpose,CASE WHEN j.kind='coach' AND json_valid(j.payload) THEN json_extract(j.payload,'$.payload.purpose') END) AS purpose,COALESCE(r.date,CASE WHEN json_valid(a.summary) THEN json_extract(a.summary,'$.date') END) AS date,COALESCE(r.source_revision,CASE WHEN json_valid(a.summary) THEN json_extract(a.summary,'$.source_revision') END) AS source_revision,r.source_status AS source_status FROM jobs j LEFT JOIN task_audits a ON a.job_id=j.id LEFT JOIN report_archive r ON r.job_id=j.id WHERE j.id IN ("+marks+")",ids).fetchall()
+             items=[]
+             for row in rows:
+                 date=row['date']
+@@ -722,7 +723,7 @@ class JobStore:
+                     old=db.execute("SELECT CASE WHEN json_valid(payload) THEN json_extract(payload,'$.date') END AS date FROM jobs WHERE id=?",(row['id'],)).fetchone()
+                     date=old['date'] if old else None
+                 if isinstance(date,str):
+-                    items.append({'id':row['id'],'kind':row['kind'],'status':row['status'],'date':date,'created':row['created'],**({'purpose':row['purpose']} if row['purpose'] in ('workout','weekly') else {}),**({'source_revision':row['source_revision']} if isinstance(row['source_revision'],str) else {}),**({'source_status':row['source_status']} if isinstance(row['source_status'],str) else {})})
++                    items.append({'id':row['id'],'kind':row['kind'],'status':row['status'],'date':date,'created':row['created'],**({'error_code':row['error_code']} if row['error_code']=='provider_consent_required' else {}),**({'purpose':row['purpose']} if row['purpose'] in ('workout','weekly') else {}),**({'source_revision':row['source_revision']} if isinstance(row['source_revision'],str) else {}),**({'source_status':row['source_status']} if isinstance(row['source_status'],str) else {})})
+         return items
+ 
+     @staticmethod
+@@ -1004,8 +1005,18 @@ class Workers:
+             def publish(kind, text):
+                 if not self.store.append_stream(job_id, token, kind, text):
+                     raise AIError('stream_fenced', '任务已停止。', False, False)
++            def reserve_if_allowed(provider, messages, limit, casual):
++                if not provider_allowed(job_id):
++                    raise AIError("provider_consent_required", "云端 AI 尚未开启或已关闭。", False, False)
++                return self.store.reserve_model_attempt131(job_id, provider, messages, limit, casual)
++
+             if isinstance(self.router, Router):
+-                result, provider, model = self.router.run(request, lambda event: self.store.attempt(job_id, event), on_text=publish, reserve_attempt=lambda provider,messages,limit,casual: self.store.reserve_model_attempt131(job_id,provider,messages,limit,casual))
++                if not provider_allowed(job_id):
++                    raise AIError("provider_consent_required", "云端 AI 尚未开启或已关闭。", False, False)
++                vendor_request = {**request, "payload": without_health_payload(request["payload"])}
++                result, provider, model = self.router.run(vendor_request, lambda event: self.store.attempt(job_id, event), on_text=publish, reserve_attempt=reserve_if_allowed)
++                if request["kind"] in ("report", "weekly_review", "coach") and not provider_allowed(job_id):
++                    raise AIError("provider_consent_required", "云端 AI 尚未开启或已关闭。", False, False)
+             else:
+                 result, provider, model = self.router.run(request, lambda event: self.store.attempt(job_id, event))
+             current_rev = None

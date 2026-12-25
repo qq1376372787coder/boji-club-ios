@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>薄肌俱乐部</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>WKApplication</key>
+	<true/>
+	<key>WKBackgroundModes</key>
+	<array>
+		<string>workout-processing</string>
+	</array>
+	<key>WKCompanionAppBundleIdentifier</key>
+	<string>com.bojiclub.app.dev</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>用于在手表端读取心率、步数、睡眠、距离和活动消耗，展示健康概览并记录训练。</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>用于把手表记录的力量训练、室内有氧、户外跑步及获准采集的户外路线写入 Apple 健康。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>用于记录在手表上开始的户外跑步路线和距离。</string>
+	<key>NSMotionUsageDescription</key>
+	<string>用于在训练组期间在手表端读取 50Hz 腕部加速度和角速度，实现计划动作自动记组与休息提醒。</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>

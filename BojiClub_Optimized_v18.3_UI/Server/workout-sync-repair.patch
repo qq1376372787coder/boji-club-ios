@@ -1,0 +1,161 @@
+--- a/bojiclub-account/public/cloud-validation.php
++++ b/bojiclub-account/public/cloud-validation.php
+@@ -148,61 +148,114 @@
+     }
+ }
+ 
+-function cloudWorkoutSessionsValid(array $state): bool {
+-    foreach (($state['days'] ?? []) as $day) {
++// Restore only associations and pause boundaries with a single known source.
++function cloudRepairWorkoutSessions(array $day): array {
++    $sessions = $day['workoutSessions'] ?? [];
++    if (count($sessions) === 1 && !isset($sessions[0]['cancelledAt'])) {
++        $id = $sessions[0]['id'];
++        $active = $day['activeWorkoutSessionID'] ?? $id;
++        if (strcasecmp($active, $id) === 0) {
++            $day['activeWorkoutSessionID'] = $active;
++            foreach ($day['exercises'] as &$exercise) {
++                if (!isset($exercise['workoutSessionID'])) $exercise['workoutSessionID'] = $id;
++            }
++            unset($exercise);
++        }
++    }
++    $mirrors = ['startedAt'=>'workoutStartedAt', 'endedAt'=>'workoutEndedAt', 'savedAt'=>'workoutSavedAt'];
++    foreach ($sessions as &$session) {
++        $id = $session['id'];
++        if (strcasecmp($id, $day['activeWorkoutSessionID'] ?? '') === 0) {
++            foreach ($mirrors as $field => $mirror) {
++                if (isset($session[$field]) && !isset($day[$mirror])) $day[$mirror] = $session[$field];
++            }
++        }
++        $last = array_key_last($session['pauseIntervals'] ?? []);
++        if ($last === null || !isset($session['startedAt'], $session['endedAt'], $session['savedAt'])) continue;
++        $pause = $session['pauseIntervals'][$last];
++        $cutoff = $session['endedAt'];
++        if ($cutoff > $session['savedAt'] || $pause['start'] < $session['startedAt'] || $pause['start'] > $cutoff) continue;
++        // Older builds closed the pause at save time, which could be after training ended.
++        if (!isset($pause['end']) || ($pause['end'] == $session['savedAt'] && $pause['end'] > $cutoff)) {
++            $session['pauseIntervals'][$last]['end'] = $cutoff;
++        }
++    }
++    unset($session);
++    if ($sessions) $day['workoutSessions'] = $sessions;
++    return $day;
++}
++
++function cloudWorkoutSessionIssue(array $state): ?array {
++    ksort($state['days']);
++    foreach ($state['days'] as $date => $day) {
++        $issue = static fn(string $reason): array => ['date' => (string)$date, 'reason' => $reason];
+         $sessions=$day['workoutSessions']??[];
+         if(!$sessions) {
+-            if(isset($day['activeWorkoutSessionID'])) return false;
+-            foreach($day['exercises'] as $exercise) if(isset($exercise['workoutSessionID'])) return false;
++            if(isset($day['activeWorkoutSessionID'])) return $issue('当前训练场次已不存在');
++            foreach($day['exercises'] as $exercise) if(isset($exercise['workoutSessionID'])) return $issue('有动作关联了不存在的训练场次');
+             continue;
+         }
+         // Retain concurrent device additions even when the App new-session limit is 8.
+-        if(count($sessions)>64) return false;
++        if(count($sessions)>64) return $issue('训练场次超出同步上限');
+         $ids=[];
+         foreach($sessions as $session) {
+-            $id=strtolower($session['id']); if(isset($ids[$id])) return false; $ids[$id]=true;
+-            if(isset($session['startedAt'],$session['endedAt']) && $session['endedAt']<$session['startedAt']) return false;
++            $id=strtolower($session['id']); if(isset($ids[$id])) return $issue('有重复的训练场次编号'); $ids[$id]=true;
++            if(isset($session['startedAt'],$session['endedAt']) && $session['endedAt']<$session['startedAt']) return $issue('训练结束时间早于开始时间');
+             $lastEnd=null;$open=false;
+-            if(count($session['pauseIntervals']??[])>256)return false;
++            if(count($session['pauseIntervals']??[])>256)return $issue('训练暂停记录超出同步上限');
+             foreach($session['pauseIntervals']??[] as $pause){
+-                if(!isset($session['startedAt']) || $pause['start']<$session['startedAt'] || $open || ($lastEnd!==null && $pause['start']<$lastEnd))return false;
+-                if(isset($pause['end']) && ($pause['end']<$pause['start'] || (isset($session['endedAt']) && $pause['end']>$session['endedAt'])))return false;
+-                if(!isset($pause['end']) && isset($session['savedAt']))return false;
++                if(!isset($session['startedAt']) || $pause['start']<$session['startedAt'] || $open || ($lastEnd!==null && $pause['start']<$lastEnd))return $issue('训练暂停记录重叠，或暂停早于训练开始');
++                if(isset($pause['end']) && ($pause['end']<$pause['start'] || (isset($session['endedAt']) && $pause['end']>$session['endedAt'])))return $issue('训练暂停的结束时间超出该场训练');
++                if(!isset($pause['end']) && isset($session['savedAt']))return $issue('已保存的训练仍有一段未结束的暂停');
+                 $open=!isset($pause['end']);$lastEnd=$pause['end']??$pause['start'];
+             }
+         }
+-        if(!isset($ids[strtolower($day['activeWorkoutSessionID']??'')])) return false;
+-        foreach($day['exercises'] as $exercise) if(!isset($ids[strtolower($exercise['workoutSessionID']??'')])) return false;
++        $activeID = strtolower($day['activeWorkoutSessionID']??'');
++        $hasOpenSession = count(array_filter($sessions, static fn($session) => !isset($session['cancelledAt']))) > 0;
++        if (!isset($ids[$activeID]) && ($activeID !== '' || $hasOpenSession)) return $issue('当前训练场次编号缺失或记录已不存在');
++        if ($activeID === '' && (isset($day['workoutStartedAt']) || isset($day['workoutEndedAt'])
++            || isset($day['workoutSavedAt']) || isset($day['linkedDeviceWorkoutID']))) {
++            return $issue('缺少这些训练时间所对应的场次');
++        }
++        foreach($day['exercises'] as $exercise) {
++            if (!isset($exercise['workoutSessionID'])) return $issue('有动作缺少所属训练场次，无法自动归入');
++            if (!isset($ids[strtolower($exercise['workoutSessionID'])])) return $issue('有动作关联了不存在的训练场次');
++        }
+         $completed=[]; $links=[];
+         foreach($day['exercises'] as $exercise) foreach($exercise['sets'] as $set) {
+             if(!empty($set['completed']) && (isset($set['durationSeconds']) ? $set['durationSeconds']>0 : $set['reps']>0)) $completed[strtolower($exercise['workoutSessionID'])]=true;
+         }
+         foreach($sessions as $session) {
+             $id=strtolower($session['id']);
+-            if(isset($session['savedAt']) && empty($completed[$id])) return false;
++            if(isset($session['savedAt']) && empty($completed[$id])) return $issue('有已确认的训练场次缺少完成的组');
+             if(isset($session['executionBaseline'])) {
+                 $baseline=$session['executionBaseline'];$targets=$baseline['sets'];$seenTargets=[];
+-                if(!$targets || count($targets)>1500) return false;
+-                if(isset($session['savedAt']) && $baseline['capturedAt']>$session['savedAt']) return false;
++                if(!$targets || count($targets)>1500) return $issue('训练目标组数不符合要求');
++                if(isset($session['savedAt']) && $baseline['capturedAt']>$session['savedAt']) return $issue('训练目标的记录时间晚于训练保存时间');
+                 foreach($targets as $target) {
+-                    $key=strtolower($target['id']);if(isset($seenTargets[$key]))return false;$seenTargets[$key]=true;
+-                    if($target['unit']==='time' && (!isset($target['targetSeconds']) || $target['targetSeconds']<1))return false;
+-                    if($target['unit']==='reps' && isset($target['targetSeconds']))return false;
++                    $key=strtolower($target['id']);if(isset($seenTargets[$key]))return $issue('训练目标中有重复的组编号');$seenTargets[$key]=true;
++                    if($target['unit']==='time' && (!isset($target['targetSeconds']) || $target['targetSeconds']<1))return $issue('计时训练组缺少有效的目标时长');
++                    if($target['unit']==='reps' && isset($target['targetSeconds']))return $issue('按次数训练组含有冲突的计时目标');
+                 }
+             }
+             if(isset($session['linkedDeviceWorkoutID'])) {
+                 $link=$session['linkedDeviceWorkoutID'];
+-                if(empty($completed[$id]) || isset($links[$link])) return false;
++                if(empty($completed[$id]) || isset($links[$link])) return $issue('关联的设备训练记录重复或缺少完成组');
+                 $matches=array_filter($day['health']['workouts']??[],fn($workout)=>$workout['id']===$link);
+-                if(count($matches)!==1) return false;
++                if(count($matches)!==1) return $issue('关联的设备训练记录缺失或重复');
+                 $links[$link]=true;
+             }
+-            if($id===strtolower($day['activeWorkoutSessionID'])) foreach(['startedAt'=>'workoutStartedAt','endedAt'=>'workoutEndedAt','savedAt'=>'workoutSavedAt','linkedDeviceWorkoutID'=>'linkedDeviceWorkoutID'] as $field=>$mirror) {
+-                if(($session[$field]??null)!=($day[$mirror]??null)) return false;
+-            }
+-        }
+-    }
+-    return true;
++            if($id===$activeID) foreach(['startedAt'=>'workoutStartedAt','endedAt'=>'workoutEndedAt','savedAt'=>'workoutSavedAt','linkedDeviceWorkoutID'=>'linkedDeviceWorkoutID'] as $field=>$mirror) {
++                if(($session[$field]??null)!=($day[$mirror]??null)) return $issue('当天的训练时间与所选场次不一致');
++            }
++        }
++    }
++    return null;
++}
++
++// Keep the boolean entry point usable by workers running the previous index during reload.
++function cloudWorkoutSessionsValid(array $state): bool {
++    return empty($state['days']) || cloudWorkoutSessionIssue($state) === null;
+ }
+ 
+ function cloudWorkoutSessionsPreserved(array $previous, array $incoming): bool {
+--- a/bojiclub-account/public/index.php
++++ b/bojiclub-account/public/index.php
+@@ -222,7 +222,13 @@
+     $state = $input['state'] ?? null;
+     if (is_array($state['days'] ?? null)) $state['days']=array_map('withoutReportPrivateHealth',$state['days']);
+     cloudValidate($state,'state');
+-    if(!cloudWorkoutSessionsValid($state)) fail('当天多次训练的编号或时段不完整，请更新 App 并重新同步。',400);
++    if (!empty($state['days'])) {
++        $state['days'] = array_map('cloudRepairWorkoutSessions', $state['days']);
++        $issue = cloudWorkoutSessionIssue($state);
++        if ($issue !== null) {
++            fail($issue['date'].' 的训练记录无法同步：'.$issue['reason'].'。原记录仍保留在手机。', 400, 'workout_session_inconsistent');
++        }
++    }
+     $days = is_array($state) ? ($state['days'] ?? null) : null;
+     if (!is_array($state) || !isset($state['version']) || (int)$state['version'] !== 1
+         || ($requireDays ? !is_array($days) : ($days !== null && !is_array($days)))) {

@@ -1,0 +1,488 @@
+diff --git a/bojiclub-account/public/index.php b/bojiclub-account/public/index.php
+--- a/bojiclub-account/public/index.php
++++ b/bojiclub-account/public/index.php
+@@ -111,12 +111,6 @@
+     readfile($path);
+     if ($db !== null && $mediaLock !== null) mediaStoreLockRelease($db, $mediaLock);
+     exit;
+-}
+-
+-function phone(array $input): string {
+-    $value = preg_replace('/\s+/', '', (string)($input['phone'] ?? ''));
+-    if (!preg_match('/^1[3-9]\d{9}$/', $value)) fail('请输入正确的中国大陆手机号。');
+-    return $value;
+ }
+ 
+ require __DIR__ . '/apple-auth.php';
+@@ -445,6 +439,18 @@
+         ]);
+     }
+ 
++    if (preg_match('#^/auth/code/(request|verify)$#D', $path)) {
++        fail('手机号验证码登录已下线，请使用 Apple 登录。', 410, 'sms_auth_retired');
++    }
++    if (preg_match('#^/(squads|works|drift|market|authors|reviews)(/|$)#', $path)
++        || preg_match('#^/packs/[a-f0-9-]+/(publish|reviews|favorite)$#D', $path)) {
++        fail('此旧版社区功能已下线。', 410, 'community_retired');
++    }
++    if ($path === '/club/current'
++        || preg_match('#^/club/(seasons/[0-9]+/(join|leaves)(/|$)|rewards/[0-9]+/claim$)#D', $path)) {
++        fail('成长季活动已下线。', 410, 'season_retired');
++    }
++
+     // Apply the same gate before any business route can dispatch, including
+     // cloud writes, task reads, proposal confirmation and legacy AI transports.
+     if (membershipRouteRequiresAccess($method, $path)) {
+@@ -466,14 +472,10 @@
+         echo $body;
+         exit;
+     }
+-    if (str_starts_with($path, '/club/') && !appFeatureEnabled($db, 'club_enabled')) fail('俱乐部活动暂未开放。', 503);
+     // BUILD189：训练包分享 / 市场 / 评论 / 勋章 / 赛季排行 / 小队 / 抄作业 / 漂流手账。
+     social189Route($db, $method, $path);
+     // BUILD190：计划广场（成套计划）。
+     social190Route($db, $method, $path);
+-    if (str_starts_with($path,'/auth/code/') && ($config['sms_mode'] ?? '') === 'development' && !filter_var($config['allow_development_phone_auth'] ?? false,FILTER_VALIDATE_BOOLEAN)) {
+-        fail('开发手机号登录已关闭，请使用 Apple 登录。',403);
+-    }
+     if ($method === 'POST' && $path === '/webhooks/revenuecat') {
+         revenueCatWebhook($db, $config);
+     }
+@@ -560,73 +562,6 @@
+         $db->prepare('DELETE FROM admin_login_limits WHERE bucket=?')->execute([$ipBucket]);
+         $db->commit();
+         respond(200, ['access_token' => $accessToken, 'user' => userPayload($db, $uid)]);
+-    }
+-
+-    if ($method === 'POST' && $path === '/auth/code/request') {
+-        if (($config['sms_mode'] ?? 'production') !== 'development') {
+-            fail('手机号验证码登录已下线，请使用 Apple 登录。', 410, 'sms_auth_retired');
+-        }
+-        $input = body();
+-        $phone = phone($input);
+-        $developmentPhones = $config['dev_phones'] ?? [$config['dev_phone'] ?? '18800000000', '18800000001'];
+-        if ($config['sms_mode'] === 'development' && !in_array($phone, $developmentPhones, true)) {
+-            fail('短信服务申请中，请使用已授权的开发测试手机号。', 403);
+-        }
+-        $statement = $db->prepare('SELECT requested_at, request_day, request_count FROM verification_codes WHERE phone=?');
+-        $statement->execute([$phone]);
+-        $previous = $statement->fetch();
+-        $today = gmdate('Y-m-d');
+-        if ($previous && strtotime($previous['requested_at'] . ' UTC') > time() - 60) fail('验证码发送太频繁，请稍后再试。', 429);
+-        $count = ($previous && $previous['request_day'] === $today) ? (int)$previous['request_count'] + 1 : 1;
+-        if ($count > 10) fail('今天获取验证码次数较多，请明天再试。', 429);
+-        if ($config['sms_mode'] !== 'development') fail('短信服务正在配置中，请稍后再试。', 503);
+-        $code = (string)random_int(100000, 999999);
+-        $hash = hash_hmac('sha256', $phone . ':' . $code, $config['otp_secret']);
+-        $statement = $db->prepare('INSERT INTO verification_codes(phone,code_hash,expires_at,attempts,requested_at,request_day,request_count,request_ip) VALUES(?,?,DATE_ADD(UTC_TIMESTAMP(),INTERVAL 5 MINUTE),0,UTC_TIMESTAMP(),?,?,?) ON DUPLICATE KEY UPDATE code_hash=VALUES(code_hash),expires_at=VALUES(expires_at),attempts=0,requested_at=VALUES(requested_at),request_day=VALUES(request_day),request_count=VALUES(request_count),request_ip=VALUES(request_ip)');
+-        $statement->execute([$phone, $hash, $today, $count, $_SERVER['REMOTE_ADDR'] ?? '']);
+-        $result = ['message' => '验证码已发送，5 分钟内有效。'];
+-        // Plaintext dev codes must be a third explicit opt-in: sms_mode=development
+-        // plus allow_development_phone_auth alone (e.g. a copied dev config) would
+-        // otherwise let anyone holding a dev phone number log in.
+-        if ($config['sms_mode'] === 'development' && filter_var($config['expose_dev_code'] ?? false, FILTER_VALIDATE_BOOLEAN)) $result['dev_code'] = $code;
+-        respond(200, $result);
+-    }
+-
+-    if ($method === 'POST' && $path === '/auth/code/verify') {
+-        if (($config['sms_mode'] ?? 'production') !== 'development') {
+-            fail('手机号验证码登录已下线，请使用 Apple 登录。', 410, 'sms_auth_retired');
+-        }
+-        $input = body();
+-        $phone = phone($input);
+-        $code = (string)($input['code'] ?? '');
+-        if (!preg_match('/^\d{6}$/', $code)) fail('请输入 6 位验证码。');
+-        $db->beginTransaction();
+-        $statement = $db->prepare('SELECT * FROM verification_codes WHERE phone=? FOR UPDATE');
+-        $statement->execute([$phone]);
+-        $record = $statement->fetch();
+-        if (!$record || strtotime($record['expires_at'] . ' UTC') <= time()) { $db->rollBack(); fail('验证码已过期，请重新获取。', 401); }
+-        if ((int)$record['attempts'] >= 5) { $db->rollBack(); fail('验证码错误次数过多，请重新获取。', 429); }
+-        $expected = hash_hmac('sha256', $phone . ':' . $code, $config['otp_secret']);
+-        if (!hash_equals($record['code_hash'], $expected)) {
+-            $db->prepare('UPDATE verification_codes SET attempts=attempts+1 WHERE phone=?')->execute([$phone]);
+-            $db->commit();
+-            fail('验证码不正确。', 401);
+-        }
+-        $statement = $db->prepare('SELECT id,status FROM users WHERE phone=?');
+-        $statement->execute([$phone]);
+-        $user = $statement->fetch();
+-        if (!$user) {
+-            $db->prepare('INSERT INTO users(phone,status,created_at,updated_at) VALUES(?,"active",UTC_TIMESTAMP(),UTC_TIMESTAMP())')->execute([$phone]);
+-            $user = ['id' => (int)$db->lastInsertId(), 'status' => 'active'];
+-        } else {
+-            $db->prepare('UPDATE users SET updated_at=UTC_TIMESTAMP() WHERE id=?')->execute([(int)$user['id']]);
+-        }
+-        if (!$user || $user['status'] !== 'active') { $db->rollBack(); fail('账号暂不可用，请联系客服。', 403); }
+-        $accessToken = rtrim(strtr(base64_encode(random_bytes(48)), '+/', '-_'), '=');
+-        $db->prepare('INSERT INTO sessions(user_id,token_hash,created_at,last_used_at,expires_at) VALUES(?,?,UTC_TIMESTAMP(),UTC_TIMESTAMP(),DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 DAY))')->execute([(int)$user['id'], hash('sha256', $accessToken)]);
+-        $db->prepare('DELETE FROM verification_codes WHERE phone=?')->execute([$phone]);
+-        $db->commit();
+-        respond(200, ['access_token' => $accessToken, 'user' => userPayload($db, (int)$user['id'])]);
+     }
+ 
+     require __DIR__ . '/club-push.php';
+diff --git a/bojiclub-account/public/app-config.php b/bojiclub-account/public/app-config.php
+--- a/bojiclub-account/public/app-config.php
++++ b/bojiclub-account/public/app-config.php
+@@ -17,7 +17,7 @@
+         'ai_fast_intent_v1'=>['type'=>'bool','default'=>true],
+         'ai_router_v3'=>['type'=>'bool','default'=>true],
+         'ai_streaming_v2'=>['type'=>'bool','default'=>false],
+-        'club_enabled' => ['type' => 'bool', 'default' => true],
++        'club_enabled' => ['type' => 'bool', 'default' => false],
+         // BUILD190：社区功能远程开关。关掉后接口返回 503，客户端隐藏对应房间。
+         'squads_enabled' => ['type' => 'bool', 'default' => false],
+         'works_enabled' => ['type' => 'bool', 'default' => false],
+@@ -119,11 +119,9 @@
+     }
+     if ($out['latest_build'] > 0 && $out['minimum_build'] > $out['latest_build']) throw new RuntimeException('最低兼容构建号不能高于最新构建号。');
+     $out['onboarding_assist_daily_limit'] = max(1, min(100, (int)$out['onboarding_assist_daily_limit']));
+-    // BUILD197 #2：俱乐部（搭子小队、抄作业、漂流手账）下线：不管存的是什么，一律关闭（接口返回 503，App 不显示）。
+-    // 成长季（club_enabled）和计划广场不受影响。
+-    $out['squads_enabled'] = false;
+-    $out['works_enabled'] = false;
+-    $out['drift_enabled'] = false;
++    foreach (['club_enabled', 'squads_enabled', 'works_enabled', 'drift_enabled', 'coach_enabled'] as $retired) {
++        $out[$retired] = false;
++    }
+     return $out;
+ }
+ 
+diff --git a/bojiclub-account/public/social189.php b/bojiclub-account/public/social189.php
+--- a/bojiclub-account/public/social189.php
++++ b/bojiclub-account/public/social189.php
+@@ -1033,12 +1033,9 @@
+ /** BUILD190：路径 → 功能开关。开关关闭时直接 503，不读写任何数据。 */
+ function s189FeatureGate(PDO $db, string $path): void {
+     $gates = [
+-        'squads_enabled' => '#^/squads(/|$)#',
+-        'works_enabled' => '#^/works(/|$)#',
+-        'drift_enabled' => '#^/drift(/|$)#',
+         'plan_square_enabled' => '#^/(packs/share|packs/s/|market/|authors/|packs/[0-9a-f-]{32,36}/(publish|reviews|favorite|completions)|reviews/|plans(/|$))#',
+     ];
+-    $labels = ['squads_enabled' => '小队', 'works_enabled' => '抄作业', 'drift_enabled' => '漂流手账', 'plan_square_enabled' => '计划广场'];
++    $labels = ['plan_square_enabled' => '计划广场'];
+     foreach ($gates as $key => $pattern) {
+         if (preg_match($pattern, $path) && !appFeatureEnabled($db, $key)) fail($labels[$key] . '暂未开放。', 503, 'feature_disabled');
+     }
+@@ -1050,43 +1047,9 @@
+     if ($method === 'POST' && $path === '/packs/share') s189Share($db, authenticated($db));
+     if ($method === 'GET' && preg_match('#^/packs/s/([A-Za-z0-9_-]{1,64})$#D', $path, $m)) { authenticated($db); s189ShareGet($db, $m[1]); }
+     if ($method === 'POST' && $path === '/packs/updates') { authenticated($db); s189Updates($db); }
+-    if ($method === 'GET' && $path === '/market/home') s189MarketHome($db, authenticated($db));
+-    if ($method === 'GET' && $path === '/market/packs') s189MarketList($db, authenticated($db));
+-    if ($method === 'GET' && preg_match('#^/authors/(\d{1,18})$#D', $path, $m)) { authenticated($db); s189Author($db, (int)$m[1]); }
+-    if (preg_match('#^/packs/([0-9a-f-]{36})/publish$#D', $path, $m)) s189Publish($db, authenticated($db), $method, $m[1]);
+     if ($method === 'POST' && preg_match("#^/packs/$h/completions$#D", $path, $m)) s189Completion($db, authenticated($db), $m[1]);
+-    if (preg_match("#^/packs/$h/reviews$#D", $path, $m)) {
+-        $u = authenticated($db);
+-        if ($method === 'GET') s189Reviews($db, $u, $m[1]);
+-        if ($method === 'POST') s189ReviewPost($db, $u, $m[1]);
+-        fail('接口不存在。', 404);
+-    }
+-    if (preg_match("#^/packs/$h/favorite$#D", $path, $m) && in_array($method, ['POST', 'DELETE'], true)) s189Favorite($db, authenticated($db), $method, $m[1]);
+-    if (preg_match("#^/reviews/$h/(adopt|reply|pin)$#D", $path, $m)) s189ReviewAction($db, authenticated($db), $method, $m[1], $m[2]);
+     if ($method === 'POST' && $path === '/me/badges/sync') s189BadgeSync($db, authenticated($db));
+     if ($method === 'GET' && preg_match('#^/club/seasons/(\d{1,18})/standing$#D', $path, $m)) s189Standing($db, authenticated($db), (int)$m[1]);
+-    if ($method === 'GET' && $path === '/squads/mine') s189SquadMine($db, authenticated($db));
+-    if ($method === 'POST' && $path === '/squads') s189SquadCreate($db, authenticated($db));
+-    if ($method === 'POST' && $path === '/squads/join') s189SquadJoin($db, authenticated($db));
+-    if ($method === 'POST' && $path === '/squads/match') s189SquadMatch($db, authenticated($db));
+-    if (preg_match("#^/squads/$h/(leave|checkins|messages|feed|report/latest)$#D", $path, $m)) {
+-        $u = authenticated($db);
+-        $post = $method === 'POST';
+-        if ($post && $m[2] === 'leave') s189SquadLeave($db, $u, $m[1]);
+-        if ($post && $m[2] === 'checkins') s189Checkin($db, $u, $m[1]);
+-        if ($post && $m[2] === 'messages') s189Message($db, $u, $m[1]);
+-        if (!$post && $m[2] === 'feed') s189Feed($db, $u, $m[1]);
+-        if (!$post && $m[2] === 'report/latest') s189Report($db, $u, $m[1]);
+-        fail('接口不存在。', 404);
+-    }
+-    if ($method === 'POST' && preg_match("#^/squads/$h/events/$h/stamps$#D", $path, $m)) s189Stamp($db, authenticated($db), $m[1], $m[2]);
+-    if ($method === 'GET' && $path === '/works') s189WorksList($db, authenticated($db), false);
+-    if ($method === 'GET' && $path === '/works/mine') s189WorksList($db, authenticated($db), true);
+-    if ($method === 'POST' && $path === '/works') s189WorkPost($db, authenticated($db));
+-    if ($method === 'POST' && preg_match("#^/works/$h/copy$#D", $path, $m)) s189WorkCopy($db, authenticated($db), $m[1]);
+-    if ($method === 'GET' && $path === '/drift/current') s189DriftCurrent($db, authenticated($db));
+-    if ($method === 'POST' && $path === '/drift/entries') s189DriftPost($db, authenticated($db));
+-    if ($method === 'POST' && preg_match("#^/drift/entries/$h/replies$#D", $path, $m)) s189DriftReply($db, authenticated($db), $m[1]);
+     if ($path === '/blocks' && $method === 'POST') s189Block($db, authenticated($db));
+     if ($path === '/blocks' && $method === 'GET') s189BlockList($db, authenticated($db));
+     if ($method === 'DELETE' && preg_match('#^/blocks/(\d{1,18})$#D', $path, $m)) s189Unblock($db, authenticated($db), (int)$m[1]);
+diff --git a/bojiclub-account/admin/workspace.php b/bojiclub-account/admin/workspace.php
+--- a/bojiclub-account/admin/workspace.php
++++ b/bojiclub-account/admin/workspace.php
+@@ -7,9 +7,9 @@
+         'overview'=>['工作台','overview'=> '今日概况'],
+         'members'=>['成员管理','users'=>'成员列表','user'=>'成员详情','subscriptions'=>'订阅核对'],
+         'ai'=>['Club AI','ai'=>'运行与模型'],
+-        'club'=>['活动与奖励','club'=>'活动','badges'=>'徽章','gifts'=>'礼品','shipping'=>'发货'],
++        'club'=>['历史活动','club'=>'活动档案','shipping'=>'历史履约'],
+         'feedback'=>['用户反馈','feedback'=>'反馈工单'],
+-        'moderation'=>['内容审核','mod_queue'=>'待审队列','mod_blocked'=>'被拦内容','mod_appeals'=>'申诉','mod_users'=>'用户处置','community'=>'社区内容'],
++        'moderation'=>['内容审核','mod_queue'=>'待审队列','mod_blocked'=>'被拦内容','mod_appeals'=>'申诉','mod_users'=>'用户处置','community'=>'计划广场'],
+         'messages'=>['日报与推送','automation'=>'日报 / 周报','push'=>'推送设置','notifications'=>'通知文案'],
+         'system'=>['系统设置','config'=>'App 配置','storage'=>'图片空间','system'=>'服务状态','alerts'=>'异常提醒','audit'=>'操作记录','admins'=>'管理员','settings'=>'账号安全'],
+     ];
+@@ -21,7 +21,7 @@
+ function adminPanelOptions(string $page): array {
+     return match($page) {
+         'user'=>['profile-vip'=>'资料与会员','ops-follow'=>'标签与备注','daily-records'=>'训练与饮食','account-sec'=>'账号管理'],
+-        'club'=>['season-list'=>'活动列表','season-edit'=>'编辑活动','season-create'=>'新建活动','season-claims'=>'申领与动态'],
++        'club'=>['season-list'=>'活动档案','season-claims'=>'历史申领'],
+         // BUILD191 #8：新增「内容审核模型」「手表识别」。
+         'ai'=>['ai-live-cap'=>'运行概况','ai-capacity'=>'使用额度','ai-router-prov'=>'模型配置','ai-moderation'=>'内容审核模型','ai-sense'=>'手表识别','ai-task-log'=>'调用记录','ai-runs-trace'=>'问题排查'],
+         'config'=>['features'=>'功能开关','onboarding'=>'新用户引导','announcement'=>'App 公告','versions'=>'版本更新','history'=>'发布记录'],
+@@ -32,7 +32,7 @@
+         'storage'=>['usage'=>'空间用量','limits'=>'上传设置'],
+         'system'=>['health'=>'服务检查','backup'=>'备份状态'],
+         'admins'=>['accounts'=>'管理员列表','roles'=>'角色说明'],
+-        'community'=>['plans'=>'训练计划','plan_comments'=>'计划评论','packs'=>'训练包（计划广场）','squads'=>'搭子小队'],
++        'community'=>['plans'=>'训练计划','plan_comments'=>'计划评论'],
+         default=>[],
+     };
+ }
+@@ -41,8 +41,7 @@
+     $value=(string)($_POST['ui_section']??$_GET['tab']??'');
+     if(isset($options[$value]))return $value;
+     if($page==='user'&&isset($_GET['date']))return 'daily-records';
+-    if($page==='club'&&isset($_GET['new']))return 'season-create';
+-    if($page==='club'&&!empty($_GET['season']))return 'season-edit';
++    if($page==='club'&&!empty($_GET['season']))return 'season-claims';
+     if($page==='ai'&&array_intersect(['audit','kind','status','page','trace'],array_keys($_GET)))return isset($_GET['trace'])?'ai-runs-trace':'ai-task-log';
+     return (string)array_key_first($options);
+ }
+@@ -55,7 +54,6 @@
+     $items=adminPanelOptions($page);if(!$items)return;
+     echo '<nav class="workspace-tabs" aria-label="页面栏目">';
+     foreach($items as $key=>$label){
+-        if($page==='club'&&$key==='season-edit'&&empty($_GET['season']))continue;
+         $url=adminUrl(['tab'=>$key,'page'=>null,'new'=>null]);
+         echo '<a data-workspace-tab href="'.h($url).'"'.($key===$active?' class="selected" aria-current="page"':'').'>'.h($label).'</a>';
+     }
+diff --git a/bojiclub-account/admin/bootstrap.php b/bojiclub-account/admin/bootstrap.php
+--- a/bojiclub-account/admin/bootstrap.php
++++ b/bojiclub-account/admin/bootstrap.php
+@@ -224,6 +224,11 @@
+ }
+ function adminCanWriteAction(string $action): bool {
+     if (!$GLOBALS['admin']) return false;
++    // Archived activity and community functions cannot be reopened through an old admin form.
++    if ((str_starts_with($action, 'club_') && $action !== 'club_claim_status')
++        || str_starts_with($action, 'reward_catalog_')
++        || str_starts_with($action, 'community_pack_')
++        || $action === 'community_squad_disband') return false;
+     $roles=adminRoles(); $scopes=$roles[adminRole()]['scopes'] ?? [];
+     if (in_array('*',$scopes,true)) return true;
+     return in_array(adminActionScope($action),$scopes,true);
+diff --git a/bojiclub-account/admin/index.php b/bojiclub-account/admin/index.php
+--- a/bojiclub-account/admin/index.php
++++ b/bojiclub-account/admin/index.php
+@@ -128,17 +128,11 @@
+ 
+ 
+   <div class="metrics"><?php foreach([['成长季',$seasonTotal,'累计创建'],['本期参与',$season['joined']??0,'已加入成员'],['实物申领',$season['claims']??0,'所选成长季'],['待履约',query("SELECT COUNT(*) FROM club_reward_claims WHERE status IN ('pending','confirmed','packing','problem')")->fetchColumn(),'需要运营处理']] as [$label,$value,$hint]):?><article><span class="muted"><?=$label?></span><b><?=safeNumber($value)?></b><small><?=$hint?></small></article><?php endforeach?></div>
+-  <?php if($pagePanel==='season-list'):?><div data-server-panel="season-list"><section class="card"><div class="section-head"><div><h2>全部活动</h2><p class="muted">查看、编辑、发布和下架每一期成长季。</p></div><a href="?p=club&amp;new=1#new-season">新建活动</a></div><div class="table-wrap"><table><thead><tr><th>名称</th><th>时间</th><th>状态</th><th>加入 / 申领</th><th>操作</th></tr></thead><tbody><?php foreach($seasons as $seasonRow):$seasonRowId=(int)$seasonRow['id'];?><tr><td><strong><?=h($seasonRow['title'])?></strong><small><?=h($seasonRow['subtitle'])?></small></td><td><?=h($seasonRow['starts_on'])?> — <?=h($seasonRow['ends_on'])?></td><td><span class="badge <?=($seasonRow['status']==='published')?'active':''?>"><?=h($statusLabels[$seasonRow['status']]??$seasonRow['status'])?></span></td><td><?=safeNumber($seasonRow['joined'])?> 人<small><?=safeNumber($seasonRow['claims'])?> 个申领</small></td><td><a href="?p=club&amp;season=<?=$seasonRowId?>">查看详情</a>
+-  <?php if($seasonRow['status']==='draft'):?><form method="post" data-confirm="发布后任务和奖励规则将锁定，确认发布？"><?php csrfField()?><input type="hidden" name="action" value="club_season_publish"><input type="hidden" name="season_id" value="<?=$seasonRowId?>"><button>发布</button></form><?php elseif($seasonRow['status']==='published'):?><form method="post" data-confirm="确认下架这一期成长季？历史记录会保留。"><?php csrfField()?><input type="hidden" name="action" value="club_season_archive"><input type="hidden" name="season_id" value="<?=$seasonRowId?>"><button class="danger">下架</button></form><?php endif?><?php if((int)$seasonRow['joined']===0 && (int)$seasonRow['claims']===0 && (int)$seasonRow['grants']===0):?><form method="post" data-confirm="确认彻底删除这一期成长季？删除后无法恢复。"><?php csrfField()?><input type="hidden" name="action" value="club_season_delete"><input type="hidden" name="season_id" value="<?=$seasonRowId?>"><button class="danger">彻底删除</button></form><?php endif?></td></tr><?php endforeach?></tbody></table></div></section>
++  <?php if($pagePanel==='season-list'):?><div data-server-panel="season-list"><section class="card"><div class="section-head"><div><h2>活动档案</h2><p class="muted">成长季已下线。本页只用于查阅历史活动和申领。</p></div></div><div class="table-wrap"><table><thead><tr><th>名称</th><th>时间</th><th>状态</th><th>加入 / 申领</th><th>操作</th></tr></thead><tbody><?php foreach($seasons as $seasonRow):$seasonRowId=(int)$seasonRow['id'];?><tr><td><strong><?=h($seasonRow['title'])?></strong><small><?=h($seasonRow['subtitle'])?></small></td><td><?=h($seasonRow['starts_on'])?> — <?=h($seasonRow['ends_on'])?></td><td><span class="badge <?=($seasonRow['status']==='published')?'active':''?>"><?=h($statusLabels[$seasonRow['status']]??$seasonRow['status'])?></span></td><td><?=safeNumber($seasonRow['joined'])?> 人<small><?=safeNumber($seasonRow['claims'])?> 个申领</small></td><td><a href="?p=club&amp;tab=season-claims&amp;season=<?=$seasonRowId?>">历史申领</a>
++</td></tr><?php endforeach?></tbody></table></div></section>
+ <?php adminPageCount($clubPage,$clubMore); ?></div><?php endif ?>
+-<?php if($pagePanel==='season-edit'):?><div data-server-panel="season-edit"><?php if($season):$editable=$season['status']==='draft';?><section class="card"><div class="section-head"><div><h2><?=h($season['title'])?></h2><span class="badge <?=$season['status']==='published'?'active':''?>"><?=h($statusLabels[$season['status']]??$season['status'])?></span></div><?php if($editable):?><form method="post" data-confirm="发布后规则将锁定，确认发布？"><?php csrfField()?><input type="hidden" name="action" value="club_season_publish"><input type="hidden" name="season_id" value="<?=$selectedId?>"><button>发布成长季</button></form><?php endif?></div>
+-<p class="muted"><?=h($season['starts_on'])?> 至 <?=h($season['ends_on'])?> · 加入截止 <?=h($season['join_deadline'])?> · <?=h($season['capacity']??'不限')?> 个名额</p><p><?=h($season['subtitle'])?></p><div class="table-wrap"><table><thead><tr><th>任务</th><th>目标</th><th>对应奖励</th></tr></thead><tbody><?php foreach($tasks as $taskSummary):$rewardName='—';foreach($rewards as $rewardSummary)if((int)$rewardSummary['task_id']===(int)$taskSummary['id'])$rewardName=$rewardSummary['title'];?><tr><td><?=h($taskSummary['title'])?></td><td><?=(int)$taskSummary['target']?> <?=h(clubMetricUnit((string)$taskSummary['metric']))?> · <?=h(clubMetricLabel((string)$taskSummary['metric']))?></td><td><?=h($rewardName)?></td></tr><?php endforeach?></tbody></table></div><?php adminEditorStart('season-settings','活动设置',$editable?'编辑活动资料':'查看活动规则');?>  <form method="post" enctype="multipart/form-data"><?php csrfField()?><input type="hidden" name="action" value="club_season_update"><input type="hidden" name="season_id" value="<?=$selectedId?>"><div class="profile-grid"><label>名称<input name="title" value="<?=h($season['title'])?>" required <?=$editable?'':'disabled'?>></label><label>开始日期<input type="date" name="starts_on" value="<?=h($season['starts_on'])?>" required <?=$editable?'':'disabled'?>></label><label>结束日期<input type="date" name="ends_on" value="<?=h($season['ends_on'])?>" required <?=$editable?'':'disabled'?>></label><label>加入截止<input type="date" name="join_deadline" value="<?=h($season['join_deadline'])?>" required <?=$editable?'':'disabled'?>></label><label>名额<input type="number" name="capacity" min="1" max="100000" value="<?=h($season['capacity']??100)?>" required <?=$editable?'':'disabled'?>></label><label>第几季（BUILD196，留空按开始日期自动数）<input type="number" name="number" min="1" max="999" value="<?=h($season['number']??'')?>" <?=$editable?'':'disabled'?>></label><label>赛季色（每季一个主色；浅色会自动配深色字）<input name="accent" placeholder="#2F6F8F" pattern="#?[0-9A-Fa-f]{6}" value="<?=h($season['accent']??'')?>" <?=$editable?'':'disabled'?>></label></div><div class="reward-image-row"><?php if(!empty($season['cover_path'])):?><img class="reward-image-preview" src="?p=season_cover&amp;season=<?=(int)$selectedId?>" alt="赛季封面"><?php else:?><div class="reward-image-empty">没有封面图时，App 用「赛季色 + 超大期数」自动生成</div><?php endif?><?php if($editable):?><label>封面图（可选，1200 × 600，5 MB 内）<input type="file" name="season_cover" accept="image/jpeg,image/png,image/webp"></label><?php if(!empty($season['cover_path'])):?><label><input type="checkbox" name="season_cover_remove" value="1"> 去掉封面图</label><?php endif?><?php endif?></div><p><a class="button" href="?p=season_preview&amp;season=<?=(int)$selectedId?>" target="_blank" rel="noopener">在手机预览里看看（不同状态 / 浅色深色）↗</a></p><label>副标题<input name="subtitle" value="<?=h($season['subtitle'])?>" required <?=$editable?'':'disabled'?>></label><label>官方来信<textarea name="official_note" required <?=$editable?'':'disabled'?>><?=h($season['official_note'])?></textarea></label><label>活动规则<textarea name="rules_text" required <?=$editable?'':'disabled'?>><?=h($season['rules_text'])?></textarea></label>
+-  <?php $rewardsByTask=[];foreach($rewards as $rewardRow){$rewardsByTask[(int)$rewardRow['task_id']]=$rewardRow;}?><h3>任务与对应奖励</h3><?php foreach($tasks as $i=>$task):$reward=$rewardsByTask[(int)$task['id']]??null;?><div class="record"><div class="profile-grid"><label>任务名称<input name="task_title[<?=(int)$task['id']?>]" value="<?=h($task['title'])?>" <?=$editable?'':'disabled'?>></label><label>目标次数<input type="number" min="1" max="10000" name="task_target[<?=(int)$task['id']?>]" value="<?=(int)$task['target']?>" <?=$editable?'':'disabled'?>></label><label>统计方式<select name="task_metric[<?=(int)$task['id']?>]" <?=$editable?'':'disabled'?>><?=clubMetricOptions((string)$task['metric'])?></select></label><input type="hidden" name="task_tier[<?=(int)$task['id']?>]" value="<?=h($task['tier']??'')?>"><label>隐藏任务（BUILD196）<select name="task_hidden[<?=(int)$task['id']?>]" <?=$editable?'':'disabled'?>><option value="0" <?=empty($task['hidden'])?'selected':''?>>不隐藏</option><option value="1" <?=!empty($task['hidden'])?'selected':''?>>隐藏，完成下面这个任务后揭晓</option></select></label><label>揭晓条件<select name="task_unlock_after[<?=(int)$task['id']?>]" <?=$editable?'':'disabled'?>><option value="">完成它自己时才揭晓</option><?php foreach($tasks as $otherTask): if((int)$otherTask['id']===(int)$task['id']) continue;?><option value="<?=(int)$otherTask['id']?>" <?=((int)($task['unlock_after']??0)===(int)$otherTask['id'])?'selected':''?>>完成「<?=h($otherTask['title'])?>」后</option><?php endforeach?></select></label></div><label>任务说明<input name="task_detail[<?=(int)$task['id']?>]" value="<?=h($task['detail'])?>" <?=$editable?'':'disabled'?>></label><?php if($reward):?><?=badgePreview($reward,'reward_photo')?><label>绑定徽章 / 礼品库<select name="reward_catalog_id[<?=(int)$reward['id']?>]" <?=$editable?'':'disabled'?>><option value="">使用当前自定义奖励</option><?php foreach($catalogOptions as $catalogOption):?><option value="<?=(int)$catalogOption['id']?>" <?=(int)($reward['catalog_id']??0)===(int)$catalogOption['id']?'selected':''?>><?=h($catalogOption['name'])?> · <?=h(['badge'=>'勋章','title'=>'称号','physical'=>'礼品'][$catalogOption['kind']]??$catalogOption['kind'])?></option><?php endforeach?></select></label><div class="reward-image-row"><?php if(!empty($reward['image_path'])):?><img class="reward-image-preview" src="?p=reward_photo&amp;reward=<?=(int)$reward['id']?>" alt="实物礼品照片"><?php else:?><div class="reward-image-empty">尚未上传实物照片</div><?php endif?><?php if($editable):?><label>实物照片<input type="file" name="reward_image[<?=(int)$reward['id']?>]" accept="image/jpeg,image/png,image/webp"></label><?php endif?></div><div class="profile-grid"><label>奖励名称<input name="reward_title[<?=(int)$reward['id']?>]" value="<?=h($reward['title'])?>" <?=$editable?'':'disabled'?>></label><label>奖励类型<select name="reward_type[<?=(int)$reward['id']?>]" <?=$editable?'':'disabled'?>><?php foreach(['badge'=>'勋章','physical'=>'实物'] as $typeKey=>$typeLabel):?><option value="<?=$typeKey?>" <?=($reward['reward_type']===$typeKey||($typeKey==='badge'&&$reward['reward_type']==='title'))?'selected':''?>><?=$typeLabel?></option><?php endforeach?></select></label><label>徽章样式<select name="reward_icon[<?=(int)$reward['id']?>]" <?=$editable?'':'disabled'?>><?php foreach(['seal'=>'经典','sparkles'=>'闪耀','leaf'=>'成长','gift'=>'礼物'] as $iconKey=>$iconLabel):?><option value="<?=$iconKey?>" <?=$reward['icon']===$iconKey?'selected':''?>><?=$iconLabel?></option><?php endforeach?></select></label><label>SKU / 物料编号<input name="reward_sku[<?=(int)$reward['id']?>]" value="<?=h($reward['sku']??'')?>" maxlength="80" <?=$editable?'':'disabled'?>></label><label data-reward-physical="<?=(int)$reward['id']?>">实物库存<input type="number" min="1" name="reward_inventory[<?=(int)$reward['id']?>]" value="<?=h($reward['inventory']??1)?>" <?=$editable?'':'disabled'?>></label><label data-reward-physical="<?=(int)$reward['id']?>">每期实物限领（件）<input type="number" name="reward_max_per_user[<?=(int)$reward['id']?>]" value="1" readonly></label><label data-reward-physical="<?=(int)$reward['id']?>">申领截止<input type="date" name="reward_claim_deadline[<?=(int)$reward['id']?>]" value="<?=h($reward['claim_deadline']??'')?>" <?=$editable?'':'disabled'?>></label></div><label>奖励说明<input name="reward_detail[<?=(int)$reward['id']?>]" value="<?=h($reward['detail'])?>" <?=$editable?'':'disabled'?>></label><?php endif?><?php if($editable):?><button type="submit" class="danger" name="task_delete_id" value="<?=(int)$task['id']?>" data-confirm="只删除这条任务及其奖励；本页其他未保存的修改会丢失。确认删除？">删除此任务（不保存本页修改）</button><?php endif?></div><?php endforeach?><?php if($editable):?><button>保存草稿</button><?php else:?><p class="muted">已发布活动不允许直接提高门槛或减少奖励；如需更正，请新建活动或通过官方说明处理。</p><?php endif?></form><?php adminEditorEnd();?></section><?php endif?>
+-  <?php if($season && $editable):?><section class="card"><h2>新增任务与奖励</h2><p class="muted">每个任务对应一份奖励（勋章 / 称号 / 食物或实物礼品，从徽章库、礼品库里选）。选好统计方式会自动填名称和说明。</p><form method="post"><?php csrfField()?><input type="hidden" name="action" value="club_task_create"><input type="hidden" name="season_id" value="<?=$selectedId?>"><div class="profile-grid"><label>任务名称<input name="title" required maxlength="80"></label><label>统计方式<select name="metric"><?=clubMetricOptions('training_days')?></select></label><label>目标值<input type="number" name="target" min="1" max="10000" value="3" required></label><label>对应奖励<select name="catalog_id" required><option value="">请选择</option><?php foreach($catalogOptions as $catalogOption):?><option value="<?=(int)$catalogOption['id']?>"><?=h($catalogOption['name'])?> · <?=h(['badge'=>'勋章','title'=>'称号','physical'=>'礼品'][$catalogOption['kind']]??$catalogOption['kind'])?></option><?php endforeach?></select></label></div><label>任务说明<input name="detail" required maxlength="200"></label><button>添加任务</button></form></section><?php endif?>
+-  </div><?php endif ?><?php if($pagePanel==='season-edit' && isset($season) && is_array($season)) season190Panel($db,$season); ?><?php if($pagePanel==='season-create'):?><div data-server-panel="season-create"><details class="card" id="new-season" <?=($_GET['new']??'')==='1'?'open':''?>><summary><h2>新建活动</h2></summary><p class="muted">自行配置任务数量、达成条件和对应徽章 / 礼品。</p><form method="post"><?php csrfField()?><input type="hidden" name="action" value="club_season_create"><label>名称<input name="title" value="" placeholder="例如：10 月成长季" required maxlength="80"></label><label>副标题<input name="subtitle" value="按照自己的计划，把训练变成生活。" required maxlength="160"></label><div class="profile-grid"><label>开始日期<input type="date" name="starts_on" required></label><label>结束日期<input type="date" name="ends_on" required></label><label>加入截止<input type="date" name="join_deadline" required></label><label>活动名额<input type="number" name="capacity" value="100" min="1" max="100000" required></label></div><label>官方来信<textarea name="official_note" required>欢迎来到新一期成长季。休息也是计划的一部分，我们记录的是你对自己的认真。</textarea></label><label>活动规则<textarea name="rules_text" required>任务进度以 App 中已保存并同步的训练、饮食、复盘记录和俱乐部动态为准。每个任务对应一份奖励：勋章和称号达标后自动收藏，食物 / 实物礼品达标后在 App 里填写收货信息申领，库存和发货说明以申领页面为准。按次数统计的任务每天有上限，补记的历史记录不计入。</textarea></label>
+-  <h3>自定义任务与奖励</h3><p class="muted">选好「统计方式」会自动填好任务名称和说明（可以再改）。不知道怎么搭配？<button type="button" class="quiet" data-task-preset>一键填入推荐组合（训练 / 饮食 / 复盘 / 分享 / 俱乐部各一两条）</button></p><div class="task-builder" data-task-builder><div class="record task-builder-row" data-task-row><div class="profile-grid"><label>任务名称<input name="task_title[]" required maxlength="80"></label><label>统计方式<select name="task_metric[]"><?=clubMetricOptions('training_days')?></select></label><label>目标值<input type="number" name="task_target[]" min="1" max="10000" value="3" required></label><label>对应奖励<select name="task_catalog_id[]" required><option value="">请选择</option><?php foreach($catalogOptions as $catalogOption):?><option value="<?=(int)$catalogOption['id']?>"><?=h($catalogOption['name'])?> · <?=h(['badge'=>'勋章','title'=>'称号','physical'=>'礼品'][$catalogOption['kind']]??$catalogOption['kind'])?></option><?php endforeach?></select></label></div><label>任务说明<input name="task_detail[]" required maxlength="200"></label><button type="button" class="danger" data-remove-task>删除任务</button></div></div><button type="button" class="quiet" data-add-task>＋ 增加任务</button><button>创建成长季草稿</button></form></details>
+-  </div><?php endif ?><?php if($pagePanel==='season-claims'):?><div data-server-panel="season-claims"><?php $claimsTotal=(int)query('SELECT COUNT(*) FROM club_reward_claims')->fetchColumn();?><section class="card"><div class="section-head"><h2>实物申领与发货</h2><span class="muted">显示最近 100 条，共 <?=safeNumber($claimsTotal)?> 条；<a href="?p=shipping">查看完整列表</a></span><span class="muted">收货信息仅用于奖励履约，导出和查看应控制在必要人员范围</span></div><div class="table-wrap"><table><thead><tr><th>成员</th><th>成长季 / 奖励</th><th>收件信息</th><th>状态与物流</th><th>更新</th></tr></thead><tbody><?php foreach($claims as $claim):?><tr><td><?=h(clubNumber((int)$claim['user_id']))?><small><?=h($claim['account_phone'])?></small></td><td><?=h($claim['season_title'])?><small><?=h($claim['reward_title'])?></small></td><td><?=h($claim['recipient'])?> · <?=h($claim['phone'])?><small><?=h($claim['region'].' '.$claim['address'])?> <?=h($claim['size_value']?'· '.$claim['size_value']:'')?></small></td><td><span class="badge"><?=h($statusLabels[$claim['status']]??$claim['status'])?></span><small><?=h(trim(($claim['tracking_company']??'').' '.($claim['tracking_number']??'')))?></small></td><td><details><summary>处理</summary><form method="post" class="compact-form"><?php csrfField()?><input type="hidden" name="action" value="club_claim_status"><input type="hidden" name="claim_id" value="<?=(int)$claim['id']?>"><select name="status"><?php foreach(['pending','confirmed','packing','shipped','delivered','problem','cancelled'] as $value):?><option value="<?=$value?>" <?=$claim['status']===$value?'selected':''?>><?=h($statusLabels[$value])?></option><?php endforeach?></select><input name="tracking_company" placeholder="快递公司" value="<?=h($claim['tracking_company'])?>"><input name="tracking_number" placeholder="快递单号" value="<?=h($claim['tracking_number'])?>"><label><input type="checkbox" name="review_confirmed" value="1">我已人工核验本期达标记录与奖励资格</label><input name="operator_note" placeholder="核验依据／内部备注（核验时至少 10 字）" value="<?=h($claim['operator_note'])?>"><button>保存</button></form></details></td></tr><?php endforeach?><?php if(!$claims):?><tr><td colspan="5" class="empty">暂无实物申领</td></tr><?php endif?></tbody></table></div><?php adminPageCount($clubPage,$claimsMore);?></section>
+-  <?php if($season):$updates=query('SELECT title,body,published_at FROM club_announcements WHERE season_id=? ORDER BY published_at DESC,id DESC LIMIT 20',[$selectedId])->fetchAll();?><section class="card"><h2>活动消息</h2><p class="muted">当期成员会在 App 里看到这里发布的真实进展和提醒。</p><form method="post"><?php csrfField()?><input type="hidden" name="action" value="club_announcement"><input type="hidden" name="season_id" value="<?=$selectedId?>"><label>标题<input name="title" required maxlength="100" placeholder="例如：本周的一点提醒"></label><label>内容<textarea name="body" required minlength="5" maxlength="3000" placeholder="写下具体、真实的官方消息"></textarea></label><button>发布动态</button></form><?php foreach($updates as $update):?><div class="record"><h3><?=h($update['title'])?></h3><p class="prose"><?=h($update['body'])?></p><small><?=h(stamp($update['published_at']))?></small></div><?php endforeach?></section><?php endif?>
++<?php if($pagePanel==='season-claims'):?><div data-server-panel="season-claims"><?php $claimsTotal=(int)query('SELECT COUNT(*) FROM club_reward_claims')->fetchColumn();?><section class="card"><div class="section-head"><h2>实物申领与发货</h2><span class="muted">显示最近 100 条，共 <?=safeNumber($claimsTotal)?> 条；<a href="?p=shipping">查看完整列表</a></span><span class="muted">收货信息仅用于奖励履约，导出和查看应控制在必要人员范围</span></div><div class="table-wrap"><table><thead><tr><th>成员</th><th>成长季 / 奖励</th><th>收件信息</th><th>状态与物流</th><th>更新</th></tr></thead><tbody><?php foreach($claims as $claim):?><tr><td><?=h(clubNumber((int)$claim['user_id']))?><small><?=h($claim['account_phone'])?></small></td><td><?=h($claim['season_title'])?><small><?=h($claim['reward_title'])?></small></td><td><?=h($claim['recipient'])?> · <?=h($claim['phone'])?><small><?=h($claim['region'].' '.$claim['address'])?> <?=h($claim['size_value']?'· '.$claim['size_value']:'')?></small></td><td><span class="badge"><?=h($statusLabels[$claim['status']]??$claim['status'])?></span><small><?=h(trim(($claim['tracking_company']??'').' '.($claim['tracking_number']??'')))?></small></td><td><details><summary>处理</summary><form method="post" class="compact-form"><?php csrfField()?><input type="hidden" name="action" value="club_claim_status"><input type="hidden" name="claim_id" value="<?=(int)$claim['id']?>"><select name="status"><?php foreach(['pending','confirmed','packing','shipped','delivered','problem','cancelled'] as $value):?><option value="<?=$value?>" <?=$claim['status']===$value?'selected':''?>><?=h($statusLabels[$value])?></option><?php endforeach?></select><input name="tracking_company" placeholder="快递公司" value="<?=h($claim['tracking_company'])?>"><input name="tracking_number" placeholder="快递单号" value="<?=h($claim['tracking_number'])?>"><label><input type="checkbox" name="review_confirmed" value="1">我已人工核验本期达标记录与奖励资格</label><input name="operator_note" placeholder="核验依据／内部备注（核验时至少 10 字）" value="<?=h($claim['operator_note'])?>"><button>保存</button></form></details></td></tr><?php endforeach?><?php if(!$claims):?><tr><td colspan="5" class="empty">暂无实物申领</td></tr><?php endif?></tbody></table></div><?php adminPageCount($clubPage,$claimsMore);?></section>
++  <?php if($season):$updates=query('SELECT title,body,published_at FROM club_announcements WHERE season_id=? ORDER BY published_at DESC,id DESC LIMIT 20',[$selectedId])->fetchAll();?><section class="card"><h2>活动消息</h2><?php foreach($updates as $update):?><div class="record"><h3><?=h($update['title'])?></h3><p class="prose"><?=h($update['body'])?></p><small><?=h(stamp($update['published_at']))?></small></div><?php endforeach?></section><?php endif?>
+   </div><?php endif ?>
+ <?php elseif($page==='notifications'):
+  $listPage=max(1,min(100000,(int)($_GET['page']??1)));$listOffset=($listPage-1)*20;
+diff --git a/bojiclub-account/admin/community.php b/bojiclub-account/admin/community.php
+--- a/bojiclub-account/admin/community.php
++++ b/bojiclub-account/admin/community.php
+@@ -37,28 +37,6 @@
+             query("UPDATE moderation_contents SET status='published', needs_review=0, decided_at=UTC_TIMESTAMP() WHERE content_type='plan_comment' AND content_id=?", [$id]);
+             audit('community_plan_comment_restore', null, '计划评论 '.$id);
+             flash('评论已恢复展示。');
+-            break;
+-        case 'community_pack_unpublish':
+-            $tab = 'packs';
+-            query('UPDATE social189_market_packs SET unpublished_at=UTC_TIMESTAMP() WHERE id=? AND unpublished_at IS NULL', [$id]);
+-            audit('community_pack_unpublish', null, '训练包 '.$id.($note !== '' ? '：'.$note : '')); flash('已从市场下架。');
+-            break;
+-        case 'community_pack_official':
+-            $tab = 'packs';
+-            $on = ($_POST['official'] ?? '') === '1' ? 1 : 0;
+-            query('UPDATE social189_market_packs SET official=? WHERE id=?', [$on, $id]);
+-            audit('community_pack_official', null, '训练包 '.$id.($on ? ' 标为官方' : ' 取消官方')); flash($on ? '已标为官方。' : '已取消官方标记。');
+-            break;
+-        case 'community_squad_disband':
+-            $tab = 'squads';
+-            if (mb_strlen($note) < 2) throw new RuntimeException('请填写 2—200 字的解散原因。');
+-            $db->beginTransaction();
+-            try {
+-                $n = query('UPDATE social189_squads SET disbanded_at=UTC_TIMESTAMP() WHERE id=? AND disbanded_at IS NULL', [$id])->rowCount();
+-                query('UPDATE social189_squad_members SET left_at=UTC_TIMESTAMP() WHERE squad_id=? AND left_at IS NULL', [$id]);
+-                $db->commit();
+-            } catch (Throwable $e) { if ($db->inTransaction()) $db->rollBack(); throw $e; }
+-            audit('community_squad_disband', null, '小队 '.$id.'：'.$note); flash($n ? '小队已解散，成员可以重新匹配。' : '这个小队已经解散了。');
+             break;
+         default: throw new RuntimeException('未知操作。');
+     }
+@@ -184,73 +162,12 @@
+     adminPageCount($pg, $more);
+ }
+ 
+-function community190Packs(PDO $db, bool $ro): void {
+-    $q = mb_substr(trim((string)($_GET['q'] ?? '')), 0, 40); $status = (string)($_GET['status'] ?? 'live');
+-    community190Search('packs', $q, $status, ['live' => '在市场', 'down' => '已下架', 'official' => '官方', 'all' => '全部']);
+-    $where = '1=1'; $args = [];
+-    if ($status === 'live') $where .= ' AND m.unpublished_at IS NULL'; elseif ($status === 'down') $where .= ' AND m.unpublished_at IS NOT NULL'; elseif ($status === 'official') $where .= ' AND m.official=1';
+-    if ($q !== '') { if (ctype_digit($q)) { $where .= ' AND m.owner_id=?'; $args[] = (int)$q; } else { $where .= ' AND m.title LIKE ?'; $args[] = '%'.addcslashes($q, '%_\\').'%'; } }
+-    $pg = max(1, min(100000, (int)($_GET['page'] ?? 1))); $off = ($pg - 1) * 30;
+-    $rows = query("SELECT m.id,m.owner_id,m.title,m.muscle_tag,m.est_minutes,m.venue,m.official,m.published_at,m.unpublished_at,mc.status mod_status,pr.nickname,
+-        (SELECT COUNT(*) FROM social189_pack_completions c WHERE c.market_id=m.id AND c.qualified=1) completions
+-        FROM social189_market_packs m LEFT JOIN moderation_contents mc ON mc.content_type='pack' AND mc.content_id=m.id LEFT JOIN profiles pr ON pr.user_id=m.owner_id
+-        WHERE $where ORDER BY m.published_at DESC LIMIT 31 OFFSET $off", $args)->fetchAll();
+-    $more = count($rows) > 30; $rows = array_slice($rows, 0, 30);
+-    if (!$rows) { echo '<section class="card empty">没有符合条件的训练包。</section>'; return; }
+-    echo '<section class="card"><div class="table-wrap"><table><thead><tr><th>训练包</th><th>作者</th><th>练完</th><th>状态</th><th>操作</th></tr></thead><tbody>';
+-    foreach ($rows as $r) {
+-        $st = $r['unpublished_at'] !== null ? '已下架' : (['published' => '在市场', 'blocked' => '审核未通过', 'removed' => '审核删除'][(string)$r['mod_status']] ?? '待审核');
+-        echo '<tr><td><strong>'.h($r['title']).'</strong><br><small class="muted">'.h($r['muscle_tag']).' · '.(int)$r['est_minutes'].' 分钟 · '.h($r['venue']).'</small></td>';
+-        echo '<td><a href="?p=user&amp;id='.(int)$r['owner_id'].'">'.h($r['nickname'] ?: clubNumber((int)$r['owner_id'])).'</a></td><td>'.(int)$r['completions'].'</td><td>'.h($st).((int)$r['official'] === 1 ? ' · 官方' : '').'</td><td>';
+-        if (!$ro) {
+-            if ($r['unpublished_at'] === null) echo community190Form('community_pack_unpublish', $r['id'], '下架', [], true, true, 'packs');
+-            echo community190Form('community_pack_official', $r['id'], (int)$r['official'] === 1 ? '取消官方' : '标为官方', ['official' => (int)$r['official'] === 1 ? 0 : 1], false, false, 'packs');
+-        } else echo '—';
+-        echo '</td></tr>';
+-    }
+-    echo '</tbody></table></div></section>';
+-    adminPageCount($pg, $more);
+-}
+-
+-function community190Squads(PDO $db, bool $ro): void {
+-    $q = mb_substr(trim((string)($_GET['q'] ?? '')), 0, 40); $status = (string)($_GET['status'] ?? 'live');
+-    community190Search('squads', $q, $status, ['live' => '活跃中', 'gone' => '已解散', 'all' => '全部']);
+-    $where = '1=1'; $args = [];
+-    if ($status === 'live') $where .= ' AND s.disbanded_at IS NULL'; elseif ($status === 'gone') $where .= ' AND s.disbanded_at IS NOT NULL';
+-    if ($q !== '') {
+-        if (ctype_digit($q)) { $where .= ' AND EXISTS(SELECT 1 FROM social189_squad_members x WHERE x.squad_id=s.id AND x.user_id=?)'; $args[] = (int)$q; }
+-        else { $where .= ' AND (s.name LIKE ? OR s.invite_code=?)'; $args[] = '%'.addcslashes($q, '%_\\').'%'; $args[] = strtoupper($q); }
+-    }
+-    $pg = max(1, min(100000, (int)($_GET['page'] ?? 1))); $off = ($pg - 1) * 30;
+-    $rows = query("SELECT s.id,s.name,s.invite_code,s.goal,s.slot,s.weekly_target,s.owner_id,s.created_at,s.disbanded_at,mc.status mod_status,
+-        (SELECT COUNT(*) FROM social189_squad_members m WHERE m.squad_id=s.id AND m.left_at IS NULL) members,
+-        (SELECT COUNT(*) FROM social189_squad_events e WHERE e.squad_id=s.id AND e.kind='checkin' AND e.created_at>DATE_SUB(UTC_TIMESTAMP(),INTERVAL 7 DAY)) week_checkins,
+-        (SELECT MAX(e.created_at) FROM social189_squad_events e WHERE e.squad_id=s.id) last_event
+-        FROM social189_squads s LEFT JOIN moderation_contents mc ON mc.content_type='squad' AND mc.content_id=s.id
+-        WHERE $where ORDER BY s.disbanded_at IS NULL DESC, s.created_at DESC LIMIT 31 OFFSET $off", $args)->fetchAll();
+-    $more = count($rows) > 30; $rows = array_slice($rows, 0, 30);
+-    if (!$rows) { echo '<section class="card empty">没有符合条件的小队。</section>'; return; }
+-    echo '<section class="card"><div class="table-wrap"><table><thead><tr><th>小队</th><th>成员</th><th>近 7 天打卡</th><th>最近动态</th><th>状态</th><th>操作</th></tr></thead><tbody>';
+-    foreach ($rows as $r) {
+-        $st = $r['disbanded_at'] !== null ? '已解散 · '.stamp($r['disbanded_at']) : (['published' => '活跃中', 'blocked' => '队名未通过', 'removed' => '队名已删'][(string)$r['mod_status']] ?? '队名待审');
+-        echo '<tr><td><strong>'.h($r['name']).'</strong><br><small class="muted">邀请码 '.h($r['invite_code']).' · '.h($r['goal']).' · '.h($r['slot']).' · 周目标 '.(int)$r['weekly_target'].'</small></td>';
+-        echo '<td>'.(int)$r['members'].' 人'.((int)$r['owner_id'] > 0 ? '<br><small><a href="?p=user&amp;id='.(int)$r['owner_id'].'">队长 '.h(clubNumber((int)$r['owner_id'])).'</a></small>' : '').'</td>';
+-        echo '<td>'.(int)$r['week_checkins'].'</td><td>'.($r['last_event'] ? h(stamp($r['last_event'])) : '—').'</td><td>'.h($st).'</td><td>';
+-        echo (!$ro && $r['disbanded_at'] === null) ? community190Form('community_squad_disband', $r['id'], '解散', [], true, true, 'squads') : '—';
+-        echo '</td></tr>';
+-    }
+-    echo '</tbody></table></div></section>';
+-    adminPageCount($pg, $more);
+-}
+-
+ function community190Panel(PDO $db): void {
+     $ro = (bool)($GLOBALS['pageReadOnly'] ?? false);
+     $tab = (string)($GLOBALS['pagePanel'] ?? '') ?: 'plans';
+     try {
+         match ($tab) {
+             'plan_comments' => community190PlanComments($db, $ro),
+-            'packs' => community190Packs($db, $ro),
+-            'squads' => community190Squads($db, $ro),
+             default => community190Plans($db, $ro),
+         };
+     } catch (PDOException) {
+diff --git a/bojiclub-account/admin/config-view.php b/bojiclub-account/admin/config-view.php
+--- a/bojiclub-account/admin/config-view.php
++++ b/bojiclub-account/admin/config-view.php
+@@ -10,9 +10,9 @@
+ <section class="card"><h2>App 功能</h2><?php adminConfigFormStart($state,'features'); ?>
+ <?php // BUILD191 #8：按 BUILD191 App 的实际结构分组（老的单列开关里混着已经下线的功能和看不懂的技术项）。
+ $featureGroups=[
+- '核心功能'=>['ai_enabled'=>['Club AI','聊天、拍照识餐、AI 日报 / 周报、训练计划生成。关掉后 App 里所有 AI 入口显示「暂未开放」。'],'club_enabled'=>['成长季与奖励','「我的」页的成长季、闯关任务、勋章墙、礼品申领。'],'plan_square_enabled'=>['计划广场','分享、发布、评价训练计划和训练包。']],
++ '核心功能'=>['ai_enabled'=>['Club AI','拍照识餐、AI 日报 / 周报、训练计划生成。关掉后 App 里所有 AI 入口显示「暂未开放」。'],'plan_square_enabled'=>['计划广场','分享、发布、评价训练计划和训练包。']],
+  // BUILD197 #2：俱乐部（搭子小队、抄作业、漂流手账）已下线，开关不再显示，保存时一律写成关闭。
+- 'AI 能力'=>['action_system_enabled'=>['AI 帮你改记录 / 计划','AI 可以提出修改训练、饮食、计划的建议，用户确认后执行。'],'ai_context_references_v1'=>['聊天引用记录','聊天时可以引用某天的训练、饮食和身体数据。'],'ai_streaming_v2'=>['实时显示回复','AI 回复边生成边显示。'],'sense_review_v1'=>['手表记组复核','训练后让大模型检查手表记的组，提醒用户核对可能记错的。']],
++ 'AI 能力'=>['action_system_enabled'=>['AI 帮你改记录 / 计划','AI 可以提出修改训练、饮食、计划的建议，用户确认后执行。'],'ai_context_references_v1'=>['AI 记录引用','控制支持记录引用的 AI 分析任务。'],'ai_streaming_v2'=>['AI 流式传输','控制支持流式传输的 AI 任务。'],'sense_review_v1'=>['手表记组复核','训练后让大模型检查手表记的组，提醒用户核对可能记错的。']],
+ ];
+ foreach($featureGroups as $groupTitle=>$items):?><h3><?=h($groupTitle)?></h3><div class="setting-list"><?php foreach($items as $key=>[$label,$hint]):?><label class="setting-row"><span><strong><?=h($label)?></strong><small><?=h($hint)?></small></span><input type="checkbox" role="switch" name="<?=h($key)?>" <?=$draft[$key]?'checked':''?>></label><?php endforeach?></div><?php endforeach?>
+ <details class="advanced-settings"><summary>高级运行设置（一般不用动）</summary><div class="setting-list"><?php foreach(['ai_fast_intent_v1'=>'常用指令快速处理（「记一下早餐」这类不走大模型）','ai_router_v3'=>'按任务智能选择模型（见 Club AI › 模型配置）','training_commands'=>'训练每一组实时提交到服务器','direct_records'=>'饮食与体重实时提交到服务器'] as $key=>$label):?><label class="setting-row"><span><?=h($label)?></span><input type="checkbox" role="switch" name="<?=h($key)?>" <?=$draft[$key]?'checked':''?>></label><?php endforeach?></div><p class="muted">影响提交方式和模型调度，调整前请核对实际运行情况。</p></details>
+diff --git a/bojiclub-account/admin/config-input.php b/bojiclub-account/admin/config-input.php
+--- a/bojiclub-account/admin/config-input.php
++++ b/bojiclub-account/admin/config-input.php
+@@ -11,7 +11,7 @@
+     };
+     switch($section){
+         case 'features':
+-            foreach(['ai_enabled','club_enabled','squads_enabled','works_enabled','drift_enabled','plan_square_enabled','action_system_enabled','ai_context_references_v1','ai_fast_intent_v1','ai_router_v3','ai_streaming_v2','sense_review_v1','training_commands','direct_records'] as $key)$out[$key]=isset($post[$key]);
++            foreach(['ai_enabled','plan_square_enabled','action_system_enabled','ai_context_references_v1','ai_fast_intent_v1','ai_router_v3','ai_streaming_v2','sense_review_v1','training_commands','direct_records'] as $key)$out[$key]=isset($post[$key]);
+             break;
+         case 'versions':
+             $out['minimum_build']=$integer('minimum_build',0,1000000);$out['latest_build']=$integer('latest_build',0,1000000);break;
+--- a/bojiclub-account/public/weekly.php
++++ b/bojiclub-account/public/weekly.php
+@@ -65,45 +65,20 @@
+     respond(200, $result);
+ }
+ if (preg_match('#^/me/weekly/jobs/([a-f0-9-]{36})$#i', $path, $match)) {
++    if ($method === 'POST') fail('旧版周报问卷已下线，请使用当前周报入口。', 410, 'weekly_questionnaire_retired');
+     $user=authenticated($db);
+-    if ($method === 'POST') requireActiveMembership($db, $user, $config);
+     $clientId=strtolower($match[1]);
+     if (!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/D',$clientId)) fail('任务编号不正确。');
+     $hex=hash_hmac('sha256',$user['id'].':'.$clientId,$config['otp_secret']);
+     $serverId=substr($hex,0,8).'-'.substr($hex,8,4).'-'.substr($hex,12,4).'-'.substr($hex,16,4).'-'.substr($hex,20,12);
+     $token=$config['ai_proxy_token']??'';
+     if(strlen($token)<24)fail('复盘服务尚未配置。',503);
+-    $requestBody=null;
+-    if($method==='POST'){
+-        if (!appFeatureEnabled($db, 'ai_enabled')) fail('AI 分析暂未开放，请稍后再试。', 503);
+-        $requestBody=body(5900000);
+-        if(($requestBody['kind']??'')!=='weekly_review')fail('请求类型不正确。');
+-        $db->beginTransaction();
+-        lockActiveUser($db, (int)$user['id']);
+-        $existing = $db->prepare('SELECT server_job_id,kind FROM ai_user_jobs WHERE user_id=? AND client_job_id=?'); $existing->execute([(int)$user['id'],$clientId]); $job = $existing->fetch();
+-        if ($job && ($job['server_job_id'] !== $serverId || $job['kind'] !== 'weekly_review')) { $db->rollBack(); fail('任务编号已经使用。',409); }
+-        if (!$job) {
+-            $db->prepare("INSERT INTO ai_user_jobs(user_id,client_job_id,server_job_id,kind,created_at) VALUES(?,?,?,'weekly_review',UTC_TIMESTAMP())")->execute([(int)$user['id'],$clientId,$serverId]);
+-        }
+-        // Commit the durable job row before the network call. The row itself is
+-        // enough for deletion to find a late job; holding the users row lock
+-        // across a 15s AI request blocks the same account's record saves.
+-        if ($db->inTransaction()) $db->commit();
+-        $requestBody['id']=$serverId;
+-        // B05/C-02: same source fingerprint as the /me/ai/jobs creation path.
+-        $revisionStatement = $db->prepare('SELECT revision FROM app_states WHERE user_id=?');
+-        $revisionStatement->execute([(int)$user['id']]);
+-        $sourceRevision = $revisionStatement->fetchColumn();
+-        if ($sourceRevision !== false) $requestBody['source_revision'] = (string)(int)$sourceRevision;
+-        $requestBody['_quota_owner']=aiQuotaOwner((int)$user['id'],$config);
+-        $target='/v1/jobs';
+-    } elseif(in_array($method,['GET','DELETE'],true)) $target='/v1/jobs/'.$serverId;
+-    else fail('不支持此操作。',405);
+-    $context=stream_context_create(['http'=>['method'=>$method,'header'=>"Content-Type: application/json\r\nAuthorization: Bearer ".$token."\r\n",'content'=>$requestBody===null?'':json_encode($requestBody,JSON_THROW_ON_ERROR),'timeout'=>15,'ignore_errors'=>true,'follow_location'=>0]]);
++    if (!in_array($method, ['GET', 'DELETE'], true)) fail('不支持此操作。', 405);
++    $target='/v1/jobs/'.$serverId;
++    $context=stream_context_create(['http'=>['method'=>$method,'header'=>"Content-Type: application/json\r\nAuthorization: Bearer ".$token."\r\n",'timeout'=>15,'ignore_errors'=>true,'follow_location'=>0]]);
+     $raw=@file_get_contents(privateAiBase($config).$target,false,$context);
+     $upstreamStatus=502;
+     foreach($http_response_header ?? [] as $header) if(preg_match('#^HTTP/\S+ (\d{3})#',$header,$code)) $upstreamStatus=(int)$code[1];
+-    if ($db->inTransaction()) { if($upstreamStatus>=400 && $upstreamStatus<500) $db->rollBack(); else $db->commit(); }
+     if($raw===false)fail('复盘服务暂不可用，输入仍在本机。',503);
+     if($upstreamStatus===401)fail('复盘服务鉴权暂时不可用，输入仍在本机。',503);
+     $result=json_decode($raw,true);
