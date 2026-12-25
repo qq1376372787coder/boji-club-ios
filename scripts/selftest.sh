@@ -67,6 +67,33 @@ else
   FAIL=1
 fi
 
+echo "== 行尾续行符必须是单个反斜杠（写成两个会被 bash 当成字面反斜杠） =="
+LINT_BS=0
+for f in scripts/*.sh .github/workflows/*.yml; do
+  [ -f "$f" ] || continue
+  hits="$(LC_ALL=C awk '/\\\\$/ { print FILENAME ":" FNR ": " $0 }' "$f")"
+  if [ -n "$hits" ]; then
+    echo "$hits"
+    LINT_BS=1
+  fi
+done
+if [ "$LINT_BS" = "0" ]; then
+  echo "  OK   没有行尾双反斜杠"
+else
+  echo "  FAIL 发现行尾双反斜杠"
+  FAIL=1
+fi
+
+echo "== python 脚本语法（可选） =="
+if command -v python3 >/dev/null 2>&1; then
+  if python3 -m py_compile scripts/asc_client.py scripts/xcode_signing_pref.py 2>/dev/null; then
+    echo "  OK   python 语法"
+  else
+    echo "  FAIL python 语法"
+    FAIL=1
+  fi
+fi
+
 echo "== workflow YAML 结构抽查 =="
 grep -c "run:" .github/workflows/ios.yml >/dev/null && echo "  OK   workflow 含 run 步骤"
 

@@ -61,13 +61,37 @@ resolve_build_number
 # 自动签名就会去找需要设备列表的开发描述文件；团队没注册设备时会报
 # "Your team has no devices from which to generate a provisioning profile"。
 # 显式告诉 Xcode 这个团队用发布证书，archive 才会走 App Store 分发描述文件。
-if [[ -n "${TEAM_ID:-}" ]]; then
-  defaults write com.apple.dt.Xcode IDESigningCertificatePreferenceKey \\
-    -dict-add "$TEAM_ID" "Apple Distribution" 2>/dev/null || true
-  defaults write com.apple.dt.Xcode IDEProvisioningTeamByIdentifier \\
-    -dict-add "$TEAM_ID" "Apple Distribution" 2>/dev/null || true
-  log "Xcode 签名证书偏好: $TEAM_ID → Apple Distribution"
-fi
+#
+# 注意：defaults 的参数带空格，整条命令必须写在同一行；
+# 行尾多一个反斜杠会被 bash 解析成「字面反斜杠」传进 defaults，
+# defaults 报 Could not parse: "\" 后返回 1，set -e 会直接中断整个构建。
+configure_signing_preferences() {
+  local team="${TEAM_ID:-}"
+  if [[ -z "$team" ]]; then
+    warn "TEAM_ID 为空，跳过 Xcode 签名证书偏好设置"
+    return 0
+  fi
+
+  defaults write com.apple.dt.Xcode IDESigningCertificatePreferenceKey -dict-add "$team" "Apple Distribution" >/dev/null 2>&1 || true
+  defaults write com.apple.dt.Xcode IDEProvisioningTeamByIdentifier -dict-add "$team" "$team" >/dev/null 2>&1 || true
+
+  local cert_pref=""
+  cert_pref="$(defaults read com.apple.dt.Xcode IDESigningCertificatePreferenceKey 2>/dev/null || true)"
+
+  if [[ -z "$cert_pref" ]]; then
+    # 回退路径：用 CFPreferences 写（与 defaults 同一后端）
+    python3 "$SCRIPTS_DIR/xcode_signing_pref.py" "$team" >/dev/null 2>&1 || true
+    cert_pref="$(defaults read com.apple.dt.Xcode IDESigningCertificatePreferenceKey 2>/dev/null || true)"
+  fi
+
+  if [[ -n "$cert_pref" ]]; then
+    log "Xcode 签名证书偏好: $cert_pref"
+  else
+    warn "Xcode 签名证书偏好未写入成功，Xcode 可能仍按 Apple Development 自动签名"
+  fi
+  log "Xcode 签名团队偏好: $(defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier 2>/dev/null || echo '未设置')"
+}
+configure_signing_preferences
 
 exportOptions="$BUILD_DIR/ExportOptions.plist"
 sed -e "s/__TEAM_ID__/$TEAM_ID/g" \
