@@ -231,10 +231,34 @@ def ensure_group(token: str, bundle_id: str, group_name: str, public_link: bool 
     return created["data"]["id"]
 
 
-def add_build_to_group(token: str, group_id: str, build_id: str):
-    body = {"data": [{"type": "builds", "id": build_id}]}
-    api_request("POST", "/v1/betaGroups/{}/relationships/builds".format(group_id),
-                token, body=body)
+def group_attributes(token: str, group_id: str) -> dict:
+    resp = api_request("GET", "/v1/betaGroups/{}".format(group_id), token)
+    return (resp.get("data") or {}).get("attributes") or {}
+
+
+def add_build_to_group(token: str, group_id: str, build_id: str) -> dict:
+    """把构建加入 TestFlight 群组。
+
+    两个坑：
+    1) 内部群组要走 POST /v1/builds/{id}/relationships/betaGroups；
+       旧的 POST /v1/betaGroups/{id}/relationships/builds 对内部群组会报
+       422 "Builds cannot be assigned to this internal group"。
+    2) 群组开了「访问所有构建」(hasAccessToAllBuilds) 时，新构建本来就自动进组，
+       再手动指定会报 422 "Cannot add internal group to a build"，这种情况直接跳过。
+    """
+    attrs = group_attributes(token, group_id)
+    name = attrs.get("name")
+    if attrs.get("hasAccessToAllBuilds"):
+        return {"skipped": "群组「{}」已开启访问所有构建，新构建自动进组".format(name),
+                "group": name, "hasAccessToAllBuilds": True}
+    body = {"data": [{"type": "betaGroups", "id": group_id}]}
+    try:
+        api_request("POST", "/v1/builds/{}/relationships/betaGroups".format(build_id),
+                    token, body=body)
+    except ApiError:
+        api_request("POST", "/v1/betaGroups/{}/relationships/builds".format(group_id),
+                    token, body={"data": [{"type": "builds", "id": build_id}]})
+    return {"added": True, "group": name}
 
 
 def group_builds(token: str, group_id: str):
@@ -342,8 +366,9 @@ def main():
             raise SystemExit("在 App Store Connect 里没找到该构建（版本 {} / 构建号 {}）".format(
                 args.version, args.build))
         group_id = ensure_group(token, args.bundle_id, args.group, args.public_link)
-        add_build_to_group(token, group_id, meta["id"])
-        print(json.dumps({"build": meta, "betaGroupId": group_id}, ensure_ascii=False))
+        outcome = add_build_to_group(token, group_id, meta["id"])
+        print(json.dumps({"build": meta, "betaGroupId": group_id, "group": outcome},
+                         ensure_ascii=False))
     elif args.cmd == "group-builds":
         group_id = ensure_group(token, args.bundle_id, args.group)
         print(json.dumps(group_builds(token, group_id), ensure_ascii=False, indent=2))
