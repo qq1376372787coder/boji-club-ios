@@ -58,52 +58,55 @@ require_signing_config
 install_asc_key
 resolve_build_number
 
-# CI 上没有登录 Apple ID，Xcode 的「签名证书」偏好默认是 Apple Development，
-# 自动签名就会去找需要设备列表的开发描述文件；团队没注册设备时会报
-# "Your team has no devices from which to generate a provisioning profile"。
-# 显式告诉 Xcode 这个团队用发布证书，archive 才会走 App Store 分发描述文件。
+# ---------------------------------------------------------------- 签名策略
+# Xcode 会把「手动指定的签名身份」和「自动签名的解析结果」对比，不一致就直接报：
+#   "X is automatically signed for development, but a conflicting code signing
+#    identity Apple Distribution has been manually specified."
+# 工程 pbxproj 里给 Release / TestFlight 配置写了 CODE_SIGN_IDENTITY = "Apple Distribution"，
+# 而 CI 上 Xcode 的自动签名解析成了 development，于是直接冲突，连签名流程都进不去。
 #
-# 两个坑：
-# 1) defaults 的参数带空格，整条命令必须写在同一行；行尾多一个反斜杠会被
-#    bash 解析成「字面反斜杠」传进 defaults，defaults 报 Could not parse: "\"
-#    后返回 1，set -e 会直接中断整个构建。
-# 2) IDEProvisioningTeamByIdentifier 是 Xcode 自己缓存已登录团队用的内部结构，
+# 这里不改仓库里的工程文件（用户本地 Xcode 还要用），而是在 CI 的临时工作区里
+# 按变体临时改 pbxproj 再 archive：
+#   no-identity  去掉手动指定的 CODE_SIGN_IDENTITY，让 Xcode 的自动签名自己决定
+#   identity     保持原样
+# 两种变体都在真正编译之前就能判定成败，失败的变体几乎不花时间。
+#
+# 之前踩过的三个坑（都记在这里免得再犯）：
+# 1) defaults 的参数带空格，整条命令必须写在同一行；行尾多一个反斜杠会被 bash
+#    解析成「字面反斜杠」传进 defaults，defaults 报 Could not parse: "\" 后返回 1，
+#    set -e 会直接中断整个构建。
+# 2) IDEProvisioningTeamByIdentifier 是 Xcode 自己缓存已登录团队用的内部结构
+#    （{ 团队ID = ( {teamID=…; teamName=…; isFreeProvisioningTeam=…;}, ) }），
 #    往里塞字符串会让 Xcode 26 在读团队缓存时直接崩溃
-#    （*** Terminating app due to uncaught exception 'NSInvalidArgumentException'），
-#    所以这个键一律不写。
-#
-# 证书偏好本身的结构在不同 Xcode 版本间会变，而且写错不会报错、只会让 Xcode
-# 崩溃，所以这里按几种结构依次尝试：崩了就换下一种重试（崩溃发生在编译前，
-# 重试几乎不花时间）。
-SIGNING_PREF_SHAPES=("string" "array")
+#    （*** Terminating app due to uncaught exception 'NSInvalidArgumentException'）。
+# 3) IDESigningCertificatePreferenceKey 这个键在 GitHub 全库代码里都搜不到，
+#    并不是真实存在的偏好键，写了也没用，所以不再写。
 
-configure_signing_preferences() {
-  local shape="$1"
-  local team="${TEAM_ID:-}"
-  if [[ -z "$team" ]]; then
-    warn "TEAM_ID 为空，跳过 Xcode 签名证书偏好设置"
+PBXPROJ=""
+for f in "$PROJECT_ROOT"/*.xcodeproj/project.pbxproj; do
+  if [[ -f "$f" ]]; then PBXPROJ="$f"; break; fi
+done
+PBXPROJ_BACKUP="$BUILD_DIR/project.pbxproj.orig"
+if [[ -n "$PBXPROJ" ]]; then
+  cp "$PBXPROJ" "$PBXPROJ_BACKUP"
+fi
+
+apply_signing_variant() {
+  local variant="$1"
+  if [[ -z "$PBXPROJ" ]]; then
+    warn "找不到 project.pbxproj，跳过签名变体处理"
     return 0
   fi
-
-  # 清掉上一次尝试留下的写法
-  defaults delete com.apple.dt.Xcode IDESigningCertificatePreferenceKey >/dev/null 2>&1 || true
-  defaults delete com.apple.dt.Xcode IDEProvisioningTeamByIdentifier >/dev/null 2>&1 || true
-
-  if [[ "$shape" == "array" ]]; then
-    # { team: ["Apple Distribution"] }，用 CFPreferences 写（defaults 不好表达嵌套数组）
-    python3 "$SCRIPTS_DIR/xcode_signing_pref.py" "$team" >/dev/null 2>&1 || true
-  else
-    # { team: "Apple Distribution" }
-    defaults write com.apple.dt.Xcode IDESigningCertificatePreferenceKey -dict-add "$team" "Apple Distribution" >/dev/null 2>&1 || true
-  fi
-
-  local pref=""
-  pref="$(defaults read com.apple.dt.Xcode IDESigningCertificatePreferenceKey 2>/dev/null || true)"
-  if [[ -n "$pref" ]]; then
-    log "Xcode 签名证书偏好（${shape}）: $pref"
-  else
-    warn "Xcode 签名证书偏好（${shape}）写入失败"
-  fi
+  cp "$PBXPROJ_BACKUP" "$PBXPROJ"
+  case "$variant" in
+    no-identity)
+      LC_ALL=C sed -i.bak 's/CODE_SIGN_IDENTITY = "Apple Distribution"; //g' "$PBXPROJ"
+      log "签名变体 ${variant}: 已从 pbxproj 移除 CODE_SIGN_IDENTITY"
+      ;;
+    *)
+      log "签名变体 ${variant}: 保留 pbxproj 里的 CODE_SIGN_IDENTITY"
+      ;;
+  esac
 }
 
 exportOptions="$BUILD_DIR/ExportOptions.plist"
@@ -149,18 +152,20 @@ if [[ "$HAS_VERSION_OVERRIDE" == "1" ]]; then
   archive_cmd+=("${versionOverride[@]}")
 fi
 
+SIGN_VARIANTS=("no-identity" "identity")
+
 ARCHIVE_OK=0
 set -o pipefail
-for shape in "${SIGNING_PREF_SHAPES[@]}"; do
-  configure_signing_preferences "$shape"
+for variant in "${SIGN_VARIANTS[@]}"; do
+  apply_signing_variant "$variant"
   rm -rf "$ARCHIVE_PATH"
-  log "archive（签名偏好结构 ${shape}）: scheme=$SCHEME build=$BUILD_NUMBER"
+  log "archive（签名变体 ${variant}）: scheme=$SCHEME build=$BUILD_NUMBER"
   if "${archive_cmd[@]}" 2>&1 | tee "$LOG_DIR/archive.log"; then
     ARCHIVE_OK=1
     break
   fi
-  if grep -q "Terminating app due to uncaught exception" "$LOG_DIR/archive.log"; then
-    warn "Xcode 因签名偏好结构崩溃（${shape}），换下一种结构重试"
+  if grep -qE "conflicting provisioning settings|Terminating app due to uncaught exception|requires a development team|No signing certificate|Your team has no devices|Provisioning profile .* doesn.t" "$LOG_DIR/archive.log"; then
+    warn "签名变体 ${variant} 失败，换下一种变体重试"
     continue
   fi
   break
