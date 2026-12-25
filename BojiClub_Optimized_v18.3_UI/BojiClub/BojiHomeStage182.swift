@@ -191,6 +191,7 @@ enum BojiCoachRules {
 struct BojiCoachMarkView: View {
     let step: BojiCoachStep
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(spacing: 10) {
@@ -199,7 +200,7 @@ struct BojiCoachMarkView: View {
                 if reduceMotion {
                     hand.offset(x: step == .stage ? -10 : 0, y: step == .dock ? -10 : 0)
                 } else {
-                    TimelineView(.animation(minimumInterval: 1.0 / 60)) { context in
+                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: scenePhase != .active)) { context in
                         if step == .recordsDrag {
                             let period = 2.1
                             let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
@@ -567,11 +568,19 @@ final class BojiCanvasStore: ObservableObject {
         source = nil; rawSubject = nil; background = nil; subject = nil
         settings = Self.readSettings(owner)
         guard let dir = Self.directory(owner) else { return }
-        let src = UIImage(contentsOfFile: dir.appendingPathComponent("source.jpg").path)
-        let sub = UIImage(contentsOfFile: dir.appendingPathComponent("subject.png").path)
-        source = src
-        rawSubject = sub
-        if src != nil { rerender() }
+        let srcURL = dir.appendingPathComponent("source.jpg")
+        let subURL = dir.appendingPathComponent("subject.png")
+        // 性能优化：把首页自定义壁纸的大图磁盘读取移出主线程，避免冷启动首帧卡顿。
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let src = UIImage(contentsOfFile: srcURL.path)
+            let sub = UIImage(contentsOfFile: subURL.path)
+            await MainActor.run {
+                guard let self, self.owner == owner else { return }
+                self.source = src
+                self.rawSubject = sub
+                if src != nil { self.rerender() }
+            }
+        }
     }
 
     /// 主题双色用主题强调色。首页出现时告诉存储当前主题色。

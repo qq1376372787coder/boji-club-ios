@@ -139,7 +139,7 @@ enum BojiBadgeCategory189: String, CaseIterable, Identifiable {
     }
     var tint: Color {
         switch self {
-        case .streak: return BojiColor.timerAccent
+        case .streak: return BojiColor.warningAmber
         case .milestone: return BojiColor.actionBlue
         case .strength: return BojiColor.actionRed
         case .diet: return BojiColor.emerald

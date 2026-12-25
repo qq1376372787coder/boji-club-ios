@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 import ImageIO
@@ -12,6 +13,7 @@ struct LibraryExercise: Identifiable, Codable, Hashable {
     let secondaryMuscles: [String]
     let imageURL: String?
     let gifURL: String?
+    var phonetic215: String? = nil
     var trainingTypeZH: String? = nil
     var suggestedRecordingUnit: String? = nil
     var nameZH: String? = nil
@@ -24,7 +26,7 @@ struct LibraryExercise: Identifiable, Codable, Hashable {
     var muscleLabel: String { trainingTypeZH == "有氧" ? "心肺耐力" : muscleName(target.isEmpty ? bodyPart : target) }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, equipment, target
+        case id, name, equipment, target, phonetic215
         case trainingTypeZH = "training_type_zh"
         case suggestedRecordingUnit = "suggested_recording_unit"
         case equipmentZH = "equipment_zh"
@@ -94,7 +96,7 @@ enum ExerciseLibraryAPI {
     }()
     static func mediaURL(_ value: String?) -> URL? {
         guard let value, let url = URL(string: value) else { return nil }
-        if url.host == "dongzuo.gongxiang.cloud", url.path.hasPrefix("/media/"), let base {
+        if ["dongzuo.gongxiang.cloud", Routes215.address, Routes215.domain].contains(url.host ?? ""), url.path.hasPrefix("/media/"), let base {
             var mapped = URLComponents(url: base, resolvingAgainstBaseURL: false)
             let original = URLComponents(url: url, resolvingAgainstBaseURL: false)
             mapped?.percentEncodedPath = original?.percentEncodedPath ?? url.path
@@ -163,11 +165,17 @@ enum ExerciseLibraryAPI {
     }
 
     fileprivate static func page(_ query: String, bodyPart: String = "", limit: Int = 40, offset: Int = 0, trainingType: String = "") async throws -> LibraryPage {
+        let local = try? await Catalog215.shared.page(lookupQueries(for: query), part: bodyPart, type: trainingType, equipment: "", limit: limit, offset: offset)
+        if let local, local.total > 0 || query.isEmpty { return local }
+        return try await remote215(query, bodyPart: bodyPart, limit: limit, offset: offset, trainingType: trainingType)
+    }
+    fileprivate static func remote215(_ query: String, bodyPart: String, limit: Int, offset: Int, trainingType: String) async throws -> LibraryPage {
         guard let base,
               var components = URLComponents(url: base.appending(path: "/api/v1/exercises"), resolvingAgainstBaseURL: false) else {
             throw URLError(.badURL)
         }
         components.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "offset", value: String(offset))]
+        for alias in lookupQueries(for: query).dropFirst().prefix(5) { components.queryItems?.append(URLQueryItem(name: "alias", value: alias)) }
         if !bodyPart.isEmpty { components.queryItems?.append(URLQueryItem(name: "body_part", value: bodyPart)) }
         if !trainingType.isEmpty { components.queryItems?.append(URLQueryItem(name: "training_type", value: trainingType)) }
         guard let url = components.url else { throw URLError(.badURL) }
@@ -180,16 +188,7 @@ enum ExerciseLibraryAPI {
     }
 
     static func resolve(_ value: String, bodyPart: String = "", limit: Int = 40) async throws -> [LibraryExercise] {
-        var results: [LibraryExercise] = []
-        var seen = Set<String>()
-        for query in lookupQueries(for: value) {
-            let found = try await search(query, bodyPart: bodyPart, limit: limit)
-            for item in found where seen.insert(item.id).inserted {
-                results.append(item)
-            }
-            if results.count >= limit { break }
-        }
-        return Array(results.prefix(limit))
+        try await search(value, bodyPart: bodyPart, limit: limit)
     }
 
     static func verifiedMovement(_ query: String) async throws -> LibraryExercise? {
@@ -204,6 +203,9 @@ enum ExerciseLibraryAPI {
         return response.item
     }
 
+    static func local215(_ id: String) async -> LibraryExercise? {
+        try? await Catalog215.shared.item(id)
+    }
     static func detail(_ id: String) async throws -> LibraryExerciseDetail {
         guard id.range(of: #"^[0-9A-Za-z_-]{1,64}$"#, options: .regularExpression) != nil else {
             throw URLError(.badURL)
@@ -218,12 +220,7 @@ enum ExerciseLibraryAPI {
     }
 
     private static func get<T: Decodable>(_ url: URL) async throws -> T {
-        var request = URLRequest(url: url, timeoutInterval: 20)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), data.count <= 2_000_000 else {
-            throw URLError(.badServerResponse)
-        }
+        let data = try await LibraryMedia215.shared.bytes(url, persist: url.path.hasPrefix("/api/v1/exercises/"))
         return try JSONDecoder().decode(T.self, from: data)
     }
 }
@@ -686,7 +683,7 @@ struct ExerciseLibraryView: View {
             // 不清空 items，避免 ScrollView 高度归零跳回顶部并丢失已翻页内容。
             if loadedQueryKey == key && error == nil { return }
             do {
-                if loadedQueryKey != nil { try await Task.sleep(for: .milliseconds(250)) }
+                if loadedQueryKey != nil && !query.isEmpty { try await Task.sleep(for: .milliseconds(65)) }
                 await fetchPage(reset: true)
             } catch { }
         }
@@ -1321,72 +1318,28 @@ struct ExerciseLibraryView: View {
         let selectedKey = currentQueryKey
         if !reset && (loading || loadedQueryKey != selectedKey) { return }
         if reset { queryTicket = UUID(); loadedQueryKey = nil; items = []; total = 0; primaryOffset = 0 }
-        let ticket = queryTicket; let selectedQuery = query; let selectedPart = bodyPart; let selectedType = trainingType; let selectedEquip = equipmentFilter
+        let ticket = queryTicket
+        let start = Date()
         loading = true; error = nil
-        do {
-            let pageLimit = selectedEquip.isEmpty ? 40 : 120
-            let trimmed = selectedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            if reset && !trimmed.isEmpty {
-                // #8：搜索改为「多候选合并」：官方名 / 民间叫法还原 / 英文名 / 原词，搜不到再用去掉器械姿势前缀的核心词降级。
-                // 原来直接把用户原词丢给服务端，「飞鸟」「倒蹬」「RDL」「哑玲卧推」这类叫法基本搜不到。
-                var candidates = Array(ExerciseLibraryAPI.lookupQueries(for: trimmed).prefix(5))
-                var merged: [LibraryExercise] = []
-                var seen = Set<String>()
-                var primaryCount = 0
-                var primaryTotal = 0
-                var usedFallback = false
-                var index = 0
-                while index < candidates.count {
-                    let batch = try await ExerciseLibraryAPI.page(candidates[index], bodyPart: selectedPart, limit: pageLimit, offset: 0, trainingType: selectedType)
-                    let found = batch.items
-                    if index == 0 { primaryCount = found.count; primaryTotal = batch.total }
-                    guard ticket == queryTicket, selectedQuery == query, !Task.isCancelled else { return }
-                    for item in found where seen.insert(item.id).inserted { merged.append(item) }
-                    index += 1
-                    if index == candidates.count, merged.isEmpty, !usedFallback {
-                        usedFallback = true
-                        candidates += ExerciseAliases.coreTerms(trimmed).filter { !candidates.contains($0) }
-                    }
-                    if merged.count >= pageLimit * 2 { break }
-                }
-                // 本地重排：名称 / 服务端别名 / 本地民间叫法直接命中的排前面，同时尊重服务端核心主流排序。
-                let key = ExerciseAliases.normalized(trimmed)
-                let expandedNames = Set(ExerciseAliases.expandedChinese(for: trimmed))
-                let localMatch = ExerciseAliases.catalogName(for: trimmed)
-                func rank(_ item: LibraryExercise) -> Int {
-                    let name = ExerciseAliases.normalized(item.displayName)
-                    if name == key { return 0 }
-                    let serverAliases = item.searchAliasesZH ?? []
-                    if serverAliases.contains(where: { ExerciseAliases.normalized($0) == key }) { return 1 }
-                    if (ExerciseAliases.folkNames[item.displayName] ?? []).contains(where: { ExerciseAliases.normalized($0) == key }) { return 1 }
-                    if name.hasPrefix(key) { return 2 }
-                    if name.contains(key) { return 3 }
-                    if serverAliases.contains(where: { ExerciseAliases.normalized($0).contains(key) }) { return 3 }
-                    if item.displayName == localMatch || expandedNames.contains(item.displayName) { return 4 }
-                    if key.count >= 2 && ExerciseAliases.isSubsequence(key, of: name) { return 4 }
-                    return 5
-                }
-                let ranks = merged.map { rank($0) }
-                let ordered = merged.enumerated().sorted { a, b in
-                    let ra = ranks[a.offset], rb = ranks[b.offset]
-                    return ra != rb ? ra < rb : a.offset < b.offset
-                }.map { $0.element }
-                guard ticket == queryTicket, selectedQuery == query, selectedPart == bodyPart, selectedType == trainingType, selectedEquip == equipmentFilter else { return }
-                items = ordered
-                primaryOffset = primaryCount
-                total = ordered.count + max(0, primaryTotal - primaryCount)
-                loadedQueryKey = selectedKey
-            } else {
-                let page = try await ExerciseLibraryAPI.page(selectedQuery, bodyPart: selectedPart, limit: pageLimit, offset: reset ? 0 : primaryOffset, trainingType: selectedType)
-                guard ticket == queryTicket, selectedQuery == query, selectedPart == bodyPart, selectedType == trainingType, selectedEquip == equipmentFilter, !Task.isCancelled else { return }
-                var seen = Set(items.map(\.id))
-                items.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
-                primaryOffset += page.items.count
-                total = items.count + (page.items.isEmpty ? 0 : max(0, page.total - primaryOffset))
-                loadedQueryKey = selectedKey
-            }
-        } catch { if ticket == queryTicket { self.error = "动作库暂时无法连接，请重试。" } }
-        if ticket == queryTicket { loading = false }
+        defer { if ticket == queryTicket { loading = false } }
+        let words = ExerciseLibraryAPI.lookupQueries(for: query)
+        let offset = primaryOffset
+        let local = try? await Catalog215.shared.page(words, part: bodyPart, type: trainingType, equipment: equipmentFilter, limit: 40, offset: offset)
+        guard ticket == queryTicket, selectedKey == currentQueryKey, !Task.isCancelled else { return }
+        var result = local
+        if local == nil || (local?.total == 0 && !query.isEmpty && equipmentFilter.isEmpty) {
+            let remote = try? await ExerciseLibraryAPI.remote215(query, bodyPart: bodyPart, limit: 40, offset: offset, trainingType: trainingType)
+            result = remote ?? local
+        }
+        guard ticket == queryTicket, selectedKey == currentQueryKey, !Task.isCancelled else { return }
+        guard let page = result else { error = "动作库暂时无法连接，请重试。"; return }
+        var seen = Set(items.map(\.id))
+        items.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
+        primaryOffset += page.items.count
+        total = items.count + (page.items.isEmpty ? 0 : max(0,page.total - primaryOffset))
+        loadedQueryKey = selectedKey
+        Timing215.log("library",start)
+        Task(priority: .utility) { await Catalog215.shared.refresh() }
     }
 
 }
@@ -1398,14 +1351,14 @@ private struct BojiRecentExerciseArt: View {
     @State private var resolved: String?
 
     var body: some View {
-        BojiThumbImage(urlString: resolved ?? exercise.imageURL ?? exercise.gifURL,
+        BojiThumbImage(urlString: resolved ?? exercise.imageURL,
                        fallback: exercise.displayName, isCardio: exercise.isCardioExercise)
             .task(id: "\(exercise.customExerciseID?.uuidString ?? "")|\(exercise.libraryID ?? "")|\(exercise.displayName)") {
                 guard exercise.customExerciseID == nil, ExerciseMediaPolicy.thirdPartyDemoEnabled else {
                     resolved = nil
                     return
                 }
-                if let existing = exercise.imageURL ?? exercise.gifURL, !existing.isEmpty { resolved = existing; return }
+                if let existing = exercise.imageURL, !existing.isEmpty { resolved = existing; return }
                 resolved = nil
                 let fetched = await ExerciseMediaRepository.shared.thumbnail(for: exercise)
                 guard !Task.isCancelled else { return }
@@ -1423,11 +1376,7 @@ private struct ExerciseLibraryThumbnail: View {
     let item: LibraryExercise
     var body: some View {
         if ExerciseMediaPolicy.thirdPartyDemoEnabled, let url = ExerciseLibraryAPI.mediaURL(item.imageURL) {
-            AsyncImage(url: url) { phase in
-                if let image = phase.image { image.resizable().scaledToFit() }
-                else if phase.error != nil { Image(systemName: "figure.strengthtraining.traditional").foregroundStyle(.secondary) }
-                else { ClubCompactWait() }
-            }
+            BojiThumbImage(urlString:url.absoluteString,fallback:item.displayName,isCardio:item.trainingTypeZH == "有氧")
         } else {
             Image(systemName: item.trainingTypeZH == "有氧" ? "figure.walk" : "figure.strengthtraining.traditional")
                 .font(.title2).foregroundStyle(.secondary)
@@ -1458,6 +1407,7 @@ struct ExerciseDemoButton: View {
                 defer { loading = false }
                 do {
                     if let id = exercise.libraryID {
+                        if let row = await ExerciseLibraryAPI.local215(id) { selected = row; return }
                         let detail = try await ExerciseLibraryAPI.detail(id)
                         if detail.catalogVisible {
                             selected = LibraryExercise(id: detail.id, name: detail.name, bodyPart: detail.bodyPart,
@@ -1652,7 +1602,7 @@ struct LibraryExerciseDetailView: View {
             }
             .background { ClubBackground() }
             .navigationTitle(item.displayName).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .task {
                 do { detail = try await ExerciseLibraryAPI.detail(item.id) }
                 catch { self.error = "动作说明加载失败，请稍后重试。" }
@@ -1676,8 +1626,7 @@ private final class GIFLoader: ObservableObject {
         }
         task = Task {
             do {
-                let downloader = GIFDownload()
-                let data = try await withTaskCancellationHandler(operation: { try await downloader.fetch(url) }, onCancel: { downloader.cancel() })
+                let data = try await LibraryMedia215.shared.bytes(url, gif: true)
                 try Task.checkCancellation()
                 let animated = try await Self.decodeGate.decode(data)
                 try Task.checkCancellation()
@@ -2339,7 +2288,7 @@ struct B183LibraryPreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            BojiThumbImage(urlString: ExerciseMediaPolicy.thirdPartyDemoEnabled ? (item.gifURL ?? item.imageURL) : nil,
+            BojiThumbImage(urlString: ExerciseMediaPolicy.thirdPartyDemoEnabled ? item.imageURL : nil,
                            fallback: item.displayName, isCardio: item.trainingTypeZH == "有氧")
                 .frame(width: 300, height: 240)
                 .background(Color.white)
@@ -3747,5 +3696,150 @@ extension ExerciseAliases {
     static func catalogMatches(id: String, tokens: [String]) -> Bool {
         guard let text = CatalogTerms.index.byID[id], !tokens.isEmpty else { return false }
         return tokens.allSatisfy { text.contains($0) }
+    }
+}
+
+private actor Catalog215 {
+    static let shared = Catalog215()
+    struct Patch: Codable {
+        let version: String
+        let changed: [LibraryExercise]
+        let removed: [String]
+    }
+    private var base = [LibraryExercise]()
+    private var rows = [LibraryExercise]()
+    private var index = [String]()
+    private var next = Date.distantPast
+    private var version = "3d7bad33bc6ff2787a74e52ec198bb9cf75ee871ae1b8225010da9d7abed7cb8"
+    private let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("catalog215.patch")
+    private func install(_ patch: Patch) -> Bool {
+        guard patch.version.count == 64, patch.changed.count < 10000 else { return false }
+        var lookup = [String:LibraryExercise]()
+        for row in base { lookup[row.id] = row }
+        for id in patch.removed { lookup[id] = nil }
+        for row in patch.changed {
+            guard row.id.range(of: #"^[0-9A-Za-z_-]{1,64}$"#, options:.regularExpression) != nil else { return false }
+            lookup[row.id] = row
+        }
+        guard !lookup.isEmpty else { return false }
+        var merged = base.compactMap { lookup.removeValue(forKey: $0.id) }
+        merged.append(contentsOf:lookup.values.sorted { $0.id < $1.id })
+        rows = merged; index.removeAll(); version = patch.version
+        return true
+    }
+    private func open() throws {
+        guard rows.isEmpty else { return }
+        guard let url = Bundle.main.url(forResource:"TrainingCatalog215",withExtension:"json") else { throw URLError(.fileDoesNotExist) }
+        base = try JSONDecoder().decode([LibraryExercise].self,from:Data(contentsOf:url))
+        rows = base
+        if let bytes = try? Data(contentsOf:file), let patch = try? JSONDecoder().decode(Patch.self,from:bytes) { _ = install(patch) }
+    }
+    func item(_ id: String) throws -> LibraryExercise? {
+        try open()
+        return rows.first { $0.id == id }
+    }
+    func refresh() async {
+        guard next < Date(), !base.isEmpty else { return }
+        next = Date().addingTimeInterval(120)
+        await LibraryMedia215.shared.setVersion(version)
+        guard let url = URL(string:"https://api.bojiclub.fun/api/v1/catalog215?version=" + version),
+              let data = try? await LibraryMedia215.shared.bytes(url,persist:false),
+              let patch = try? JSONDecoder().decode(Patch.self, from:data) else { return }
+        next = Date().addingTimeInterval(21600)
+        guard patch.version != version, install(patch) else { return }
+        try? data.write(to:file,options:.atomic)
+        await LibraryMedia215.shared.setVersion(version)
+    }
+    private static func norm(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+    func page(_ queries: [String], part: String, type: String, equipment: String, limit: Int, offset: Int) throws -> LibraryPage {
+        try open()
+        let words = queries.prefix(8).map(Self.norm).filter { !$0.isEmpty }
+        if !words.isEmpty && index.isEmpty {
+            index = rows.map { r in
+                let names = [r.id,r.displayName,r.name,r.equipmentLabel,r.bodyPart,r.target,r.muscleLabel] + (r.searchAliasesZH ?? [])
+                return names.map(Self.norm).joined(separator:" ") + " " + (r.phonetic215 ?? "")
+            }
+        }
+        let tokens = (queries.first ?? "").split(whereSeparator: { $0.isWhitespace }).map { Self.norm(String($0)) }
+        var matches = [(Int,Int)]()
+        for (i,item) in rows.enumerated() {
+            if !part.isEmpty && item.bodyPart != part { continue }
+            if !type.isEmpty && item.trainingTypeZH != type { continue }
+            if !equipment.isEmpty && !item.equipmentLabel.localizedCaseInsensitiveContains(equipment) { continue }
+            if words.isEmpty { matches.append((i,0)); continue }
+            let flat = index[i]
+            if let k = words.firstIndex(where: { flat.contains($0) }) {
+                let exact = Self.norm(item.displayName) == words[k] || item.id == words[k]
+                matches.append((i, exact ? 0 : k+1))
+            } else if tokens.count > 1 && tokens.allSatisfy({flat.contains($0)}) { matches.append((i,9)) }
+        }
+        if !words.isEmpty { matches.sort { ($0.1,$0.0) < ($1.1,$1.0) } }
+        let list = matches.dropFirst(max(0,offset)).prefix(max(0,limit)).map { rows[$0.0] }
+        return LibraryPage(total:matches.count,items:list)
+    }
+}
+
+actor LibraryMedia215 {
+    static let shared = LibraryMedia215()
+    private let dir = FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("library215",isDirectory:true)
+    private var pending = [String:Task<Data,Error>]()
+    private var version = "3d7bad33bc6ff2787a74e52ec198bb9cf75ee871ae1b8225010da9d7abed7cb8"
+    private var count = 0
+    func setVersion(_ value: String) { version = value }
+    private func trim() {
+        guard let files = try? FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.contentModificationDateKey,.fileSizeKey]) else { return }
+        var sizes = [(URL,Date,Int)]()
+        for f in files {
+            if let meta = try? f.resourceValues(forKeys:[.contentModificationDateKey,.fileSizeKey]) {
+                sizes.append((f,meta.contentModificationDate ?? .distantPast,meta.fileSize ?? 0))
+            }
+        }
+        var sum = 0
+        for entry in sizes.sorted(by: { $0.1 > $1.1 }) {
+            sum += entry.2
+            if sum > 150_000_000 { try? FileManager.default.removeItem(at:entry.0) }
+        }
+    }
+    func bytes(_ url: URL, gif: Bool = false, persist: Bool = true) async throws -> Data {
+        let key = SHA256.hash(data:Data((version + url.absoluteString).utf8)).map { String(format:"%02x",$0) }.joined()
+        let file = dir.appendingPathComponent(key)
+        if persist, let date = try? file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate,
+           Date().timeIntervalSince(date) < 30*86400, let data = try? Data(contentsOf:file), !data.isEmpty { return data }
+        if let active = pending[key] { return try await active.value }
+        try Task.checkCancellation()
+        let task = Task<Data,Error> {
+            let request = URLRequest(url:url,timeoutInterval:gif ? 25 : 8)
+            let chosen = await Routes215.shared.choose(request,ai:false)
+            do { return try await Self.fetch(chosen,gif:gif) }
+            catch {
+                guard url != chosen.url else { throw error }
+                await Routes215.shared.pause(ai:false)
+                return try await Self.fetch(request,gif:gif)
+            }
+        }
+        pending[key] = task
+        defer { pending[key] = nil }
+        let data = try await task.value
+        if persist {
+            try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+            try? data.write(to:file,options:.atomic)
+            count += 1
+            if count % 12 == 1 { trim() }
+        }
+        return data
+    }
+    private static func fetch(_ request: URLRequest,gif: Bool) async throws -> Data {
+        if gif, let url = request.url {
+            let loader = GIFDownload()
+            return try await withTaskCancellationHandler(operation:{ try await loader.fetch(url) },onCancel:{ loader.cancel() })
+        }
+        let (data,raw) = try await URLSession.shared.data(for:request)
+        guard let http = raw as? HTTPURLResponse,http.statusCode == 200,!data.isEmpty,data.count <= 2_000_000 else { throw URLError(.badServerResponse) }
+        if request.url?.path.hasPrefix("/api/") == true {
+            guard (try? JSONSerialization.jsonObject(with:data)) != nil else { throw URLError(.cannotParseResponse) }
+        } else if CGImageSourceCreateWithData(data as CFData,nil) == nil { throw URLError(.cannotDecodeContentData) }
+        return data
     }
 }

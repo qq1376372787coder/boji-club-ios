@@ -658,7 +658,9 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
                 weightUnit: ex.effectiveWeightUnit.rawValue,
                 weightBasis: (ex.effectivePerSideLoad || ex.effectiveUnilateral)
                     ? ExerciseWeightBasis.perSide.rawValue
-                    : ExerciseWeightBasis.total.rawValue
+                    : ExerciseWeightBasis.total.rawValue,
+                // BUILD213 #2：负重类型带给手表，负重动作在手表上不能直接记 0。
+                loadMode: ex.loadMode.rawValue
             )
         }
     }
@@ -732,16 +734,21 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
     }
 
     private static func cardioActivityType(for rawName: String) -> HKWorkoutActivityType {
-        let name = rawName.lowercased()
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         // 爬坡机是室内坡度步行，不再误映射到 .stairClimbing；楼梯机才走 .stairClimbing。
-        if name.contains("楼梯") || name.contains("登山") || name.contains("爬楼") { return .stairClimbing }
-        if name.contains("爬坡") { return .walking }
-        if name.contains("单车") || name.contains("骑行") || name.contains("bike") { return .cycling }
+        if name.contains("楼梯") || name.contains("登山机") || (name.contains("登山") && !name.contains("跑")) || name.contains("爬楼") { return .stairClimbing }
+        if name.contains("爬坡") || name.contains("快走") || name.contains("健走") || name.contains("步行") { return .walking }
         if name.contains("椭圆") || name.contains("elliptical") { return .elliptical }
+        if name.contains("单车") || name.contains("骑行") || name.contains("自行车") || name.contains("bike") || name.contains("cycle") { return .cycling }
         if name.contains("划船") || name.contains("row") { return .rowing }
-        if name.contains("跳绳") || name.contains("rope") { return .jumpRope }
+        if name.contains("滑雪机") || name.contains("skierg") || name.contains("ski erg") || name.contains("ski machine") || (name.contains("滑雪") && !name.contains("滑雪步") && !name.contains("摆举")) { return .crossCountrySkiing }
+        if name.contains("跳绳") || name.contains("jumprope") || name.contains("jump rope") || name == "rope" { return .jumpRope }
         if name.contains("泳") || name.contains("swim") { return .swimming }
-        return .running
+        if name.contains("跑步") || name.contains("跑台") || name.contains("慢跑") || name.contains("室内跑") || name.contains("户外跑") || name.contains("treadmill") || name.contains("running") || name == "run" {
+            return .running
+        }
+        if name.contains("操") || name.contains("舞") || name.contains("dance") { return .dance }
+        return .mixedCardio
     }
 
     /// BUILD178e：手机这边刚开始训练（或开始了一段有氧）时，用 HealthKit 的 startWatchApp 直接拉起手表训练。
@@ -1001,6 +1008,10 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
                     let sid = store.log(for: date).activeWorkoutSessionID
                     ClubRestStorage.save(nil, owner: owner, date: date, sessionID: sid)
                     ClubRestStorage.savePaused(nil, owner: owner, date: date, sessionID: sid)
+                    // BUILD216 #2：收到手表跳过后立即冲刷 applicationContext 里的休息状态与计划快照，
+                    // 避免滞留的旧休息上下文回推到手腕导致「闪一下又回到休息页」。
+                    syncRestState(endsAt: nil, totalSeconds: 0, pausedRemaining: nil, source: "watch_skip")
+                    syncPlan(from: store, on: date)
                 }
                 BojiAppModel.shared.notifications.cancelRestReminder()
                 BojiRestAlertEngine.shared.stop()
@@ -1132,7 +1143,7 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
             }()
             airpods.openConfirmationGate(
                 title: "第 \(ex.sets.filter(\.validCompletion).count + 1) 组已完成  \(ex.displayName)",
-                subtitle: "\(summary)。点头或点确认就记入。摇头或取消不会记这一组。",
+                subtitle: "\(summary)，轻点头确认记入，摇头取消",
                 exerciseID: ex.id,
                 setID: set.id,
                 date: date,
@@ -1301,31 +1312,41 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
             let legacyDeadline = event.createdAt.addingTimeInterval(TimeInterval(restTotal))
             return legacyDeadline > Date() ? legacyDeadline : nil
         }()
-        if let owner = store.editingAccountID, let restDeadline {
+        // BUILD216 #2：若在这条记组事件落库前已收到更新时刻的「跳过休息/改休息」事件，绝不回填旧休息倒计时，防止乱序到达复活休息页。
+        let restSuperseded: Bool = {
+            guard let prev = lastAppliedWatchRestEventAt,
+                  prev.dateKey == event.dateKey,
+                  (prev.sessionID == nil || event.workoutSessionID == nil || prev.sessionID == event.workoutSessionID) else {
+                return false
+            }
+            return event.createdAt < prev.at
+        }()
+        let effectiveRestDeadline = restSuperseded ? nil : restDeadline
+        if let owner = store.editingAccountID, let effectiveRestDeadline {
             let sid = store.log(for: date).activeWorkoutSessionID
             lastAppliedWatchRestEventAt = (event.workoutSessionID ?? sid, event.dateKey, event.createdAt)
-            ClubRestStorage.save(restDeadline, owner: owner, date: date, sessionID: sid)
+            ClubRestStorage.save(effectiveRestDeadline, owner: owner, date: date, sessionID: sid)
             lastKnownRestTotalSeconds = restTotal
             let alertsOn = UserDefaults.standard.object(forKey: "training.rest.alerts") as? Bool ?? true
             if alertsOn {
-                BojiAppModel.shared.notifications.scheduleRestReminder(until: restDeadline, on: date)
-                BojiAppModel.shared.notifications.scheduleRestPreAlert(until: restDeadline, plannedSeconds: restTotal, on: date)
-                BojiRestAlertEngine.shared.sync(deadline: restDeadline, plannedSeconds: restTotal, alertsEnabled: true)
+                BojiAppModel.shared.notifications.scheduleRestReminder(until: effectiveRestDeadline, on: date)
+                BojiAppModel.shared.notifications.scheduleRestPreAlert(until: effectiveRestDeadline, plannedSeconds: restTotal, on: date)
+                BojiRestAlertEngine.shared.sync(deadline: effectiveRestDeadline, plannedSeconds: restTotal, alertsEnabled: true)
             }
         }
         var commitInfo: [String: Any] = ["dateKey": event.dateKey, "exerciseID": event.exerciseID,
-                                         "restSeconds": restDeadline == nil ? 0 : restTotal]
-        if let restDeadline { commitInfo["restEndsAt"] = restDeadline }
+                                         "restSeconds": effectiveRestDeadline == nil ? 0 : restTotal]
+        if let effectiveRestDeadline { commitInfo["restEndsAt"] = effectiveRestDeadline }
         NotificationCenter.default.post(
             name: .bojiWatchCommittedSet,
             object: nil,
             userInfo: commitInfo
         )
-        if let restDeadline {
+        if let effectiveRestDeadline {
             NotificationCenter.default.post(
                 name: .bojiRestDeadlineChangedExternally,
                 object: nil,
-                userInfo: ["deadline": restDeadline, "totalSeconds": restTotal, "source": "watch"]
+                userInfo: ["deadline": effectiveRestDeadline, "totalSeconds": restTotal, "source": "watch"]
             )
         }
         syncPlan(from: store, on: date)
@@ -2425,8 +2446,10 @@ final class WatchLiveWorkoutCoordinator: ObservableObject {
         }
     }
 
+    private static let sharedEncoder = JSONEncoder()
+
     private func persist() {
-        if let live, !live.provisional, let data = try? JSONEncoder().encode(live) {
+        if let live, !live.provisional, let data = try? Self.sharedEncoder.encode(live) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
         } else {
             UserDefaults.standard.removeObject(forKey: defaultsKey)
@@ -2498,9 +2521,10 @@ final class WatchLiveWorkoutCoordinator: ObservableObject {
         case .cycling: return .machine(.cycling)
         case .elliptical: return .machine(.elliptical)
         case .rowing: return .machine(.rowing)
+        case .crossCountrySkiing: return .machine(.skiErg)
         case .jumpRope: return .machine(.jumpRope)
         case .swimming: return .machine(.swimming)
-        default: return .machine(.treadmill)
+        default: return .machine(.general)
         }
     }
 

@@ -157,8 +157,10 @@ struct ManualPlanView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     Text("复用动作安排，重新确认日期").bojiFont(.cardTitle).foregroundStyle(BojiColor.textPrimary)
-                    Text("同步状态：\(store.syncStatus.label)")
-                        .font(.caption).foregroundStyle(BojiColor.textTertiary)
+                    CloudSyncStatusView(monitor: store.syncStatusMonitor) { status in
+                        Text("同步状态：\(status.label)")
+                            .font(.caption).foregroundStyle(BojiColor.textTertiary)
+                    }
                     if templates.isEmpty { EmptyNote(title: "还没有模板", detail: "在自由计划中搭好动作，点击“保存为模板”。") }
                     ForEach(templates) { value in
                         ClubCard {
@@ -505,8 +507,12 @@ struct ManualPlanView: View {
             throw ManualPlanError.message("建议或未来安排已变化，请重新核对报告建议，或明确另建自由草稿。")
         }
         let session = job.result?.coach?.source_session.flatMap(UUID.init(uuidString:))
+        let hasDiet218: Bool
+        if case .array(let rows)? = job.request.payload["days"] {
+            hasDiet218 = rows.contains { $0.object?["payload"]?.object?["diet_summary218"] != nil }
+        } else { hasDiet218 = false }
         let fresh = try ai.coachInput(question: "采用前核对记录依据", conversation: job.id, history: [],
-            through: date, contextDays: Int(span), store: store, sessionID: session)
+            through: date, contextDays: Int(span), store: store, sessionID: session, contextPurpose: hasDiet218 ? .weekly : .dialogue)
         guard fresh.payload["days"] == job.request.payload["days"] else {
             throw ManualPlanError.message("编辑期间原始记录已有变化，请重新核对建议后再采用；草稿仍保留。")
         }

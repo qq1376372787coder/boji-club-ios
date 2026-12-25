@@ -303,12 +303,13 @@ private struct MealThumbnail: View {
         }.clipped()
             .task(id: "\(meal.photoFilename ?? "")-\(store.photoChangeID)") {
                 guard let file = store.photoFile(for: meal) else { image = nil; return }
-                let thumbnail = await Task.detached(priority: .utility) { () -> CGImage? in
-                    guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
-                    let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 192, kCGImageSourceCreateThumbnailWithTransform: true]
-                    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-                }.value
-                guard !Task.isCancelled else { return }; image = thumbnail.map { UIImage(cgImage: $0) }
+                if let cached = BojiImagePipeline.shared.cachedThumbnail(at: file, maxPixelSize: 192) {
+                    image = cached
+                    return
+                }
+                let decoded = await BojiImagePipeline.shared.thumbnail(at: file, maxPixelSize: 192)
+                guard !Task.isCancelled else { return }
+                image = decoded
             }
     }
 }
@@ -382,6 +383,23 @@ struct MealNutritionEditor: View {
                 VStack(spacing: 12) {
                     photoStage
                     nameStage
+                    BojiGlassCard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            DatePicker("实际用餐时间", selection: Binding(get: {
+                                DietClock218.time(meal.eatenMinute218 ?? DietClock218.minute(meal.loggedAt ?? Date()), on: date) ?? date
+                            }, set: { chosen in
+                                meal.eatenMinute218 = DietClock218.minute(chosen)
+                                meal.eatenAt218 = DietClock218.time(DietClock218.minute(chosen), on: date)
+                            }), displayedComponents: .hourAndMinute)
+                            Button(meal.eatenAt218 == nil ? "使用所示时间" : "取消指定时间") {
+                                if meal.eatenAt218 == nil {
+                                    let minute = DietClock218.minute(meal.loggedAt ?? Date())
+                                    meal.eatenMinute218 = minute
+                                    meal.eatenAt218 = DietClock218.time(minute, on: date)
+                                } else { meal.eatenAt218 = nil; meal.eatenMinute218 = nil }
+                            }.font(.footnote)
+                        }
+                    }
                     dietaryStructureCard
                     if editingMacros || items.isEmpty {
                         macroSummaryCard
@@ -428,7 +446,9 @@ struct MealNutritionEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        if [total(\.calories,fallback:meal.calories),total(\.protein,fallback:meal.protein),total(\.carbs,fallback:meal.carbs),total(\.fat,fallback:meal.fat)].contains(where:{$0>0}) { save(unknown:false) }
+                        let hasPositive = [total(\.calories,fallback:meal.calories),total(\.protein,fallback:meal.protein),total(\.carbs,fallback:meal.carbs),total(\.fat,fallback:meal.fat)].contains(where:{$0>0})
+                        let hasKnownZeroItem = !items.isEmpty && !items.allSatisfy({ ($0.uncertaintyFlags ?? []).contains("nutrition_unknown") })
+                        if hasPositive || hasKnownZeroItem || (meal.hasNutrition && meal.sourceAIJobID != nil) { save(unknown:false) }
                         else { confirmUnknown=true }
                     }.disabled(!valid)
                 }

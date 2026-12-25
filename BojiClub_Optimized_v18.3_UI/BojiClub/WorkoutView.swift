@@ -97,6 +97,11 @@ struct WorkoutView: View {
     @State private var restManuallyAdjusted = false
     /// 上次训练同动作的各组（「上次」列、提示值、「同上次」）。
     @State private var lastTimeSets: [UUID: [TrainingSet]] = [:]
+    /// BUILD219：左负一页（音乐） / 主页（记录组数） / 右负一页（本场实时仪表盘）
+    @State private var activePage: WorkoutPage219 = .sets
+    @State private var showTitleEditor = false
+    @State private var titleDraft = ""
+    @State private var jumpToExerciseID: UUID? = nil
 
     /// 已与训练包预览合二为一：进入训练页直接开始计时并展示组数登记
     private var isPreWorkoutPreview: Bool { false }
@@ -280,6 +285,55 @@ struct WorkoutView: View {
     }
 
     private var workoutContent: some View {
+        Group {
+            if !isFuture && !isPreWorkoutPreview {
+                TabView(selection: $activePage) {
+                    WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID)
+                        .tag(WorkoutPage219.music)
+
+                    workoutSetsScrollContent
+                        .tag(WorkoutPage219.sets)
+
+                    WorkoutStatsPage219(
+                        exercises: log.exercises,
+                        session: day.workoutSessions?.first(where: { $0.id == day.activeWorkoutSessionID }),
+                        fallbackStart: log.workoutStartedAt ?? day.workoutStartedAt,
+                        bodyKG: store.effectiveWeightKilograms(for: selectedDate) ?? store.state.profile.weight,
+                        watchSync: watchSyncRef,
+                        onJumpToExercise: { exID in
+                            expandedExerciseIDs.insert(exID)
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                                activePage = .sets
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                                jumpToExerciseID = exID
+                            }
+                        }
+                    )
+                    .tag(WorkoutPage219.stats)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea(.container, edges: .bottom)
+                .scrollDisabled(keypad.isOpen)
+                .bojiOnChange(of: keypad.isOpen) { _, open in
+                    if open && activePage != .sets { activePage = .sets }
+                }
+            } else {
+                workoutSetsScrollContent
+            }
+        }
+        .bojiOnChange(of: consoleHeight) { _, height in updateConsoleReserve(height) }
+        .onAppear { updateConsoleReserve(consoleHeight) }
+        // BUILD179 #6：离开训练页时一定收起键盘，避免工具条残留到别的页面。
+        .onDisappear {
+            releaseIdleTimerIfOwned()
+            keypad.persistIfEdited(store: store, date: selectedDate, plan: isFuture)
+            keypad.close()
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+    }
+
+    private var workoutSetsScrollContent: some View {
         ScrollViewReader { proxy in
         ScrollView {
             // BUILD179 #6：原来外层、内层都是 LazyVStack。每保存一组，store 一变所有动作卡重算，
@@ -290,10 +344,10 @@ struct WorkoutView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 trainingContent
-                // 为底部操作台（休息 / 添加动作 / 休息台 / 键盘 / 保存计划）预留高度。
+                // 为底部悬浮操作台（三胶囊 / 休息条 / 键盘 / 保存计划）预留高度。
                 // 变高立即生效，变矮延后平滑收回：列表从上往下排，底部留白变化不会推动上面的卡片。
-                if !log.exercises.isEmpty {
-                    Color.clear.frame(height: max(isFuture ? 156 : 128, consoleReserve)).accessibilityHidden(true)
+                if !log.exercises.isEmpty || !isFuture {
+                    Color.clear.frame(height: max(isFuture ? 156 : WorkoutFloatingDock219.dockReserveHeight + 48, consoleReserve)).accessibilityHidden(true)
                 }
             }
             .padding(ClubUI.pageInset)
@@ -308,24 +362,23 @@ struct WorkoutView: View {
                 }
             }
         }
+        .bojiOnChange(of: jumpToExerciseID) { _, exID in
+            guard let exID else { return }
+            DispatchQueue.main.async {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.34)) {
+                    proxy.scrollTo("exercise-card-\(exID)", anchor: .top)
+                }
+                jumpToExerciseID = nil
+            }
         }
-        .bojiOnChange(of: consoleHeight) { _, height in updateConsoleReserve(height) }
-        .onAppear { updateConsoleReserve(consoleHeight) }
-        // BUILD179 #6：离开训练页时一定收起键盘，避免工具条残留到别的页面。
-        .onDisappear {
-            releaseIdleTimerIfOwned()
-            keypad.persistIfEdited(store: store, date: selectedDate, plan: isFuture)
-            keypad.close()
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
     }
 
     /// 底部操作台此刻的高度（不含底部安全区）。
     private var consoleHeight: CGFloat {
-        guard !log.exercises.isEmpty else { return 0 }
-        if keypad.isOpen { return WorkoutConsole185.keypadHeight + (resting ? WorkoutConsole185.restStripHeight : 0) + 8 }
-        if resting { return WorkoutConsole185.restHeight + 8 }
-        return 0
+        guard !log.exercises.isEmpty else { return isFuture ? 0 : 108 }
+        if keypad.isOpen { return WorkoutConsole185.keypadHeight + (resting ? WorkoutConsole185.restStripHeight : 0) + 42 }
+        return WorkoutFloatingDock219.dockReserveHeight + 48
     }
 
     private var resting: Bool { !isFuture && !hasFinished && (restEnd != nil || restPausedRemaining != nil) }
@@ -347,7 +400,7 @@ struct WorkoutView: View {
     private var presentedWorkout: some View {
         workoutContent
         .background { ClubBackground() }
-        .navigationTitle(isFuture ? "当天安排" : (isPreWorkoutPreview ? "训前准备" : "训练登记"))
+        .navigationTitle(isFuture ? "当天安排" : (isPreWorkoutPreview ? "训前准备" : navBarTitle))
         .onAppear {
             restOwnerID = store.editingAccountID; restDateKey = ClubDates.key(selectedDate)
             if !isFuture && !hasFinished && !log.exercises.isEmpty && log.workoutStartedAt == nil && Calendar.current.isDateInToday(selectedDate) {
@@ -377,6 +430,26 @@ struct WorkoutView: View {
         .bojiOnChange(of: log.exercises.map(\.id)) { _, _ in refreshLastTimeSets() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if !isFuture && !isPreWorkoutPreview {
+                    Button {
+                        BojiHaptics.tick()
+                        titleDraft = log.workoutTitle ?? ""
+                        showTitleEditor = true
+                    } label: {
+                        Text(navBarTitle)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(hasExplicitOrFocusTitle ? BojiColor.textPrimary : BojiColor.textTertiary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.86)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 108, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("训练标题 \(navBarTitle)，点按修改")
+                }
+            }
             ToolbarItem(placement: .principal) {
                 if !isFuture && !isPreWorkoutPreview {
                     VStack(spacing: 0) {
@@ -434,15 +507,31 @@ struct WorkoutView: View {
                             }
                         }
                     } label: {
-                        Text(hasFinished ? "保存" : "结束")
+                        Text(hasFinished ? "保存" : "完成")
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(log.completedSets == 0 ? BojiColor.textTertiary : BojiColor.invertedInk)
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(BojiColor.textPrimary)
                     .disabled(log.completedSets == 0)
                     .accessibilityLabel(hasFinished ? "保存训练修改" : "结束并保存本次训练")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { workoutMoreMenu }
+        }
+        .alert("训练标题", isPresented: $showTitleEditor) {
+            TextField("例如：肩与核心训练", text: $titleDraft)
+            Button("保存") {
+                _ = store.setWorkoutTitle(titleDraft, on: selectedDate)
+            }
+            if let existing = log.workoutTitle, !existing.isEmpty {
+                Button("恢复默认", role: .destructive) {
+                    _ = store.setWorkoutTitle("", on: selectedDate)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("留空将自动按本场肌群显示标题")
         }
         .bojiFeedback(.success, trigger: log.completedSets)
         .bojiFeedback(.heavy, trigger: allSetsDone)
@@ -841,7 +930,7 @@ struct WorkoutView: View {
             // SwiftUI 偶尔没把键盘那块安全区（约 290pt = 数字键盘 + 工具条）还回来，overlay 就按缩短后的底边对齐，
             // 底栏悬在列表中间。底栏只在键盘收起时才显示，所以这里让它直接忽略键盘安全区，永远贴着屏幕底部。
             ZStack(alignment: .bottom) {
-                if !log.exercises.isEmpty && !keyboardVisible && !confirmFinish {
+                if (!log.exercises.isEmpty || (!isFuture && !isPreWorkoutPreview)) && !keyboardVisible && !confirmFinish {
                     bottomDock
                 }
             }
@@ -872,9 +961,9 @@ struct WorkoutView: View {
         }
     }
 
-    // MARK: - BUILD186：底部操作台
+    // MARK: - BUILD219：底部无边框渐隐悬浮操作台
 
-    /// 底部：键盘（点任意一格弹出）> 休息台 > 未来计划的保存条 >「休息 / 添加动作」两个按钮。
+    /// 底部：键盘（点任意一格弹出）> 未来计划保存条 > 无边框渐隐悬浮液态玻璃操作台（常态三胶囊 ⇄ 休息态玻璃条 + 三图标负一页签）。
     @ViewBuilder private var bottomDock: some View {
         if keypad.isOpen, let context = keypadContext {
             WorkoutConsole185(
@@ -886,10 +975,12 @@ struct WorkoutView: View {
             )
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if isFuture {
-            futurePlanSaveDock
-        } else if let rest = restContext {
+            if !log.exercises.isEmpty {
+                futurePlanSaveDock
+            }
+        } else {
             VStack(spacing: 6) {
-                if restAlerts, notifications.authorizationStatus == .denied {
+                if resting, restAlerts, notifications.authorizationStatus == .denied {
                     Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             UIApplication.shared.open(url)
@@ -898,7 +989,7 @@ struct WorkoutView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "bell.slash.fill")
                                 .font(.caption)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(BojiColor.warningAmber)
                             Text("系统通知已关闭，熄屏时休息结束不会响铃")
                                 .font(.caption)
                                 .foregroundStyle(BojiColor.textPrimary)
@@ -906,61 +997,91 @@ struct WorkoutView: View {
                             Spacer(minLength: 4)
                             Text("去开启")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(BojiColor.emerald)
+                                .foregroundStyle(BojiColor.timerAccent)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(BojiColor.outline, lineWidth: 0.5))
+                        .bojiLiquidGlass(in: Capsule(), interactive: true)
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, ClubUI.pageInset)
                 }
-                WorkoutConsole185(
-                    keypad: keypad, keypadContext: nil, rest: rest,
-                    weightStep: $keypadWeightStep,
-                    onRestAdjust: adjustRest, onRestPause: pauseRest, onRestResume: resumeRest, onRestSkip: endRest,
-                    onEditNext: openNextPending,
-                    onClose: closeKeypad
+
+                WorkoutFloatingDock219(
+                    activePage: $activePage,
+                    showActions: !hasFinished && !log.exercises.isEmpty,
+                    showPager: !isPreWorkoutPreview,
+                    rest: restContext,
+                    restSmartEnabled: smartRestEnabled,
+                    effectiveRestSeconds: effectiveRestSeconds,
+                    allSetsDone: allSetsDone,
+                    hasPendingStrengthSet: nextPending != nil,
+                    hasCompletedAnySet: log.completedSets > 0,
+                    hasExercises: !log.exercises.isEmpty,
+                    onAddExercise: { showLibrary = true },
+                    onStartManualRest: { startManualRest() },
+                    onAddCardio: { showAddCardio = true },
+                    onOpenReorder: { showReorder = true },
+                    onPrimaryAction: {
+                        if allSetsDone || (nextPending == nil && log.completedSets > 0) {
+                            openFinishConfirmation()
+                        } else {
+                            requestCompleteCurrentSet()
+                        }
+                    },
+                    onRestAdjust: adjustRest,
+                    onRestPause: pauseRest,
+                    onRestResume: resumeRest,
+                    onRestSkip: endRest,
+                    onToggleSmartRest: { smartRestEnabled.toggle() },
+                    onSetRestPreset: { seconds in
+                        restSeconds = seconds
+                        if resting {
+                            restPlannedSeconds = seconds
+                            restPausedRemaining = nil
+                            restManuallyAdjusted = true
+                            activeRestReason = "已手动设为 \(BojiSmartRest.timeText(seconds))"
+                            ClubRestStorage.savePaused(nil, owner: restOwnerID ?? 0, date: selectedDate, sessionID: day.activeWorkoutSessionID)
+                            restStartedAt = Date()
+                            restEnd = Date().addingTimeInterval(TimeInterval(seconds))
+                        }
+                    },
+                    onEditNext: {
+                        if activePage != .sets { activePage = .sets }
+                        openNextPending()
+                    }
                 )
             }
             .transition(.move(edge: .bottom).combined(with: .opacity))
-        } else if !hasFinished {
-            HStack(spacing: 10) {
-                Button {
-                    BojiHaptics.tick()
-                    let detail = smartRestCurrentDetail
-                    let secs = smartRestEnabled ? detail.seconds : restBaseSeconds
-                    restPlannedSeconds = secs
-                    activeRestReason = smartRestEnabled ? (detail.shortReason.isEmpty ? nil : detail.shortReason) : nil
-                    restHeartAutoExtendCount = 0
-                    restManuallyAdjusted = false
-                    restStartHeartRate = liveHeartRate
-                    heartRateRecoveredNotified = false
-                    restStartedAt = Date()
-                    restEnd = Date().addingTimeInterval(TimeInterval(secs))
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "timer")
-                        Text((smartRestEnabled ? "智能休息 " : "休息 ") + BojiSmartRest.timeText(effectiveRestSeconds))
-                            .monospacedDigit()
-                    }
-                }
-                .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
-                .accessibilityHint(smartRestEnabled ? "按这一组的强度自动定的时长" : "固定时长")
+        }
+    }
 
-                Button {
-                    BojiHaptics.tick()
-                    showLibrary = true
-                } label: {
-                    Label("添加动作", systemImage: "plus")
-                }
-                .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
+    private func startManualRest() {
+        let detail = smartRestCurrentDetail
+        let secs = smartRestEnabled ? detail.seconds : restBaseSeconds
+        restPlannedSeconds = secs
+        activeRestReason = smartRestEnabled ? (detail.shortReason.isEmpty ? nil : detail.shortReason) : nil
+        restHeartAutoExtendCount = 0
+        restManuallyAdjusted = false
+        restStartHeartRate = liveHeartRate
+        heartRateRecoveredNotified = false
+        restStartedAt = Date()
+        restEnd = Date().addingTimeInterval(TimeInterval(secs))
+    }
+
+    private func openFinishConfirmation() {
+        keypad.persistIfEdited(store: store, date: selectedDate, plan: isFuture)
+        keypad.close()
+        afterKeyboard {
+            if hasFinished {
+                finishWorkout()
+            } else {
+                BojiHaptics.selection()
+                finishReviewOwner = store.editingAccountID
+                finishReviewSession = day.activeWorkoutSessionID
+                finishReviewEndedAt = Date()
+                confirmFinish = true
             }
-            .padding(.horizontal, ClubUI.pageInset)
-            .padding(.vertical, 8)
-            .background(.regularMaterial)
-            .overlay(alignment: .top) { Rectangle().fill(BojiColor.outline).frame(height: 0.5) }
         }
     }
 
@@ -996,6 +1117,8 @@ struct WorkoutView: View {
               let index = exercise.sets.firstIndex(where: { $0.id == target.setID }) else { return nil }
         let set = exercise.sets[index]
         let previous = previousCompletedInSession(for: exercise, before: index, target: set)
+        let nextPendingIndex = exercise.sets.firstIndex(where: { !$0.validCompletion })
+        let previousForHint = (index == nextPendingIndex) ? previous : nil
         let last = lastTime(exercise.id, index).flatMap { ($0.durationSeconds == nil) == (set.durationSeconds == nil) ? $0 : nil }
         let showWeight = exercise.showsWeightInput
         let unit = exercise.effectiveWeightUnit
@@ -1033,7 +1156,7 @@ struct WorkoutView: View {
             plan: isFuture,
             previousInSession: previous,
             lastTime: last,
-            hint: WorkoutSetHint.make(set: set, lastTime: last, previousInSession: previous, plan: isFuture, showWeight: showWeight, unit: unit),
+            hint: WorkoutSetHint.make(set: set, lastTime: last, previousInSession: previousForHint, plan: isFuture, showWeight: showWeight, unit: unit),
             done: set.validCompletion
         )
     }
@@ -1214,7 +1337,7 @@ struct WorkoutView: View {
                 // #14：从「修改今日训练」进来时明确告诉用户当前是勘误模式、改完怎么保存。
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "pencil.circle.fill").foregroundStyle(ClubBrand.accent)
-                    Text("正在修改已保存的训练，改完点右上角「保存」")
+                    Text("正在重新编辑已完成的训练，改完点右上角「保存」")
                         .bojiFont(.label).foregroundStyle(BojiColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1256,11 +1379,25 @@ struct WorkoutView: View {
         let progress = blockProgress
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(summaryTitle)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(BojiColor.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                Button {
+                    BojiHaptics.tick()
+                    titleDraft = log.workoutTitle ?? ""
+                    showTitleEditor = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(summaryTitle)
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Image(systemName: "pencil")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(BojiColor.textTertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("训练标题 \(summaryTitle)，点按修改")
                 HStack(spacing: 8) {
                     if !hasFinished && log.workoutStartedAt == nil && log.completedSets == 0 && Calendar.current.isDateInToday(selectedDate) {
                         Button {
@@ -1320,8 +1457,27 @@ struct WorkoutView: View {
         .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
     }
 
-    /// 「胸、三头」；全是有氧时是「有氧」。
+    /// 顶栏左侧标题：自定义标题优先 → 按肌群自动命名 → 空白引导占位「输入训练标题」。
+    private var navBarTitle: String {
+        if let custom = log.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
+        }
+        let auto = B184DayFocus.title(log.exercises.filter { !$0.sets.isEmpty })
+        return auto.isEmpty ? "输入训练标题" : auto
+    }
+
+    private var hasExplicitOrFocusTitle: Bool {
+        if let custom = log.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return true
+        }
+        return !B184DayFocus.title(log.exercises.filter { !$0.sets.isEmpty }).isEmpty
+    }
+
+    /// 「胸、三头」或用户自定义标题；全是有氧时是「有氧」。
     private var summaryTitle: String {
+        if let custom = log.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
+        }
         let title = B184DayFocus.title(log.exercises.filter { !$0.sets.isEmpty })
         return title.isEmpty ? "今天的训练" : title
     }
@@ -1366,8 +1522,9 @@ struct WorkoutView: View {
                 Menu("同日再练一场") {
                     Button("新建空白训练") { if store.addWorkoutSession(on: selectedDate, copyPlan: false) { restEnd = nil } }
                     Button("复制当前动作，清空完成标记") { if store.addWorkoutSession(on: selectedDate, copyPlan: true) { restEnd = nil } }
-                    if ClubDates.calendar.isDateInToday(selectedDate) {
-                        Button("提前未来训练，保留当前记录") { showAdvance = true }
+                    if ClubDates.calendar.isDateInToday(selectedDate), AdvanceRules217.canReceiveToday(store.state),
+                       !AdvanceRules217.dates(after: selectedDate, state: store.state).isEmpty {
+                        Button("提前到今天") { showAdvance = true }
                     }
                 }.font(.caption)
             }
@@ -1552,6 +1709,7 @@ struct WorkoutView: View {
                     }
                 }
                 .overlay { exerciseDropHighlight(exercise) }
+                .id("exercise-card-\(exercise.id)")
             }
         }
     }
@@ -1625,10 +1783,13 @@ struct WorkoutView: View {
         return log.completedSets >= log.totalSets
     }
 
-    private func requestCompleteCurrentSet() {        guard !isFuture,
-              let exercise = log.exercises.first(where: { $0.sets.contains { $0.reps > 0 && !$0.validCompletion } }),
-              let set = exercise.sets.first(where: { $0.reps > 0 && !$0.validCompletion }) else { return }
-        completeRequest = WorkoutCompleteRequest(exerciseID: exercise.id, setID: set.id)
+    private func requestCompleteCurrentSet() {
+        guard !isFuture, let pending = nextPending else { return }
+        if !expandedExerciseIDs.contains(pending.exercise.id) {
+            expandedExerciseIDs.insert(pending.exercise.id)
+        }
+        jumpToExerciseID = pending.exercise.id
+        completeRequest = WorkoutCompleteRequest(exerciseID: pending.exercise.id, setID: pending.set.id)
         BojiHaptics.tick()
     }
 
@@ -1757,6 +1918,11 @@ private struct TrainingExerciseCard: View {
         store.log(for: date).trainingLog.exercises.first(where: { $0.id == exercise.id })?.sets.first(where: { $0.id == id })
     }
 
+    /// BUILD216 #13：当前动作下一组待完成的序号；只有这一组继承上一已完成组的重量和次数预填。
+    private var nextPendingSetIndex: Int? {
+        exercise.sets.firstIndex(where: { !$0.validCompletion })
+    }
+
     private func previousSetForHint(before index: Int, target: TrainingSet) -> TrainingSet? {
         let prefix = exercise.sets.prefix(index).filter {
             $0.validCompletion && ($0.durationSeconds == nil) == (target.durationSeconds == nil)
@@ -1767,12 +1933,18 @@ private struct TrainingExerciseCard: View {
         return prefix.last
     }
 
+    /// 仅对紧邻的下一待完成组返回本场上一组提示，后续未完成组不整列预填。
+    private func previousSetForNextOnlyHint(before index: Int, target: TrainingSet) -> TrainingSet? {
+        guard index == nextPendingSetIndex else { return nil }
+        return previousSetForHint(before: index, target: target)
+    }
+
     // MARK: BUILD186：自带键盘
 
     private func openKeypad(_ set: TrainingSet, index: Int, field: WorkoutKeypadTarget.Field) {
         if keypad.target?.setID != set.id { keypad.persistIfEdited(store: store, date: date, plan: plan) }
         let last = lastTime(index).flatMap { ($0.durationSeconds == nil) == (set.durationSeconds == nil) ? $0 : nil }
-        let prev = previousSetForHint(before: index, target: set)
+        let prev = previousSetForNextOnlyHint(before: index, target: set)
         let showWeight = exercise.showsWeightInput
         let unit = exercise.effectiveWeightUnit
         let targetField: WorkoutKeypadTarget.Field = (set.durationSeconds != nil || !showWeight) ? .amount : field
@@ -1798,7 +1970,7 @@ private struct TrainingExerciseCard: View {
             return
         }
         let last = lastTime(index).flatMap { ($0.durationSeconds == nil) == (latest.durationSeconds == nil) ? $0 : nil }
-        let prev = previousSetForHint(before: index, target: latest)
+        let prev = previousSetForNextOnlyHint(before: index, target: latest)
         let hint = WorkoutSetHint.make(set: latest, lastTime: last, previousInSession: prev, plan: false, showWeight: showWeight, unit: unit)
         var draft = TrainingSetDraft125(latest, unit: unit)
         if !showWeight { draft.weight = "" }
@@ -2000,21 +2172,20 @@ private struct TrainingExerciseCard: View {
             } else {
                 setTable
 
-                // BUILD181 #2：保存失败的原因原来是插在表格和「添加一组」之间的一行红字，出现 / 消失都会把卡片撑高再缩回。
-                // 现在放在「添加一组」左边原本空着的位置上（同一行、最多两行小字），卡片高度不变。
+                // BUILD216 #14：原先空的 Group 挂载 .frame(maxWidth: .infinity) 会被 SwiftUI 透传给 0 个子节点而塌缩为 0 宽，
+                // 导致「添加一组」靠左。改为有错误显示错误、无错误用 Spacer(minLength: 0) 稳定把按钮推到最右。
                 HStack(alignment: .center, spacing: 10) {
-                    Group {
-                        if let setError {
-                            Label(setError, systemImage: "exclamationmark.circle.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.red)
-                                .lineLimit(2)
-                                .minimumScaleFactor(0.85)
-                                .transition(.opacity)
-                        }
+                    if let setError {
+                        Label(setError, systemImage: "exclamationmark.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.red)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .transition(.opacity)
+                    } else {
+                        Spacer(minLength: 0)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .animation(.easeOut(duration: 0.2), value: setError)
                     Button {
                         store.addSet(exerciseID: exercise.id, on: date)
                     } label: {
@@ -2023,7 +2194,8 @@ private struct TrainingExerciseCard: View {
                     .buttonStyle(.bojiTap)
                     .layoutPriority(1)
                 }
-                .frame(minHeight: 36)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .animation(.easeOut(duration: 0.2), value: setError)
 
                 // BUILD182 #7：加重建议原来插在组表上方，最后一组一完成整张卡变高、手指下的那一行被往下推。
                 // 现在放到卡片最底部：出现时只往下长，上面的组行不动。
@@ -2046,6 +2218,7 @@ private struct TrainingExerciseCard: View {
             let validSteps = exercise.effectiveWeightUnit.stepOptions
             weightStep = validSteps.contains(saved) ? saved : exercise.effectiveWeightUnit.defaultStep
             // BUILD178g：「上次同动作」的查找只在下面的 .task 里做一次（原来 onAppear 和 task 各做一遍）。
+            completeRequestedSet()
         }
         .task(id: "\(exercise.id.uuidString)-\(ClubDates.key(date))-\(store.state.days.count)-\(store.log(for: date).confirmedWorkoutSessions.count)") {
             cachedPreviousSets = store.previousSessionSets(matching: exercise, before: date) ?? []
@@ -2057,17 +2230,15 @@ private struct TrainingExerciseCard: View {
         .clubSuccessFeedback("已自动开始训练", trigger: autoStartFeedback)
     }
 
-    /// 底部操作栏「完成本组」：用已登记的数值完成这一组；正在行内编辑时交给行内按钮，避免覆盖未保存的输入。
+    /// 底部操作栏「完成本组」：复用 tapComplete（自动带入上组/上次提示值，缺值时直接打开键盘到缺项）。
     private func completeRequestedSet() {
         guard let request = completeRequest, request.exerciseID == exercise.id,
-              let set = exercise.sets.first(where: { $0.id == request.setID }), !set.validCompletion else { return }
+              let idx = exercise.sets.firstIndex(where: { $0.id == request.setID }) else { return }
+        let set = exercise.sets[idx]
+        guard !set.validCompletion else { completeRequest = nil; return }
         guard editingSetID != set.id else { return }
-        var updated = set
-        updated.completed = true
-        updated.actualEntered = true
-        guard updated.validCompletion else { return }
-        _ = toggleSet(set, updated: updated)
         completeRequest = nil
+        tapComplete(set, index: idx)
     }
 
     /// v13 #9：动作要领已移至第一行动作名旁；第二行保留「上次/第一次练」及单动作单位/单只×2快捷标签。
@@ -2082,7 +2253,7 @@ private struct TrainingExerciseCard: View {
                 Text(showHistoryDetail ? "收起" : (lastSummary ?? "第一次练"))
                     .monospacedDigit()
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(lastSummary != nil ? BojiColor.actionBlue : BojiColor.textSecondary)
+                    .foregroundStyle(lastSummary != nil ? BojiColor.timerAccent : BojiColor.textSecondary)
                     .lineLimit(1)
                     .padding(.vertical, 2)
                     .contentShape(Rectangle())
@@ -2113,9 +2284,9 @@ private struct TrainingExerciseCard: View {
                     } label: {
                         Text("lbs")
                             .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .foregroundStyle(BojiColor.actionBlue)
+                            .foregroundStyle(BojiColor.timerAccent)
                             .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(BojiColor.actionBlue.opacity(0.12), in: Capsule())
+                            .background(BojiColor.timerAccentSoft.opacity(0.16), in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("当前单位磅，点按切换公斤")
@@ -2242,7 +2413,7 @@ private struct TrainingExerciseCard: View {
                         Color.clear.frame(width: BojiSetTable.completeColumn, height: 1)
                     }
                     ForEach(Array(exercise.sets.enumerated()), id: \.element.id) { index, set in
-                        let prevSplit = previousSetForHint(before: index, target: set)
+                        let prevSplit = previousSetForNextOnlyHint(before: index, target: set)
                         SplitSidesSetRow28(
                             number: index + 1,
                             set: set,
@@ -2276,13 +2447,14 @@ private struct TrainingExerciseCard: View {
                     }
                     ForEach(Array(exercise.sets.enumerated()), id: \.element.id) { index, set in
                         // BUILD186：格子不是输入框了，点一下弹出底部的自带键盘。
+                        // BUILD216 #13：只对紧邻的下一待完成组预填上一组重量和次数，避免后面所有组被批量预填。
                         TrainingKeypadSetRow185(
                             number: index + 1, set: set,
                             current: currentSetID == set.id, plan: plan,
                             showWeight: showWeight,
                             weightUnit: unit,
                             lastTime: previousSets.indices.contains(index) ? previousSets[index] : nil,
-                            previousInSession: previousSetForHint(before: index, target: set),
+                            previousInSession: previousSetForNextOnlyHint(before: index, target: set),
                             keypad: keypad,
                             onEdit: { field in openKeypad(set, index: index, field: field) },
                             onToggle: { tapComplete(set, index: index) },
@@ -2631,77 +2803,422 @@ struct WorkoutCompletionSnapshot: Identifiable {
     let sessionID: UUID?
 }
 
+/// BUILD214 #1：原来是「把下一次训练提前到今天」大标题，下面把以后每一天的动作逐行列出来，
+/// 每张卡一颗一样的「预览完成，提前这次训练」，点了也没有预览、直接弹确认。
+/// 现在：「今天练哪一次？」——一组单选行（哪天 · 练什么 · 规模），默认选最近的一次，点箭头展开看动作；底部一颗「改到今天练」。
+enum AdvanceRules217 {
+    static func canMove(_ day: DayLog) -> Bool {
+        !day.exercises.isEmpty && !WorkoutEditing.isProtected(day) && !day.hasUnconfirmedTraining &&
+        !(day.workoutSessions ?? []).contains { $0.startedAt != nil || $0.savedAt != nil || $0.cancelledAt != nil }
+    }
+
+    static func dates(after target: Date, state: SavedState) -> [Date] {
+        let lower = max(ClubDates.key(target), ClubDates.key(Date()))
+        return state.days.compactMap { key, day -> Date? in
+            guard key > lower, canMove(day) else { return nil }
+            return ClubDates.date(fromKey: key)
+        }.sorted()
+    }
+
+    static func canReceiveToday(_ state: SavedState) -> Bool {
+        let log = state.days[ClubDates.key(Date())] ?? DayLog()
+        return !log.hasUnconfirmedTraining && ActiveWorkoutRules.snapshot(state: state) == nil &&
+            !(log.workoutSessions ?? []).contains { $0.cancelledAt == nil && $0.savedAt == nil && $0.startedAt != nil } &&
+            !(log.workoutStartedAt != nil && log.workoutSavedAt == nil && !log.trainingLog.exercises.isEmpty)
+    }
+}
+
 struct AdvanceWorkoutView: View {
     let date: Date
+    var initialSource: Date? = nil
+    var onApplied: ((Date) -> Void)? = nil
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
-    // BUILD197-v13-fix：这一页只会被 push 进来（从没被 sheet 过），系统已经有返回箭头；
-    // 原来「关闭」无条件显示，和返回箭头在左上角重叠成两个按钮。
+    // BUILD197-v13-fix：这一页只会被 push 进来（从没被 sheet 过），系统已经有返回箭头。
     @Environment(\.clubPushed132) private var pushed197
     @State private var owner: Int?
     @State private var selection: Date?
-    @State private var sourceSnapshot: DayLog?
-    @State private var destinationSnapshot: DayLog?
+    @State private var expanded: Set<Date> = []
+    @State private var advanceMode: AdvanceMode = .insertShift
+    @State private var cascadeAfterSource = false
     @State private var confirming = false
     @State private var busy = false
     @State private var error: String?
-    private var candidates: [Date] {
-        store.state.days.keys.compactMap(ClubDates.date).filter { value in
-            let day = store.log(for: value)
-            return ClubDates.isFuture(value) && !day.exercises.isEmpty && !WorkoutEditing.isProtected(day)
-        }.sorted()
+
+    private enum AdvanceMode: String, CaseIterable, Identifiable {
+        case insertShift, swap, separateSession
+        var id: String { rawValue }
     }
+
+    private var isToday: Bool { ClubDates.calendar.isDateInToday(date) }
+    private var dayWord: String { isToday ? "今天" : ClubDates.label(date, format: "M月d日") }
+    private var destinationDay: DayLog { store.log(for: date) }
+    /// 当天原本已有未开始安排时，开放「插入并顺延平移 / 对调 / 另加一场」选择；已开始或空日则沿用原逻辑。
+    private var canReorderExistingDestination: Bool {
+        !destinationDay.exercises.isEmpty
+            && !WorkoutEditing.isProtected(destinationDay)
+            && !destinationDay.hasUnconfirmedTraining
+    }
+
+    private var candidates: [Date] {
+        let all = AdvanceRules217.dates(after: date, state: store.state)
+        var visible = Array(all.prefix(14))
+        if let source = initialSource,
+           let day = all.first(where: { ClubDates.calendar.isDate($0, inSameDayAs: source) }),
+           !visible.contains(day) { visible.append(day) }
+        return visible
+    }
+
+    private var chosen: Date? {
+        if let value = selection ?? initialSource {
+            return candidates.first { ClubDates.calendar.isDate($0, inSameDayAs: value) }
+        }
+        return candidates.first
+    }
+
+    private var separateAllowed: Bool {
+        isToday && AdvanceRules217.canReceiveToday(store.state)
+    }
+
+    private var activeMovePlan: PlanMovePlan? {
+        guard canReorderExistingDestination, advanceMode != .separateSession, let chosen else { return nil }
+        let strategy: PlanMoveStrategy = advanceMode == .swap ? .swap : .insertShift
+        return PlanMovePlanner.build(
+            source: ClubDates.key(chosen),
+            target: ClubDates.key(date),
+            strategy: strategy,
+            cascadeAfterSource: advanceMode == .insertShift && cascadeAfterSource,
+            state: store.state
+        )
+    }
+
     var body: some View {
         ClubNavigationStack132 {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("把下一次训练提前到今天").bojiFont(.pageTitle).foregroundStyle(BojiColor.textPrimary)
-                    Text("预览并确认将后续训练移至今天，原日期会自动改为休息日。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    if candidates.isEmpty { EmptyNote(title: "没有可提前的安排", detail: "后续没有尚未开始的训练。可以关闭后点「+ 新增训练」。") }
-                    ForEach(candidates, id: \.self) { sourceDate in
-                        candidateCard(sourceDate)
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(dayWord)练哪一次？")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Text(canReorderExistingDestination
+                             ? "可以把后面某天挪到\(dayWord)，原有安排自动顺延平移或直接对调。"
+                             : "所选训练将移到今天，原日期不再安排这次训练。")
+                            .font(.subheadline)
+                            .foregroundStyle(BojiColor.textSecondary)
                     }
-                    if busy { ClubLoadingCard(title: "正在核对最新记录…", detail: "先同步其他设备的改动，再确认移动。原安排与当前记录会保留。") }
-                    if let error { Text(error).font(.subheadline).foregroundStyle(.secondary) }
-                }.padding(ClubUI.pageInset)
-            }.background { ClubBackground() }.navigationTitle("提前训练").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { if !pushed197 { Button("关闭") { dismiss() }.disabled(busy) } } }
-                .interactiveDismissDisabled(busy)
-                .onAppear { owner = store.editingAccountID }
-                .bojiOnChange(of: store.editingAccountID) { _, current in if current != owner { dismiss() } }
-                .alert("确认提前这次训练？", isPresented: $confirming) {
-                    Button("确认，移到今天") { move() }
-                    Button("取消", role: .cancel) { }
-                } message: {
-                    Text(destinationSnapshot?.exercises.isEmpty == false ? "今天已有的训练会保留，提前的内容作为独立一次训练加入；原日期转为恢复。" : "整次训练移到今天，原日期转为恢复。请确认今天准备执行这份安排。")
+                    if (isToday && !separateAllowed) || (!isToday && !canReorderExistingDestination) {
+                        Text("当前日期的训练已变化或正在进行，请返回日历核对。").foregroundStyle(BojiColor.textSecondary)
+                    } else if candidates.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("后面没有可以挪过来的训练").font(.system(size: 17, weight: .semibold)).foregroundStyle(BojiColor.textPrimary)
+                            Text("请返回日历选择其他日期。").font(.subheadline).foregroundStyle(BojiColor.textSecondary)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .bojiDS3Card()
+                    } else {
+                        VStack(spacing: 0) {
+                            let visibleDates = candidates
+                            let selectedDate = selection ?? initialSource ?? visibleDates.first
+                            ForEach(Array(visibleDates.enumerated()), id: \.element) { index, value in
+                                if index > 0 { Rectangle().fill(BojiColor.listDivider).frame(height: ListMetrics.hairline).padding(.leading, 52) }
+                                candidateRow(value, selectedDate: selectedDate)
+                            }
+                        }
+                        .bojiDS3Card()
+
+                        if canReorderExistingDestination, let chosen {
+                            let sourceLabel = ClubDates.label(chosen, format: "M月d日")
+                            VStack(alignment: .leading, spacing: 0) {
+                                advanceModeRow(
+                                    .insertShift,
+                                    title: "插入\(dayWord)，原安排顺延平移（推荐）",
+                                    detail: "\(sourceLabel)提前到\(dayWord)，\(dayWord)及中间安排自动后移 1 天，不覆盖不丢课。"
+                                )
+                                if advanceMode == .insertShift, activeMovePlan?.hasFutureAfterSource == true {
+                                    Divider().padding(.leading, 44)
+                                    Toggle(isOn: $cascadeAfterSource) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("后面日历也整体顺延 1 天")
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(BojiColor.textPrimary)
+                                            Text("开启后，\(sourceLabel)之后的未开始计划也会一起往后平移 1 天。")
+                                                .font(.caption)
+                                                .foregroundStyle(BojiColor.textSecondary)
+                                        }
+                                    }
+                                    .tint(BojiColor.textPrimary)
+                                    .padding(.leading, 44)
+                                    .padding(.trailing, 16)
+                                    .padding(.vertical, 10)
+                                }
+                                Divider().padding(.leading, 44)
+                                advanceModeRow(
+                                    .swap,
+                                    title: "仅与\(dayWord)对调",
+                                    detail: "\(dayWord)与\(sourceLabel)互换安排，其他日期不动。"
+                                )
+                                if separateAllowed {
+                                    Divider().padding(.leading, 44)
+                                    advanceModeRow(.separateSession, title: "保留今天原安排，另加一场",
+                                                   detail: "\(sourceLabel)的训练移到今天，保留今天原来的训练。")
+                                }
+                            }
+                            .bojiDS3Card()
+
+                            if let plan = activeMovePlan {
+                                if plan.hasHardConflict {
+                                    Label("目标区间包含已开始或未确认的训练，请换一天或选择「另加一场」。", systemImage: "exclamationmark.triangle")
+                                        .font(.footnote)
+                                        .foregroundStyle(BojiSemantic.warning)
+                                } else {
+                                    PlanMoveTimelinePreviewCard(plan: plan, state: store.state)
+                                }
+                            }
+                        }
+                    }
+                    if busy { ClubLoadingCard(title: "正在核对最新记录…", detail: "先同步其他设备的改动，再挪过来。") }
+                    if let error { Text(error).font(.footnote).foregroundStyle(.red) }
                 }
+                .padding(.horizontal, ClubUI.pageInset)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+                .frame(maxWidth: BojiSize.contentWidth)
+                .frame(maxWidth: .infinity)
+            }
+            .background { ClubBackground() }
+            .navigationTitle(isToday ? "提前到今天" : "调整训练顺序").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { if !pushed197 { Button("取消") { dismiss() }.disabled(busy) } } }
+            .safeAreaInset(edge: .bottom) {
+                let blockedByConflict = canReorderExistingDestination && advanceMode != .separateSession && (activeMovePlan == nil || activeMovePlan?.hasHardConflict == true || activeMovePlan?.softConflicts.isEmpty == false)
+                Button(busy ? "正在保存…" : confirmLabel) {
+                    error = nil
+                    if let chosen { selection = chosen }
+                    confirming = true
+                }
+                .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .large, fillsWidth: true))
+                .disabled(busy || chosen == nil || blockedByConflict ||
+                          (isToday && !separateAllowed) ||
+                          (!isToday && (!canReorderExistingDestination || advanceMode == .separateSession)))
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                .background {
+                    LinearGradient(colors: [Color.appBackground.opacity(0), Color.appBackground], startPoint: .top, endPoint: .center)
+                        .ignoresSafeArea()
+                }
+            }
+            .interactiveDismissDisabled(busy)
+            .onAppear {
+                owner = store.editingAccountID
+                if selection == nil { selection = chosen }
+            }
+            .bojiOnChange(of: store.editingAccountID) { _, current in if current != owner { dismiss() } }
+            .alert(chosen.map { "把 \(ClubDates.label($0, format: "M月d日"))的训练挪到\(dayWord)？" } ?? "", isPresented: $confirming) {
+                Button("确认调整") { move() }
+                Button("取消", role: .cancel) { }
+            } message: {
+                if let chosen {
+                    Text(confirmMessage(for: chosen))
+                }
+            }
         }
     }
-    private func candidateCard(_ sourceDate: Date) -> some View {
-        let source = store.log(for: sourceDate)
-        return ClubCard {
-            Text(ClubDates.label(sourceDate, format: "M月d日 EEEE")).bojiFont(.cardTitle).foregroundStyle(BojiColor.textPrimary)
-            Text(source.exercises.map { "\($0.displayName)  \($0.sets.count) 组" }.joined(separator: "\n"))
-                .font(.subheadline).lineSpacing(4)
-            Button("预览完成，提前这次训练") {
-                selection = sourceDate; sourceSnapshot = source; destinationSnapshot = store.log(for: date)
-                error = nil; confirming = true
-            }.buttonStyle(SecondaryButton()).disabled(busy)
+
+    private var confirmLabel: String {
+        guard canReorderExistingDestination else { return "改到\(dayWord)练" }
+        switch advanceMode {
+        case .insertShift: return "挪到\(dayWord)并顺延原安排"
+        case .swap: return "与\(dayWord)对调"
+        case .separateSession: return "改到\(dayWord)另加一场"
         }
     }
+
+    private func confirmMessage(for chosen: Date) -> String {
+        let sourceLabel = ClubDates.label(chosen, format: "M月d日")
+        guard canReorderExistingDestination else {
+            let group = store.calendarDay217(chosen).focus
+            let target = ClubDates.label(date, format: "M月d日")
+            let effect = destinationDay.exercises.isEmpty ? "其他日期不变。" : "保留今天原来的训练，另加一场。"
+            return "将\(sourceLabel)的\(group)训练移到\(target)。\(sourceLabel)不再安排这次训练。\(effect)"
+        }
+        switch advanceMode {
+        case .insertShift:
+            return cascadeAfterSource
+                ? "\(sourceLabel)移到\(dayWord)，原有安排及后面未开始日历均顺延 1 天。"
+                : "\(sourceLabel)移到\(dayWord)，\(dayWord)至\(sourceLabel)之间的安排顺延 1 天。"
+        case .swap:
+            return "\(dayWord)与\(sourceLabel)互换训练安排，其他日期不变。"
+        case .separateSession:
+            return "\(sourceLabel)会变成休息日；\(dayWord)原来的训练保留，这次另算一场。"
+        }
+    }
+
+    private func advanceModeRow(_ mode: AdvanceMode, title: String, detail: String) -> some View {
+        let selected = advanceMode == mode
+        return Button {
+            BojiHaptics.selection()
+            advanceMode = mode
+            if mode != .insertShift { cascadeAfterSource = false }
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 22))
+                    .foregroundStyle(selected ? BojiColor.textPrimary : BojiColor.textTertiary)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(BojiColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func relativeLabel(_ value: Date) -> String {
+        let calendar = ClubDates.calendar
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: Date()), to: calendar.startOfDay(for: value)).day ?? 0
+        let prefix: String = days == 1 ? "明天" : (days == 2 ? "后天" : ClubDates.label(value, format: "EEEE"))
+        return "\(prefix)  \(ClubDates.label(value, format: "M月d日"))"
+    }
+
+    private func focus(_ exercises: [Exercise]) -> String {
+        if !exercises.isEmpty, exercises.allSatisfy(\.isCardioExercise) { return "有氧" }
+        var seen: [String] = []
+        for exercise in exercises where !exercise.isCardioExercise {
+            let muscle = exercise.muscle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !muscle.isEmpty, !seen.contains(muscle) { seen.append(muscle) }
+        }
+        return seen.isEmpty ? "训练" : seen.prefix(3).joined(separator: "、")
+    }
+
+    private func candidateRow(_ value: Date, selectedDate: Date?) -> some View {
+        let exercises = store.log(for: value).exercises
+        let sets = exercises.reduce(0) { $0 + $1.sets.count }
+        let minutes = max(15, Int((Double(sets) * 2.5 + 5) / 5) * 5)
+        let selected = selectedDate.map { ClubDates.calendar.isDate($0, inSameDayAs: value) } ?? false
+        let open = expanded.contains(value)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Button {
+                    BojiHaptics.selection()
+                    selection = value
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22))
+                            .foregroundStyle(selected ? BojiColor.textPrimary : BojiColor.textTertiary)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(relativeLabel(value))
+                                .font(.system(size: 13))
+                                .foregroundStyle(BojiColor.textSecondary)
+                            Text(focus(exercises))
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(BojiColor.textPrimary)
+                                .lineLimit(1)
+                            Text("\(exercises.count) 个动作  \(sets) 组  约 \(minutes) 分钟")
+                                .font(.system(size: 13).monospacedDigit())
+                                .foregroundStyle(BojiColor.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.bojiTap)
+                Button {
+                    BojiHaptics.tick()
+                    withAnimation(.snappy(duration: 0.25)) {
+                        if open { expanded.remove(value) } else { expanded.insert(value) }
+                    }
+                } label: {
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(BojiColor.textTertiary)
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(open ? "收起动作" : "看看有哪些动作")
+            }
+            .padding(.vertical, 12)
+            if open {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(exercises) { exercise in
+                        HStack {
+                            Text(exercise.displayName).font(.system(size: 14)).foregroundStyle(BojiColor.textPrimary)
+                            Spacer()
+                            Text("\(exercise.sets.count) 组").font(.system(size: 13).monospacedDigit()).foregroundStyle(BojiColor.textSecondary)
+                        }
+                    }
+                }
+                .padding(.leading, 36)
+                .padding(.bottom, 12)
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
     private func move() {
-        guard !busy, let owner, owner == store.editingAccountID, let selection, let sourceSnapshot, let destinationSnapshot else { return }
+        guard !busy, let owner, owner == store.editingAccountID, let source = chosen else { return }
+        guard (isToday && separateAllowed) ||
+                (ClubDates.isFuture(date) && canReorderExistingDestination && advanceMode != .separateSession) else {
+            error = "日期或场次已经变化，请返回日历重新选择。"; return
+        }
+        if canReorderExistingDestination, advanceMode != .separateSession {
+            guard let plan = activeMovePlan, !plan.hasHardConflict, plan.softConflicts.isEmpty else {
+                error = "目标区间包含不可调整的安排，请换一天再试。"
+                return
+            }
+            let mode = advanceMode
+            busy = true; error = nil
+            Task {
+                defer { busy = false }
+                let synchronized = await store.syncForPlanAdoption(ownerID: owner)
+                guard owner == store.editingAccountID, !Task.isCancelled else { return }
+                guard synchronized else { error = store.takeMessage(fallback: "记录还没同步完，请稍后再试；原安排已保留。"); return }
+                if store.shiftPlannedSchedule(
+                    moves: plan.moves,
+                    shiftDays: max(1, abs(plan.dayDelta)),
+                    replaceTargets: plan.replaceTargets,
+                    expectedFingerprint: plan.fingerprint,
+                    reason: mode == .swap ? "calendar_swap" : "calendar_insert_shift",
+                    allowTodaySource: true
+                ) {
+                    BojiHaptics.success()
+                    BojiToastCenter.shared.show(mode == .swap ? "已与\(dayWord)对调" : "已挪到\(dayWord)并顺延原安排")
+                    onApplied?(date)
+                    dismiss()
+                } else {
+                    error = store.takeMessage(fallback: "安排刚刚有变化，请重新选一次。")
+                }
+            }
+            return
+        }
+        let sourceSnapshot = store.log(for: source)
+        let destinationSnapshot = store.log(for: date)
         busy = true; error = nil
         Task {
             defer { busy = false }
             let synchronized = await store.syncForPlanAdoption(ownerID: owner)
             guard owner == store.editingAccountID, !Task.isCancelled else { return }
-            guard synchronized else { error = store.takeMessage(fallback: "记录尚未同步完成，请稍后确认提前训练；原安排已保留。"); return }
-            if store.advancePlannedWorkout(from: selection, to: date, expectedSource: sourceSnapshot,
+            guard synchronized else { error = store.takeMessage(fallback: "记录还没同步完，请稍后再试；原安排已保留。"); return }
+            if store.advancePlannedWorkout(from: source, to: date, expectedSource: sourceSnapshot,
                                            expectedDestination: destinationSnapshot, asSeparateSession: !destinationSnapshot.exercises.isEmpty) {
+                BojiHaptics.success()
+                BojiToastCenter.shared.show("已改到\(dayWord)练")
+                onApplied?(date)
                 dismiss()
-            } else { error = store.takeMessage(fallback: "安排已变化，请重新预览。") }
+            } else { error = store.takeMessage(fallback: "安排刚刚有变化，请重新选一次。") }
         }
     }
 }

@@ -1452,15 +1452,16 @@ struct BojiVinylAmbience: View {
                     mist.opacity(0.0), tint.opacity(0.3), mist.opacity(0.0)
                 ]
             )
-            .blur(radius: 24)
             .frame(width: w, height: h)
+            .drawingGroup()
         } else {
             ZStack {
                 Circle().fill(tint.opacity(0.75)).frame(width: w * 0.55).offset(x: w * 0.06, y: -h * 0.06)
                 Circle().fill(mist.opacity(0.6)).frame(width: w * 0.42).offset(x: -w * 0.18, y: h * 0.08)
             }
-            .blur(radius: 50)
+            .blur(radius: 36)
             .frame(width: w, height: h)
+            .drawingGroup()
         }
     }
 }

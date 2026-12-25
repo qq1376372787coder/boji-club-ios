@@ -82,7 +82,7 @@ final class BojiRepCounter: Sendable {
         self.parameters = parameters.sanitized
     }
 
-    /// 对一组运动样本执行主轴投影与峰谷闭环计次。
+    /// 对一组运动样本执行去重力主轴投影、相位感知多传感器选择与零相位峰谷闭环计次。
     /// - Parameters:
     ///   - samples: 动作期间采集的原始 IMU 样本（建议采样率 25~50Hz）
     ///   - sampleRateHz: 采样频率
@@ -95,114 +95,71 @@ final class BojiRepCounter: Sendable {
             return .zero
         }
 
-        // 1. 提取去中心化加速度与角速度
         let n = samples.count
-        var meanAx = 0.0, meanAy = 0.0, meanAz = 0.0
-        var meanGx = 0.0, meanGy = 0.0, meanGz = 0.0
+
+        // 1. 优先使用去重力纯线性加速度向量 (ux, uy, uz)，旧样本自动回退到 (ax, ay, az)
+        var linVecs: [(Double, Double, Double)] = []
+        var gyroVecs: [(Double, Double, Double)] = []
+        linVecs.reserveCapacity(n)
+        gyroVecs.reserveCapacity(n)
         for s in samples {
-            meanAx += s.ax; meanAy += s.ay; meanAz += s.az
-            meanGx += s.gx; meanGy += s.gy; meanGz += s.gz
-        }
-        meanAx /= Double(n); meanAy /= Double(n); meanAz /= Double(n)
-        meanGx /= Double(n); meanGy /= Double(n); meanGz /= Double(n)
-
-        // 2. 在线 PCA 计算加速度主成分轴（从方差最大轴初始化 + 12 次幂迭代 + 规范化符号）
-        var cxx = 0.0, cyy = 0.0, czz = 0.0
-        var cxy = 0.0, cxz = 0.0, cyz = 0.0
-        var gxx = 0.0, gyy = 0.0, gzz = 0.0
-        var gxy = 0.0, gxz = 0.0, gyz = 0.0
-        for s in samples {
-            let dx = s.ax - meanAx
-            let dy = s.ay - meanAy
-            let dz = s.az - meanAz
-            cxx += dx * dx; cyy += dy * dy; czz += dz * dz
-            cxy += dx * dy; cxz += dx * dz; cyz += dy * dz
-
-            let dgx = s.gx - meanGx
-            let dgy = s.gy - meanGy
-            let dgz = s.gz - meanGz
-            gxx += dgx * dgx; gyy += dgy * dgy; gzz += dgz * dgz
-            gxy += dgx * dgy; gxz += dgx * dgz; gyz += dgy * dgz
+            linVecs.append(s.linearAccelVector)
+            gyroVecs.append((s.gx, s.gy, s.gz))
         }
 
-        var vx: Double, vy: Double, vz: Double
-        if cxx >= cyy && cxx >= czz {
-            vx = 1.0; vy = 0.15; vz = 0.15
-        } else if cyy >= cxx && cyy >= czz {
-            vx = 0.15; vy = 1.0; vz = 0.15
-        } else {
-            vx = 0.15; vy = 0.15; vz = 1.0
-        }
-        for _ in 0..<12 {
-            let nvx = cxx * vx + cxy * vy + cxz * vz
-            let nvy = cxy * vx + cyy * vy + cyz * vz
-            let nvz = cxz * vx + cyz * vy + czz * vz
-            let norm = max(1e-6, sqrt(nvx * nvx + nvy * nvy + nvz * nvz))
-            vx = nvx / norm; vy = nvy / norm; vz = nvz / norm
-        }
-        // 固定主轴符号：最大绝对分量取正，避免佩戴左右手/表冠朝向引起极性翻转
-        if abs(vx) >= abs(vy) && abs(vx) >= abs(vz) {
-            if vx < 0 { vx = -vx; vy = -vy; vz = -vz }
-        } else if abs(vy) >= abs(vx) && abs(vy) >= abs(vz) {
-            if vy < 0 { vx = -vx; vy = -vy; vz = -vz }
-        } else if vz < 0 {
-            vx = -vx; vy = -vy; vz = -vz
-        }
+        // 2. 分别提取线性加速度主轴与角速度主轴（避免旋转动作中 1g 重力分量与 90° 相位差互相抵消）
+        let (projAs, _) = Self.projectDominantPCA(linVecs)
+        let (projGsRaw, gyroTrace) = Self.projectDominantPCA(gyroVecs)
+        let projGs = projGsRaw.map { $0 * 0.30 }
 
-        // 陀螺仪主成分轴：仅在旋转能量显著时按与加速度投影的同相符号增强（不会因表冠朝向抵消主信号）
-        let gyroTrace = (gxx + gyy + gzz) / Double(n)
-        var gvx = 1.0, gvy = 0.15, gvz = 0.15
-        if gyy >= gxx && gyy >= gzz { gvx = 0.15; gvy = 1.0; gvz = 0.15 }
-        else if gzz >= gxx && gzz >= gyy { gvx = 0.15; gvy = 0.15; gvz = 1.0 }
-        if gyroTrace > 0.08 {
-            for _ in 0..<10 {
-                let nx = gxx * gvx + gxy * gvy + gxz * gvz
-                let ny = gxy * gvx + gyy * gvy + gyz * gvz
-                let nz = gxz * gvx + gyz * gvy + gzz * gvz
-                let norm = max(1e-6, sqrt(nx * nx + ny * ny + nz * nz))
-                gvx = nx / norm; gvy = ny / norm; gvz = nz / norm
-            }
-        }
-
-        // 3. 投影到主轴并同相融合陀螺仪主轴
-        var projAs: [Double] = []
-        var projGs: [Double] = []
-        projAs.reserveCapacity(n)
-        projGs.reserveCapacity(n)
+        var normA2 = 0.0
+        var normG2 = 0.0
         var dotAG = 0.0
-        for s in samples {
-            let pa = (s.ax - meanAx) * vx + (s.ay - meanAy) * vy + (s.az - meanAz) * vz
-            let pg = gyroTrace > 0.08
-                ? ((s.gx - meanGx) * gvx + (s.gy - meanGy) * gvy + (s.gz - meanGz) * gvz)
-                : 0.0
-            projAs.append(pa)
-            projGs.append(pg)
-            dotAG += pa * pg
-        }
-        let gyroSign = dotAG >= 0 ? 1.0 : -1.0
-        var raw1D: [Double] = []
-        raw1D.reserveCapacity(n)
         for i in 0..<n {
-            raw1D.append(projAs[i] + gyroSign * projGs[i] * 0.15)
+            let a = projAs[i]
+            let g = projGs[i]
+            normA2 += a * a
+            normG2 += g * g
+            dotAG += a * g
+        }
+        let normA = sqrt(normA2)
+        let normG = sqrt(normG2)
+        let corrAG = (normA > 1e-5 && normG > 1e-5 && gyroTrace > 0.06) ? (dotAG / (normA * normG)) : 0.0
+
+        // 3. 相位感知融合/择优：
+        // - 同相/反相强相关 (|r| >= 0.45)：按符号对齐加权增强；
+        // - 存在 90° 相位差（弯举、侧平举、绳索划船等）：比较两路有符号自相关 × 信噪比，择优主通道。
+        let raw1D: [Double]
+        if abs(corrAG) >= 0.45, normA > 1e-5, normG > 1e-5 {
+            let sign = corrAG >= 0 ? 1.0 : -1.0
+            var fused = [Double](repeating: 0, count: n)
+            for i in 0..<n {
+                fused[i] = projAs[i] + sign * projGs[i] * 0.45
+            }
+            raw1D = fused
+        } else if gyroTrace > 0.06 {
+            let step = sampleRateHz >= 40 ? 2 : 1
+            let effRate = sampleRateHz / Double(step)
+            let decA = stride(from: 0, to: n, by: step).map { projAs[$0] }
+            let decG = stride(from: 0, to: n, by: step).map { projGs[$0] }
+            let (ra, rmsA) = Self.bestSignedAutocorrelation(decA, sampleRateHz: effRate)
+            let (rg, rmsG) = Self.bestSignedAutocorrelation(decG, sampleRateHz: effRate)
+            let scoreA = ra * min(1.0, rmsA / 0.08)
+            let scoreG = rg * min(1.0, rmsG / 0.08)
+            raw1D = (scoreG > scoreA * 1.05 && rmsG >= 0.045) ? projGs : projAs
+        } else {
+            raw1D = projAs
         }
 
-        // 4. 4Hz 移动平滑滤波 (去除高频抖动，保留 0.2~2.5Hz 动作基频)
-        let filterRadius = max(2, Int(sampleRateHz * parameters.smoothingSeconds)) // 默认约 80ms 窗
-        var smoothed: [Double] = []
-        smoothed.reserveCapacity(n)
-        for i in 0..<n {
-            let start = max(0, i - filterRadius)
-            let end = min(n - 1, i + filterRadius)
-            var sum = 0.0
-            for j in start...end { sum += raw1D[j] }
-            smoothed.append(sum / Double(end - start + 1))
-        }
+        // 4. 双通零相位 O(N) 移动平滑滤波（近似二阶低通，无相位滞后、平滑去毛刺）
+        let filterRadius = max(2, Int(sampleRateHz * parameters.smoothingSeconds))
+        let smoothed = Self.doublePassMovingAverage(raw1D, radius: filterRadius)
 
-        // 5. 动态分位数与幅度门限计算
+        // 5. 动态分位数与幅度门限计算（下限 0.08 兼顾平滑绳索/器械低加速度动作）
         let sorted = smoothed.sorted()
-        let p10 = sorted[Int(Double(n - 1) * 0.10)]
-        let p90 = sorted[Int(Double(n - 1) * 0.90)]
-        let span = max(0.12, p90 - p10)
+        let p08 = sorted[Int(Double(n - 1) * 0.08)]
+        let p92 = sorted[Int(Double(n - 1) * 0.92)]
+        let span = max(0.08, p92 - p08)
         let minProminence = span * parameters.prominenceRatio
 
         // 6. 极值点搜索 (Peak & Valley)
@@ -214,7 +171,6 @@ final class BojiRepCounter: Sendable {
         }
 
         var extrema: [Extremum] = []
-        // BUILD169：相邻波峰波谷至少 0.35 秒（原 0.6 秒 = 一次动作至少 1.2 秒，快速动作会少数）。
         let minDistanceFrames = max(Int(sampleRateHz * 0.15), Int(sampleRateHz * parameters.minExtremaSeconds))
 
         for i in 1..<(n - 1) {
@@ -223,7 +179,6 @@ final class BojiRepCounter: Sendable {
             let next = smoothed[i + 1]
 
             if curr > prev && curr >= next {
-                // 候选波峰
                 if extrema.isEmpty || (i - extrema.last!.index >= minDistanceFrames && !extrema.last!.isPeak) || (extrema.last!.isPeak && curr > extrema.last!.value) {
                     if let last = extrema.last, last.isPeak {
                         extrema.removeLast()
@@ -231,7 +186,6 @@ final class BojiRepCounter: Sendable {
                     extrema.append(Extremum(index: i, time: samples[i].t, value: curr, isPeak: true))
                 }
             } else if curr < prev && curr <= next {
-                // 候选波谷
                 if extrema.isEmpty || (i - extrema.last!.index >= minDistanceFrames && extrema.last!.isPeak) || (!extrema.last!.isPeak && curr < extrema.last!.value) {
                     if let last = extrema.last, !last.isPeak {
                         extrema.removeLast()
@@ -241,10 +195,20 @@ final class BojiRepCounter: Sendable {
             }
         }
 
+        // 起点基线锚定：从静止零位起势的第 1 次动作往往只有 2N 个内极值，补齐起点异极性锚点可消除结构性少算 1 次。
+        // 不锚定尾段，避免未做完的半次动作被多算。
+        if let first = extrema.first, first.index >= max(2, Int(sampleRateHz * 0.12)) {
+            let departure = first.isPeak ? (first.value - smoothed[0]) : (smoothed[0] - first.value)
+            if departure >= minProminence * 0.65 {
+                extrema.insert(Extremum(index: 0, time: samples[0].t, value: smoothed[0], isPeak: !first.isPeak), at: 0)
+            }
+        }
+
         // 7. 闭环周期匹配与极性锁定（首个有效周期确定波谷-波峰-波谷或波峰-波谷-波峰方向，防止中途翻极性漏次/多计）
         var validReps = 0
         var repTimestamps: [TimeInterval] = []
         var cycleDurations: [TimeInterval] = []
+        var cycleAmplitudes: [Double] = []
         var lockedPeakCycle: Bool? = nil
 
         if extrema.count >= 3 {
@@ -267,13 +231,13 @@ final class BojiRepCounter: Sendable {
                     let amplitude = abs(e2.value - (e1.value + e3.value) * 0.5)
                     let cycleDuration = e3.time - e1.time
 
-                    // 单次动作时长合理范围：0.7s ~ 7.0s (兼顾爆发力与慢速增肌离心)
                     if amplitude >= minProminence && cycleDuration >= parameters.minCycleSeconds && cycleDuration <= parameters.maxCycleSeconds {
                         if lockedPeakCycle == nil { lockedPeakCycle = isPeakCycle }
                         validReps += 1
                         repTimestamps.append(e2.time)
                         cycleDurations.append(cycleDuration)
-                        i += 2 // 推进到下一个同极性起点
+                        cycleAmplitudes.append(amplitude)
+                        i += 2
                         continue
                     }
                 }
@@ -285,19 +249,21 @@ final class BojiRepCounter: Sendable {
             return .zero
         }
 
-        // 8. 剔除过小的首个准备动作
+        // 8. 保守剔除首个小幅出杠/起手准备动作（仅当时长偏短且幅度偏小时剔除，避免误删大重量首下爆发力）
         if validReps > 1 && repTimestamps.count >= 2 {
             let firstDur = cycleDurations.first ?? 0
+            let firstAmp = cycleAmplitudes.first ?? 0
             let medianDur = cycleDurations.sorted()[cycleDurations.count / 2]
-            if firstDur < medianDur * parameters.warmupRatio {
+            let medianAmp = cycleAmplitudes.sorted()[cycleAmplitudes.count / 2]
+            if firstDur < medianDur * parameters.warmupRatio && firstAmp < medianAmp * 0.85 {
                 validReps -= 1
                 repTimestamps.removeFirst()
                 cycleDurations.removeFirst()
+                cycleAmplitudes.removeFirst()
             }
         }
 
         // 9. 计算节奏均匀度与疲劳宽容置信度
-        // 力量训练后半程因疲劳自然减速，全局 CV 会偏大；结合相邻两次节奏比（平滑减速依然高分，杂乱噪声低分）。
         let avgTempo = cycleDurations.isEmpty ? nil : (cycleDurations.reduce(0, +) / Double(cycleDurations.count))
         var cv = 0.0
         if let avg = avgTempo, avg > 0, cycleDurations.count >= 2 {
@@ -330,5 +296,126 @@ final class BojiRepCounter: Sendable {
             confidence: totalConfidence,
             tempoSecondsPerRep: avgTempo.map { (round($0 * 10) / 10) }
         )
+    }
+
+    // MARK: - 公共数学内核（同步供 WatchSetMotionDetector 复用）
+
+    /// 3 轴在线 PCA 主成分投影（幂迭代 12 次 + 最大绝对分量符号归一化）。
+    static func projectDominantPCA(_ vectors: [(Double, Double, Double)]) -> (projection: [Double], trace: Double) {
+        let n = vectors.count
+        guard n > 0 else { return ([], 0) }
+        var mx = 0.0, my = 0.0, mz = 0.0
+        for v in vectors {
+            mx += v.0; my += v.1; mz += v.2
+        }
+        let invN = 1.0 / Double(n)
+        mx *= invN; my *= invN; mz *= invN
+
+        var cxx = 0.0, cyy = 0.0, czz = 0.0
+        var cxy = 0.0, cxz = 0.0, cyz = 0.0
+        for v in vectors {
+            let dx = v.0 - mx
+            let dy = v.1 - my
+            let dz = v.2 - mz
+            cxx += dx * dx; cyy += dy * dy; czz += dz * dz
+            cxy += dx * dy; cxz += dx * dz; cyz += dy * dz
+        }
+        let trace = (cxx + cyy + czz) * invN
+        guard trace > 1e-9 else {
+            return ([Double](repeating: 0, count: n), 0)
+        }
+
+        var vx: Double, vy: Double, vz: Double
+        if cxx >= cyy && cxx >= czz {
+            vx = 1.0; vy = 0.15; vz = 0.15
+        } else if cyy >= cxx && cyy >= czz {
+            vx = 0.15; vy = 1.0; vz = 0.15
+        } else {
+            vx = 0.15; vy = 0.15; vz = 1.0
+        }
+        for _ in 0..<12 {
+            let nx = cxx * vx + cxy * vy + cxz * vz
+            let ny = cxy * vx + cyy * vy + cyz * vz
+            let nz = cxz * vx + cyz * vy + czz * vz
+            let norm = max(1e-9, sqrt(nx * nx + ny * ny + nz * nz))
+            vx = nx / norm; vy = ny / norm; vz = nz / norm
+        }
+        if abs(vx) >= abs(vy) && abs(vx) >= abs(vz) {
+            if vx < 0 { vx = -vx; vy = -vy; vz = -vz }
+        } else if abs(vy) >= abs(vx) && abs(vy) >= abs(vz) {
+            if vy < 0 { vx = -vx; vy = -vy; vz = -vz }
+        } else if vz < 0 {
+            vx = -vx; vy = -vy; vz = -vz
+        }
+
+        var proj = [Double](repeating: 0, count: n)
+        for i in 0..<n {
+            let v = vectors[i]
+            proj[i] = (v.0 - mx) * vx + (v.1 - my) * vy + (v.2 - mz) * vz
+        }
+        return (proj, trace)
+    }
+
+    /// 有符号一维序列归一化自相关峰值（0.45s ~ 4.5s 动作基频）与 RMS 幅度。
+    static func bestSignedAutocorrelation(
+        _ signal: [Double],
+        sampleRateHz: Double,
+        minPeriodSeconds: Double = 0.45,
+        maxPeriodSeconds: Double = 4.5
+    ) -> (corr: Double, rms: Double) {
+        let n = signal.count
+        guard n >= 20, sampleRateHz > 0 else { return (0, 0) }
+        let mean = signal.reduce(0, +) / Double(n)
+        var centered = [Double](repeating: 0, count: n)
+        var energy = 0.0
+        for i in 0..<n {
+            let c = signal[i] - mean
+            centered[i] = c
+            energy += c * c
+        }
+        let rms = sqrt(energy / Double(n))
+        guard rms >= 1e-4, energy > 1e-7 else { return (0, rms) }
+
+        let minLag = max(4, Int(sampleRateHz * minPeriodSeconds))
+        let maxLag = min(Int(Double(n) * 0.65), Int(sampleRateHz * maxPeriodSeconds))
+        guard minLag < maxLag else { return (0, rms) }
+
+        var best = 0.0
+        for lag in minLag...maxLag {
+            var num = 0.0
+            var denomA = 0.0
+            var denomB = 0.0
+            for i in 0..<(n - lag) {
+                let a = centered[i]
+                let b = centered[i + lag]
+                num += a * b
+                denomA += a * a
+                denomB += b * b
+            }
+            let denom = sqrt(denomA * denomB)
+            if denom > 1e-6 {
+                let r = num / denom
+                if r > best { best = r }
+            }
+        }
+        return (best, rms)
+    }
+
+    /// 双通前缀和零相位移动平均滤波（O(N)）。
+    static func doublePassMovingAverage(_ source: [Double], radius: Int) -> [Double] {
+        let n = source.count
+        guard n > 2, radius > 0 else { return source }
+        func onePass(_ input: [Double]) -> [Double] {
+            var prefix = [Double](repeating: 0, count: n + 1)
+            for i in 0..<n { prefix[i + 1] = prefix[i] + input[i] }
+            var output = [Double](repeating: 0, count: n)
+            for i in 0..<n {
+                let lo = max(0, i - radius)
+                let hi = min(n - 1, i + radius)
+                output[i] = (prefix[hi + 1] - prefix[lo]) / Double(hi - lo + 1)
+            }
+            return output
+        }
+        return onePass(onePass(source))
     }
 }

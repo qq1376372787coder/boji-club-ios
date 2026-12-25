@@ -88,6 +88,8 @@ struct BojiPlanBoardView195: View {
     @State private var dayRoute: BojiPlanDayRoute196?
     @State private var openFullCycle = false
     @State private var pendingDeleteHistoryPlan: ManagedPlan?
+    /// BUILD216 #4：当用户已有进行中的计划时，从「我的计划包」一键应用前先确认是否替换当前计划。
+    @State private var pendingVaultApply: BojiPlanPack197?
     /// v18.4：历史计划删除延迟 6 秒落盘（撤销时直接取消任务，避免过早写入 deleted 触发云端并集复活或覆盖新记录）。
     @State private var deferredDeletedPlanIDs: Set<String> = []
     @State private var deferredDeleteTasks: [String: Task<Void, Never>] = [:]
@@ -102,6 +104,12 @@ struct BojiPlanBoardView195: View {
         let source: String
         let target: String
         let soft: Bool
+        let canSwap: Bool
+        let canCascade: Bool
+    }
+
+    private enum MoveMode {
+        case insertShift, insertShiftCascade, swap, replace, push
     }
 
     // MARK: 数据源
@@ -176,6 +184,30 @@ struct BojiPlanBoardView195: View {
             VStack(alignment: .leading, spacing: 20) {
                 if let plan = active {
                     activePlanHubCard(plan)
+                    if let missed = plan.dates.last(where: { key in
+                        guard key < todayKey, let day = store.state.days[key] else { return false }
+                        return !PlanAdoptionRules.isProtected(day) && !day.hasUnconfirmedTraining && !planned(key, in: plan).isEmpty && day.exercises.allSatisfy({ $0.planID == plan.id && !$0.sets.contains(where: { $0.actualEntered == true }) }) && day.movedFromDate == nil && day.plannedMoveDestination == nil
+                    }) {
+                        let missedLabel = ClubDates.date(fromKey: missed).map { ClubDates.label($0, format: "M月d日") } ?? missed
+                        BojiCard(padding: BojiDS3.Space.card) {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("有未练的计划安排")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(BojiColor.textPrimary)
+                                    Text("可以把 \(missedLabel) 的课表挪到今天接着练")
+                                        .font(.caption)
+                                        .foregroundStyle(BojiColor.textSecondary)
+                                }
+                                Spacer(minLength: 8)
+                                Button("移到今天") {
+                                    BojiHaptics.selection()
+                                    requestMove(from: missed, to: todayKey)
+                                }
+                                .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .small))
+                            }
+                        }
+                    }
                 } else {
                     emptyStateView
                 }
@@ -309,7 +341,7 @@ struct BojiPlanBoardView195: View {
                 pack: pack,
                 onApply: {
                     previewPack = nil
-                    applyVaultPackToCalendar(pack)
+                    requestApplyVaultPack(pack)
                 },
                 onShare: {
                     previewPack = nil
@@ -330,7 +362,7 @@ struct BojiPlanBoardView195: View {
         .sheet(item: $sharePack197) { pack in
             BojiPlanShareSheet197(
                 title: pack.title,
-                planID: pack.sourceID ?? pack.id,
+                planID: pack.sharedPlan.isLoop ? pack.id : (pack.sourceID ?? pack.id),
                 sharedPlan: pack.sharedPlan,
                 authorName: store.state.profile.nickname.isEmpty ? "薄肌成员" : store.state.profile.nickname,
                 coverPhotoURL: pack.coverPhotoURL,
@@ -351,14 +383,42 @@ struct BojiPlanBoardView195: View {
         boardSheets
         .alert(moveTitle, isPresented: Binding(get: { pendingMove != nil }, set: { if !$0 { pendingMove = nil } }), presenting: pendingMove) { move in
             if move.soft {
-                Button("替换那天安排", role: .destructive) { executeMove(move, replace: true) }
-                Button("保留两天并顺延") { executeMove(move, replace: false) }
+                if move.canSwap {
+                    if move.canCascade {
+                        Button("插入并顺延平移（仅区间）") { executeMove(move, mode: .insertShift) }
+                        Button("插入并整体顺延（含后续）") { executeMove(move, mode: .insertShiftCascade) }
+                    } else {
+                        Button("插入并顺延平移") { executeMove(move, mode: .insertShift) }
+                    }
+                    Button("对调两天安排") { executeMove(move, mode: .swap) }
+                } else {
+                    Button("保留两天并顺延") { executeMove(move, mode: .push) }
+                }
+                Button("替换那天安排", role: .destructive) { executeMove(move, mode: .replace) }
             } else {
-                Button("确认调整") { executeMove(move, replace: false) }
+                Button("确认调整") { executeMove(move, mode: .push) }
             }
             Button("取消", role: .cancel) { pendingMove = nil }
         } message: { _ in
             Text(moveMessage)
+        }
+        .confirmationDialog(
+            "你现在有一份进行中的计划",
+            isPresented: Binding(get: { pendingVaultApply != nil }, set: { if !$0 { pendingVaultApply = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingVaultApply
+        ) { pack in
+            Button("从今天起替换当前计划", role: .destructive) {
+                pendingVaultApply = nil
+                applyVaultPackToCalendar(pack, replaceCurrent: true)
+            }
+            Button("保留已有安排并顺延") {
+                pendingVaultApply = nil
+                applyVaultPackToCalendar(pack, replaceCurrent: false)
+            }
+            Button("取消", role: .cancel) { pendingVaultApply = nil }
+        } message: { pack in
+            Text("把「\(pack.title)」从今天开始写入日历，已完成的训练记录会完整保留。")
         }
         .alert(actionTitle, isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } })) {
             if let action = pendingAction, let plan = active {
@@ -404,15 +464,32 @@ struct BojiPlanBoardView195: View {
 
         let key = selectedDayKey
         let date = ClubDates.date(fromKey: key) ?? Date()
-        let exercises = plannedAny(key)
+        let planOwned = planned(key, in: plan)
+        let exercises = planOwned.isEmpty ? plannedAny(key) : planOwned
         let isToday = key == todayKey
         let isPast = key < todayKey
         let isDone = doneAny(key)
         let dayStatus = PlanDayStatus.resolve(date: date, state: store.state)
-        let isPlanRestDay = dayStatus == .restDay || (exercises.isEmpty && plan.dates.contains(key))
+        let movedDestination: String? = {
+            if case .moved(let dest) = dayStatus { return dest }
+            return nil
+        }()
+        let isPlanRestDay = movedDestination == nil && (dayStatus == .restDay || (exercises.isEmpty && plan.dates.contains(key)))
         let totalSets = exercises.reduce(0) { $0 + max(1, $1.sets.count) }
         let dayLabel = isToday ? "今天" : ClubDates.label(date, format: "M月d日 EEEE")
-        let focusTitle = exercises.isEmpty ? (isPlanRestDay ? "休息日" : "无训练安排") : BojiMagnetTone195.focus(exercises)
+        let focusTitle: String = {
+            if !exercises.isEmpty { return BojiMagnetTone195.focus(exercises) }
+            if let dest = movedDestination {
+                let targetLabel = ClubDates.date(fromKey: dest).map { ClubDates.label($0, format: "M月d日") } ?? dest
+                return "原计划已移至 \(targetLabel)"
+            }
+            return isPlanRestDay ? "休息日" : "无训练安排"
+        }()
+        let isLoopPlan: Bool = {
+            let pattern = plan.version.planPattern ?? ""
+            let firstNote = plan.version.notes?.first ?? ""
+            return (pattern.contains("练") && pattern.contains("休")) || firstNote.contains("天一轮") || (firstNote.contains("练") && firstNote.contains("休"))
+        }()
 
         return BojiCard(padding: BojiDS3.Space.card) {
             VStack(alignment: .leading, spacing: 14) {
@@ -458,7 +535,7 @@ struct BojiPlanBoardView195: View {
                             openFullCycle = true
                         } label: {
                             HStack(spacing: 4) {
-                                Text("第 \(currentWeek)/\(totalWeeks) 周  已练 \(completedCount)/\(totalCount)")
+                                Text(isLoopPlan ? "共 \(plan.version.scopeDates.count) 天  已练 \(completedCount)/\(totalCount)" : "第 \(currentWeek)/\(totalWeeks) 周  已练 \(completedCount)/\(totalCount)")
                                     .font(.footnote.monospacedDigit())
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 9.5, weight: .bold))
@@ -539,7 +616,6 @@ struct BojiPlanBoardView195: View {
                     monthExpanded: $calendarExpanded,
                     cycleTitle: nil,
                     cycleDetail: nil,
-                    openPlan: nil,
                     embedded: true
                 )
 
@@ -578,32 +654,61 @@ struct BojiPlanBoardView195: View {
                     }
 
                     if exercises.isEmpty {
-                        Text(isPlanRestDay
-                             ? (isToday ? "今天是计划休息日，让肌肉充分恢复。" : "这一天是计划休息日，未安排训练。")
-                             : "这一天不在当前计划安排内。")
-                            .font(.subheadline)
-                            .foregroundStyle(BojiColor.textSecondary)
+                        if let dest = movedDestination {
+                            let targetDate = ClubDates.date(fromKey: dest)
+                            Text(isToday ? "今天的计划安排已经挪走，想练也可以随时自由开练。" : "这一天的计划安排已经移到别的日期。")
+                                .font(.subheadline)
+                                .foregroundStyle(BojiColor.textSecondary)
 
-                        HStack(spacing: 10) {
-                            Button {
-                                BojiHaptics.selection()
-                                openFullCycle = true
-                            } label: {
-                                Text("查看全周期")
+                            HStack(spacing: 10) {
+                                if !isPast {
+                                    Button {
+                                        BojiHaptics.light()
+                                        previewDay = ClubTrainingRoute(date: date)
+                                    } label: {
+                                        Text(isToday ? "开始自由训练" : "安排自由训练")
+                                    }
+                                    .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .regular, fillsWidth: true))
+                                }
+                                if let targetDate {
+                                    Button {
+                                        BojiHaptics.selection()
+                                        selectedDate = targetDate
+                                    } label: {
+                                        Text("查看去向")
+                                    }
+                                    .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
+                                }
                             }
-                            .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
+                            .clubGlassGroup(spacing: 10)
+                        } else {
+                            Text(isPlanRestDay
+                                 ? (isToday ? "今天是计划休息日，让肌肉充分恢复。" : "这一天是计划休息日，未安排训练。")
+                                 : "这一天不在当前计划安排内。")
+                                .font(.subheadline)
+                                .foregroundStyle(BojiColor.textSecondary)
 
-                            if !isPast {
+                            HStack(spacing: 10) {
                                 Button {
                                     BojiHaptics.selection()
-                                    editRoute = PlanEditRoute126(plan: plan, date: key)
+                                    openFullCycle = true
                                 } label: {
-                                    Text("加练添加动作")
+                                    Text("查看全周期")
                                 }
                                 .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
+
+                                if !isPast {
+                                    Button {
+                                        BojiHaptics.selection()
+                                        editRoute = PlanEditRoute126(plan: plan, date: key)
+                                    } label: {
+                                        Text("加练添加动作")
+                                    }
+                                    .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
+                                }
                             }
+                            .clubGlassGroup(spacing: 10)
                         }
-                        .clubGlassGroup(spacing: 10)
                     } else {
                         let limit = showAllExercises ? exercises.count : min(4, exercises.count)
                         VStack(spacing: 0) {
@@ -933,7 +1038,7 @@ struct BojiPlanBoardView195: View {
                                             .font(.system(size: 15, weight: .semibold))
                                             .foregroundStyle(BojiColor.textPrimary)
                                             .lineLimit(1)
-                                        Text("\(card.demoPerWeek197) 练/周  \(card.weeks) 周")
+                                        Text("\(card.plan.detectedRhythmShort)  \(card.plan.span215)")
                                             .font(BojiType.metric(13, .regular))
                                             .foregroundStyle(BojiColor.textSecondary)
                                     }
@@ -979,7 +1084,7 @@ struct BojiPlanBoardView195: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(BojiColor.textPrimary)
                                         .lineLimit(1)
-                                    Text("\(pack.sharedPlan.detectedRhythmShort)  \(pack.weeks) 周")
+                                    Text("\(pack.sharedPlan.detectedRhythmShort)  \(pack.sharedPlan.span215)")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(BojiColor.textSecondary)
                                 }
@@ -1117,16 +1222,43 @@ struct BojiPlanBoardView195: View {
 
     // MARK: 操作逻辑
 
-    private func applyVaultPackToCalendar(_ pack: BojiPlanPack197) {
-        let tag = BojiPlanApplier190.planTag(pack.id)
-        store.endOtherPlans195(except: tag)
-        let outcome = BojiPlanApplier190.apply(pack.sharedPlan, id: pack.id, start: Date(), skipBusy: false, store: store)
-        if outcome.trainingDays > 0 {
-            store.recordSquarePlan195(versionID: tag, title: pack.title, start: Date(), weeks: pack.weeks, notes: nil)
-            BojiHaptics.success()
-            BojiToastCenter.shared.show("已将「\(pack.title)」应用到训练日历")
+    private func requestApplyVaultPack(_ pack: BojiPlanPack197) {
+        if !currentPlans.isEmpty {
+            pendingVaultApply = pack
         } else {
-            BojiToastCenter.shared.show("计划包暂无可排动作", kind: .warning)
+            applyVaultPackToCalendar(pack, replaceCurrent: true)
+        }
+    }
+
+    private func applyVaultPackToCalendar(_ pack: BojiPlanPack197, replaceCurrent: Bool) {
+        // BUILD216 #4：优先使用广场源 ID 并生成全新实例 tag，彻底杜绝结束计划后重加变僵尸计划、以及硬编码 replace=false 导致的可用日期不足。
+        let canonicalID = pack.sourceID ?? pack.id
+        let todayStart = ClubDates.calendar.startOfDay(for: Date())
+        if pack.sharedPlan.isLoop {
+            let draft = BojiPlanApplier190.schedule215(pack.sharedPlan, id: canonicalID, start: todayStart, delay: true, replace: replaceCurrent, store: store)
+            let committed = BojiPlanApplier190.commit215WithReason(pack.sharedPlan, id: canonicalID, start: todayStart, schedule: draft, store: store, replaceExisting: replaceCurrent)
+            if committed.ok {
+                BojiHaptics.success()
+                BojiToastCenter.shared.show(replaceCurrent ? "已将「\(pack.title)」应用到日历" : "已按循环加入日历，保留已有安排")
+            } else {
+                BojiToastCenter.shared.show(committed.reason ?? "可用日期不足或排期未保存", kind: .warning)
+            }
+            return
+        }
+        let tag = BojiPlanApplier190.instanceTag(canonicalID)
+        if replaceCurrent {
+            store.endOtherPlans195(except: tag)
+        }
+        let outcome = BojiPlanApplier190.apply(pack.sharedPlan, id: canonicalID, start: todayStart, skipBusy: !replaceCurrent, store: store, versionID: tag)
+        if outcome.trainingDays > 0 {
+            if store.recordSquarePlan195(versionID: tag, title: pack.title, start: todayStart, weeks: pack.weeks, notes: nil) {
+                BojiHaptics.success()
+                BojiToastCenter.shared.show("已将「\(pack.title)」应用到训练日历")
+            } else {
+                BojiToastCenter.shared.show(store.takeMessage(fallback: "排期未能保存，请稍后重试"), kind: .warning)
+            }
+        } else {
+            BojiToastCenter.shared.show(outcome.skipped > 0 ? "所选日期均已有训练安排，请尝试替换当前计划" : "计划包暂无可排动作", kind: .warning)
         }
     }
 
@@ -1142,7 +1274,9 @@ struct BojiPlanBoardView195: View {
             return
         }
         error = nil
-        pendingMove = PendingMove(source: source, target: target, soft: !conflicts.soft.isEmpty)
+        let canSwap = !conflicts.soft.isEmpty && source >= todayKey
+        let canCascade = canSwap && target < source && ClubShiftRules.movableDates(state: store.state, includeToday: true).contains { ClubDates.key($0) > source }
+        pendingMove = PendingMove(source: source, target: target, soft: !conflicts.soft.isEmpty, canSwap: canSwap, canCascade: canCascade)
     }
 
     private var moveTitle: String {
@@ -1157,15 +1291,57 @@ struct BojiPlanBoardView195: View {
         if !m.soft {
             return "将 \(s) 的训练安排调整到 \(t)。"
         }
-        return "\(t) 已有安排，可以选择替换那天安排，或保留两天并顺延。"
+        if m.canSwap {
+            return "\(t) 已有安排，可以选择插入并顺延平移、与 \(s) 对调，或替换那天安排。"
+        }
+        return "\(t) 已有安排，可以选择保留两天并顺延，或替换那天安排。"
     }
 
-    private func executeMove(_ move: PendingMove, replace: Bool) {
+    private func executeMove(_ move: PendingMove, mode: MoveMode) {
         pendingMove = nil
         guard !busy else { return }
         busy = true
         let targetDate = ClubDates.date(fromKey: move.target)
-        let snapshot = [move.source: store.state.days[move.source] ?? DayLog(), move.target: store.state.days[move.target] ?? DayLog()]
+        var proposed: [(String, String)] = [(move.source, move.target)]
+        var replaceTargets: Set<String> = []
+        if move.soft {
+            switch mode {
+            case .insertShift, .insertShiftCascade:
+                guard let plan = PlanMovePlanner.build(
+                    source: move.source,
+                    target: move.target,
+                    strategy: .insertShift,
+                    cascadeAfterSource: mode == .insertShiftCascade,
+                    state: store.state
+                ), !plan.hasHardConflict, plan.softConflicts.isEmpty else {
+                    busy = false
+                    error = "无法安全顺延平移，请选择空闲日期或直接对调两天。"
+                    return
+                }
+                proposed = plan.moves
+                replaceTargets = plan.replaceTargets
+            case .swap:
+                // BUILD216 #4：真正实现双向对调（shiftPlannedSchedule 两阶段写入天然支持 [(A, B), (B, A)] 无覆盖互换）。
+                proposed = [(move.source, move.target), (move.target, move.source)]
+            case .replace:
+                replaceTargets = [move.target]
+            case .push:
+                guard let day = targetDate, let displaced = store.state.days[move.target], !PlanAdoptionRules.isProtected(displaced),
+                      displaced.movedFromDate == nil, displaced.plannedMoveDestination == nil,
+                      displaced.exercises.allSatisfy({ $0.planID != nil && !$0.sets.contains(where: { $0.actualEntered == true }) }),
+                      let next = (1...28).compactMap({ ClubDates.calendar.date(byAdding: .day, value: $0, to: day) }).first(where: { date in
+                          let dest = store.log(for: date)
+                          return ClubDates.key(date) != move.source && dest.exercises.isEmpty && !PlanAdoptionRules.isProtected(dest) && dest.movedFromDate == nil && dest.plannedMoveDestination == nil
+                      }) else { busy = false; error = "无法安全顺延，请选择空闲日期或直接对调两天。"; return }
+                proposed.append((move.target, ClubDates.key(next)))
+            }
+        }
+        let changes215 = proposed
+        var snapshot = [String: DayLog]()
+        for (from, to) in changes215 {
+            snapshot[from] = store.state.days[from] ?? DayLog()
+            snapshot[to] = store.state.days[to] ?? DayLog()
+        }
         let fingerprint = ClubShiftRules.fingerprint(snapshot)
         Task {
             defer { busy = false }
@@ -1181,18 +1357,18 @@ struct BojiPlanBoardView195: View {
                 to: targetDate ?? Date()
             ).day ?? 1
             if store.shiftPlannedSchedule(
-                moves: [(move.source, move.target)],
+                moves: changes215,
                 shiftDays: max(1, abs(delta)),
-                replaceTargets: replace ? [move.target] : [],
+                replaceTargets: replaceTargets,
                 expectedFingerprint: fingerprint,
-                reason: "calendar_move",
+                reason: move.source < todayKey ? "resume_missed" : (mode == .swap ? "calendar_swap" : ((mode == .insertShift || mode == .insertShiftCascade) ? "calendar_insert_shift" : "calendar_move")),
                 allowTodaySource: true
             ) {
                 BojiHaptics.success()
                 if let d = targetDate {
                     selectedDate = d
                 }
-                BojiToastCenter.shared.show("已调整到新日期")
+                BojiToastCenter.shared.show(mode == .swap ? "已对调两天安排" : (mode == .insertShiftCascade ? "已插入并整体顺延后续日历" : (mode == .insertShift ? "已插入并顺延原安排" : "已调整到新日期")))
             } else {
                 error = store.takeMessage(fallback: "未能完成调整，原安排保留。")
             }
@@ -1252,6 +1428,12 @@ struct BojiPlanBoardView195: View {
         if store.managePlan(plan.id, action: action, expectedDays: store.state.days) {
             BojiHaptics.success()
             BojiToastCenter.shared.show("已结束这份计划")
+            // BUILD216 #4：结束广场计划时同步取消服务端跟练标记，避免广场详情页仍错误显示「正在跟练」。
+            if action == "ended", let cardID = BojiPlanApplier190.squareCardID(from: plan.id) {
+                Task {
+                    _ = await BojiSocialAPI189.send(BojiOK189.self, account: account, path: "/plans/\(cardID)/follow", method: "DELETE")
+                }
+            }
         } else {
             error = store.takeMessage(fallback: "操作未完成，请稍后重试。")
         }
@@ -1370,7 +1552,7 @@ struct BojiPlanRescheduleSheet: View {
 
                     if targetKey != sourceKey {
                         Text(targetHasWorkout
-                             ? "\(targetLabel) 已有训练安排，确认后将与 \(sourceLabel) 自动对调。"
+                             ? "\(targetLabel) 已有训练安排，下一步可选择与 \(sourceLabel) 对调、顺延或替换。"
                              : "确认后将移至 \(targetLabel)。")
                             .font(.footnote)
                             .foregroundStyle(BojiColor.textSecondary)
@@ -1391,7 +1573,7 @@ struct BojiPlanRescheduleSheet: View {
             }
             .safeAreaInset(edge: .bottom) {
                 BojiBottomBar(
-                    title: targetHasWorkout ? "确认对调" : "确认调整",
+                    title: targetHasWorkout ? "下一步" : "确认调整",
                     enabled: targetKey != sourceKey
                 ) { EmptyView() } action: {
                     onConfirm(targetKey)
@@ -1472,7 +1654,7 @@ struct BojiPlanPackPreviewSheet: View {
                                 .font(.title3.weight(.semibold))
                                 .foregroundStyle(BojiColor.textPrimary)
                                 .lineLimit(2)
-                            Text("\(current.daysPerWeek) 练/周  \(current.weeks) 周")
+                            Text("\(current.sharedPlan.detectedRhythmShort)  \(current.sharedPlan.span215)")
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(BojiColor.textSecondary)
                             if !current.splitLabel.isEmpty || !current.goal.isEmpty {
@@ -1495,14 +1677,15 @@ struct BojiPlanPackPreviewSheet: View {
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
-                        BojiSectionLabel(title: "每周排班")
+                        let slots215 = current.sharedPlan.isLoop ? current.sharedPlan.effectiveLoopSequence : current.sharedPlan.cycle
+                        BojiSectionLabel(title: current.sharedPlan.isLoop ? "循环安排" : "每周排班")
                         BojiCard(padding: 0) {
                             VStack(spacing: 0) {
-                                ForEach(0..<7, id: \.self) { i in
-                                    let packIdx = pack.sharedPlan.cycle.indices.contains(i) ? pack.sharedPlan.cycle[i] : nil
+                                ForEach(slots215.indices, id: \.self) { i in
+                                    let packIdx = slots215[i]
                                     let dayPack = packIdx.flatMap { pack.sharedPlan.packs.indices.contains($0) ? pack.sharedPlan.packs[$0] : nil }
                                     HStack(spacing: 12) {
-                                        Text(Self.weekdayNames[i])
+                                        Text(current.sharedPlan.isLoop ? "D\(i + 1)" : Self.weekdayNames[i])
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(dayPack != nil ? BojiColor.textPrimary : BojiColor.textTertiary)
                                             .frame(width: 38, alignment: .leading)
@@ -1530,7 +1713,7 @@ struct BojiPlanPackPreviewSheet: View {
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 12)
 
-                                    if i < 6 {
+                                    if i + 1 < slots215.count {
                                         Rectangle()
                                             .fill(hairline)
                                             .frame(height: 1 / UIScreen.main.scale)

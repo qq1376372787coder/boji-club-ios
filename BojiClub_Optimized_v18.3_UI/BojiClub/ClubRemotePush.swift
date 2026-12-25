@@ -42,7 +42,7 @@ import UIKit
         if authorized && !requested { requested = true; UIApplication.shared.registerForRemoteNotifications() }
         let enabled = authorized && ai.routingConsentGranted && (notifications.dailyReportEnabled || notifications.weeklyReviewEnabled)
         if enabled && token == nil { return }
-        // BUILD191 #6：带上日报 / 周报钟点，服务器在这个钟点起 3 小时内推送报告不受免打扰拦截（23:00 日报当晚就能收到）。
+        // BUILD191 #6：带上日报 / 周报钟点，服务器在这个钟点起 所选小时内推送报告不受免打扰拦截（23:00 日报当晚就能收到）。
         struct Preferences: Encodable { let enabled: Bool; let daily: Bool; let weekly: Bool; let quiet: Bool; let quiet_start: Int; let quiet_end: Int; let zone: String; let report_hour: Int; let weekly_hour: Int }
         struct Registration: Encodable { let device_id: String; let token: String; let environment: String; let preferences: Preferences }
         let pushEnvironment = (Bundle.main.object(forInfoDictionaryKey: "BojiAPNSEnvironment") as? String) ?? "production"

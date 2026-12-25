@@ -84,7 +84,8 @@ struct GeneratePlanView: View {
 
     @State private var planningProfile = MemberProfile()
     @State private var planDays = 7
-    @State private var scheduleMode: String = "weekdays" // "weekdays" | "cycle"
+    /// BUILD216 #9：AI 生成计划默认也优先展示「练几休几」，与自编计划保持一致。
+    @State private var scheduleMode: String = "cycle" // "cycle" | "weekdays"
     @State private var selectedWeekdays: Set<Int> = [1, 3, 5]
     @State private var homeWeekdays: Set<Int> = []
     @State private var cycleTrainDays: Int = 2
@@ -136,6 +137,9 @@ struct GeneratePlanView: View {
     @State private var suppressPlanDaysRematch = false
     /// BUILD184 #5：等待页右上角「重新设置」——只有用户自己点了才回设置页。
     @State private var reconfiguring = false
+    /// BUILD214 #7：这次打开页面后用户看过 / 改过条件没有。没有时点「生成计划」先弹一层确认，避免没看条件就生成。
+    @State private var conditionsReviewed = false
+    @State private var showGenerateCheck = false
 
     private var job: AILocalJob? { ai.job(jobID) }
     /// BUILD184 #5：明确的四种页面状态。
@@ -394,11 +398,12 @@ struct GeneratePlanView: View {
             let days = selectedWeekdays.sorted().compactMap { (1...7).contains($0) ? Self.weekdayShort[$0 - 1] : nil }.joined()
             return "练 \(max(1, selectedWeekdays.count)) 天" + (days.isEmpty ? "" : "  " + days)
         case .venue:
-            return planningProfile.venue.isEmpty ? "健身房" : planningProfile.venue
+            // BUILD214 #7：没选过的不替用户填，提醒点一下（生成时仍按健身房）。
+            return planningProfile.venue.isEmpty ? "未选（健身房）" : planningProfile.venue
         case .experience:
             return MemberProfile.normalizedExperience(planningProfile.experience)
         case .focus:
-            return planningProfile.focus.isEmpty ? "全身均衡" : planningProfile.focus
+            return planningProfile.focus.isEmpty ? "未选（全身均衡）" : planningProfile.focus
         case .start:
             return ClubDates.label(planStartDate, format: "M月d日")
         }
@@ -455,7 +460,7 @@ struct GeneratePlanView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 4)
                         }
-                        if hasFailure, let fallbackPlanJobID, let fallbackPlanPreview {
+                        if hasFailure || reconfiguring, let fallbackPlanJobID, let fallbackPlanPreview {
                             // 失败原因和重试已经放到顶部；这里只保留「返回上次方案」。
                             Button("返回上次方案") {
                                 jobID = fallbackPlanJobID
@@ -481,6 +486,11 @@ struct GeneratePlanView: View {
         }
         .background(Color.appBackground.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) { planGenerateBar }
+        .sheet(isPresented: $showGenerateCheck) {
+            generateCheckSheet
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
         .task {
             // 还没选目标时，第一行自动打开。
             try? await Task.sleep(for: .milliseconds(250))
@@ -488,6 +498,113 @@ struct GeneratePlanView: View {
                 withAnimation(BojiDS3.Motion.spring(false)) { editingToken = .goal }
             }
         }
+    }
+
+    // MARK: BUILD214 #7：生成前确认
+
+    /// 只放最影响结果的三项（目标 / 每周几天 / 在哪练），大字、点哪项就回去改哪项；其余三项收成一行小字。
+    private var generateCheckSheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("按这些生成？")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                Text("这三项最影响排出来的计划，点一项可以回去改。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(BojiColor.textSecondary)
+            }
+            VStack(spacing: 0) {
+                checkRow(.goal, title: "目标")
+                Rectangle().fill(BojiColor.listDivider).frame(height: ListMetrics.hairline)
+                checkRow(.days, title: "每周")
+                Rectangle().fill(BojiColor.listDivider).frame(height: ListMetrics.hairline)
+                checkRow(.venue, title: "在哪练")
+            }
+            .padding(.horizontal, 16)
+            .bojiDS3Card()
+            Text("经验 \(tokenValue(.experience))，重点 \(tokenValue(.focus))，\(tokenValue(.start))起")
+                .font(.system(size: 12))
+                .foregroundStyle(BojiColor.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            HStack(spacing: 10) {
+                Button("再改改") {
+                    conditionsReviewed = true
+                    showGenerateCheck = false
+                }
+                .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .large, fillsWidth: true))
+                Button("就按这个生成") {
+                    conditionsReviewed = true
+                    showGenerateCheck = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { submit() }
+                }
+                .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .large, fillsWidth: true))
+                .disabled(planningProfile.goal.isEmpty)
+            }
+        }
+        .padding(20)
+        .background(Color.appBackground.ignoresSafeArea())
+    }
+
+    private func checkRow(_ token: PlanToken, title: String) -> some View {
+        Button {
+            BojiHaptics.selection()
+            conditionsReviewed = true
+            showGenerateCheck = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                withAnimation(BojiDS3.Motion.spring(false)) { editingToken = token }
+            }
+        } label: {
+            HStack {
+                Text(title)
+                    .font(.system(size: 14))
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .frame(width: 56, alignment: .leading)
+                Text(tokenValue(token))
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 6)
+                Text("改").font(.system(size: 13, weight: .semibold)).foregroundStyle(BojiColor.textTertiary)
+            }
+            .frame(minHeight: 56)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.bojiTap)
+    }
+
+    /// 结果页顶部一行：按什么条件生成的，可以直接改条件重新生成。
+    private var resultConditionsLine: some View {
+        HStack(spacing: 8) {
+            let submitted = job?.request.payload["profile"]?.object
+            let goal = submitted?["goal"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? tokenValue(.goal)
+            let venue = submitted?["venue"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? (planningProfile.venue.isEmpty ? "健身房" : planningProfile.venue)
+            Text("按：" + [goal, tokenValue(.days), venue].joined(separator: "、"))
+                .font(.system(size: 13))
+                .foregroundStyle(BojiColor.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 6)
+            if !alreadyApplied {
+                Button("改条件重新生成") {
+                    BojiHaptics.selection()
+                    if let preview, let jobID {
+                        fallbackPlanPreview = preview
+                        fallbackPlanJobID = jobID
+                    }
+                    conditionsReviewed = true
+                    withAnimation(.smooth(duration: 0.3)) {
+                        preview = nil
+                        reconfiguring = true
+                    }
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(BojiColor.textPrimary)
+                .buttonStyle(.bojiTap)
+            }
+        }
+        .padding(.horizontal, 4)
     }
 
     private var recipeCard: some View {
@@ -507,6 +624,7 @@ struct GeneratePlanView: View {
     private func toggleToken(_ token: PlanToken) {
         BojiHaptics.selection()
         quickPathActive = false
+        conditionsReviewed = true
         withAnimation(BojiDS3.Motion.spring(false)) {
             editingToken = editingToken == token ? nil : token
         }
@@ -520,7 +638,10 @@ struct GeneratePlanView: View {
 
     private func recipeRow(_ token: PlanToken) -> some View {
         let open = editingToken == token
-        let placeholder = token == .goal && planningProfile.goal.isEmpty
+        // BUILD214 #7：没选过的行（目标 / 场地 / 重点）都显示成灰字，提醒点一下。
+        let placeholder = (token == .goal && planningProfile.goal.isEmpty)
+            || (token == .venue && planningProfile.venue.isEmpty)
+            || (token == .focus && planningProfile.focus.isEmpty)
         return VStack(alignment: .leading, spacing: 0) {
             Button {
                 toggleToken(token)
@@ -611,8 +732,7 @@ struct GeneratePlanView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
-                    .background(on ? BojiColor.textPrimary : Color.primary.opacity(0.05),
-                                in: RoundedRectangle(cornerRadius: BojiDS3.Radius.row, style: .continuous))
+                    .modifier(BojiPlanTileGlassChrome(selected: on))
                     .contentShape(RoundedRectangle(cornerRadius: BojiDS3.Radius.row, style: .continuous))
                 }
                 .buttonStyle(.bojiTap)
@@ -670,7 +790,9 @@ struct GeneratePlanView: View {
                 returnToReviewAfterEdit = false
                 summaryExpanded = false
                 withAnimation(BojiDS3.Motion.spring(false)) { editingToken = nil }
-                submit()
+                // BUILD214 #7：档案填过时六行一进来就是满的，用户常常不看就点生成，结果和想要的不一样。
+                // 这次打开页面还没看过 / 改过任何一行时，先弹一层只放三项关键条件的确认。
+                if conditionsReviewed { submit() } else { showGenerateCheck = true }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkles")
@@ -903,7 +1025,7 @@ struct GeneratePlanView: View {
         VStack(alignment: .leading, spacing: 18) {
             BojiPlanChoiceBar(
                 selection: $scheduleMode,
-                options: [("weekdays", "固定星期几"), ("cycle", "练几休几")]
+                options: [("cycle", "练几休几"), ("weekdays", "固定星期几")]
             )
             .bojiOnChange(of: scheduleMode) { _, newMode in
                 if newMode == "cycle" {
@@ -1786,11 +1908,8 @@ struct GeneratePlanView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
-                            .foregroundStyle(isHome ? BojiColor.emerald : BojiColor.brandAccent)
-                            .background(
-                                isHome ? BojiColor.emerald.opacity(0.14) : BojiColor.brandAccent.opacity(0.12),
-                                in: Capsule()
-                            )
+                            .foregroundStyle(isHome ? BojiColor.invertedInk : BojiColor.textPrimary)
+                            .bojiModeGlassChip(selected: isHome)
                         }
                         .buttonStyle(.bojiTap)
                     }
@@ -1831,45 +1950,56 @@ struct GeneratePlanView: View {
             ("排队等待 AI", paused ? (isServiceWait ? "服务端响应较慢，可随时点下方立即重试" : "网络恢复后自动继续，资料已保留") : "高峰时可能需要多等一会儿，资料已保留"),
             ("编排动作、组数与恢复节奏", "从动作库匹配器械，平衡每周负荷")
         ]
-        return VStack(spacing: 22) {
-            Spacer()
-            if ai.requiresRoutingConsent { AIRoutingConsentView() }
+        return ZStack {
+            BojiBrandMosaicStage(mode: .ai, appeared: true, paused: paused)
+                .ignoresSafeArea()
 
-            // BUILD169：原来用每 2.4 秒才刷新一次的时间轴，圆环每 2.4 秒跳 120° 后停住（一卡一卡），
-            // 三个步骤也是按时间轮播的假进度，到第 3 步又跳回第 1 步。
-            // 现在：圆环逐帧连续旋转；步骤按任务真实状态推进，只前进不倒退。
-            let stage = PlanWaitStage.from(status: job?.status)
             VStack(spacing: 20) {
-                // BUILD182 #17：转圈换成「计划格子从第一周开始一格一格填色」，填满一轮再从头来，直到结果回来。
-                B182PlanGridPreview(pattern: planDayPattern, filled: waitingFill)
-                    .saturation(paused ? 0 : 1)
-                    .opacity(paused ? 0.55 : 1)
-                    .animation(.smooth(duration: 0.35), value: paused)
-                    .padding(16)
-                    .b180Card(RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: false)
-                    .task(id: paused) {
-                        // 暂停时格子停住，不再填色。
-                        guard !paused else { return }
-                        let total = max(1, planDayPattern.count)
-                        while !Task.isCancelled {
-                            try? await Task.sleep(for: .milliseconds(140))
-                            waitingFill = waitingFill >= total ? 0 : waitingFill + 1
+                Spacer()
+                if ai.requiresRoutingConsent { AIRoutingConsentView() }
+
+                let stage = PlanWaitStage.from(status: job?.status)
+                VStack(spacing: 18) {
+                    HStack(spacing: 6) {
+                        Image(systemName: paused ? "pause.circle.fill" : "sparkles")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(paused ? BojiColor.textTertiary : BojiColor.logoRibbon)
+                        Text(paused ? "等待恢复连接" : "AI 周期编排中")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .bojiControlGlass(in: Capsule())
+
+                    // 计划格子从第一周开始逐格点亮，浮在原生液态玻璃卡上折射底层 AI 像素光阵
+                    B182PlanGridPreview(pattern: planDayPattern, filled: waitingFill)
+                        .saturation(paused ? 0 : 1)
+                        .opacity(paused ? 0.55 : 1)
+                        .animation(.bojiFluid, value: paused)
+                        .padding(16)
+                        .bojiNativeGlassCard(radius: 22, lightTint: 0.54, darkTint: 0.34)
+                        .task(id: paused) {
+                            guard !paused else { return }
+                            let total = max(1, planDayPattern.count)
+                            while !Task.isCancelled {
+                                try? await Task.sleep(for: .milliseconds(140))
+                                waitingFill = waitingFill >= total ? 0 : waitingFill + 1
+                            }
                         }
+
+                    VStack(spacing: 6) {
+                        Text(paused ? (isServiceWait ? "AI 排队或响应超时" : "网络恢复后自动继续") : "正在排计划")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .contentTransition(.opacity)
+                        Text(paused ? pausedMessage : waitingMessage)
+                            .font(.caption)
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .contentTransition(.opacity)
                     }
 
-                VStack(spacing: 6) {
-                    Text(paused ? (isServiceWait ? "AI 排队或响应超时" : "网络恢复后自动继续") : "正在排计划")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(BojiColor.textPrimary)
-                        .contentTransition(.opacity)
-                    Text(paused ? pausedMessage : waitingMessage)
-                        .font(.caption)
-                        .foregroundStyle(BojiColor.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .contentTransition(.opacity)
-                }
-
-                BojiGlassCard(radius: 20, padding: 14) {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(Array(steps.enumerated()), id: \.offset) { idx, item in
                             let active = idx == stage
@@ -1907,38 +2037,35 @@ struct GeneratePlanView: View {
                             }
                         }
                     }
-                    .animation(.smooth(duration: 0.35), value: stage)
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .bojiNativeGlassCard(radius: 22, lightTint: 0.56, darkTint: 0.36)
+                    .animation(.bojiFluid, value: stage)
                 }
-                .padding(.horizontal, 6)
-            }
 
-            Spacer()
-            VStack(spacing: 10) {
-                if paused, let job {
-                    Button {
-                        BojiHaptics.tick()
-                        retryOriginal(job)
-                    } label: {
-                        Text("现在重试")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 46)
+                Spacer()
+                VStack(spacing: 10) {
+                    if paused, let job {
+                        Button {
+                            BojiHaptics.tick()
+                            retryOriginal(job)
+                        } label: {
+                            Text("现在重试")
+                        }
+                        .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .regular, fillsWidth: true))
                     }
-                    .buttonStyle(BojiButtonStyle(kind: .primary))
+                    Button {
+                        if let jobID { onDeferred?(jobID) }
+                        dismiss()
+                    } label: {
+                        Text(paused ? "先关掉，恢复后在训练页查看" : "后台生成，稍后在训练页查看")
+                    }
+                    .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
                 }
-                Button {
-                    if let jobID { onDeferred?(jobID) }
-                    dismiss()
-                } label: {
-                    Text(paused ? "先关掉，恢复后在训练页查看" : "后台生成，稍后在训练页查看")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                }
-                .buttonStyle(BojiButtonStyle(kind: .secondary))
+                .padding(.bottom, 12)
             }
-            .padding(.bottom, 12)
+            .padding(.horizontal, 18)
         }
-        .padding(.horizontal, 18)
-        .background(Color.appBackground.ignoresSafeArea())
     }
 
     private var pausedMessage: String {
@@ -2008,6 +2135,7 @@ struct GeneratePlanView: View {
     private func previewContent(_ result: AIResult) -> some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
+                resultConditionsLine
                 planSummary(result)
                 // #6：AI 生成计划的预览页也要有模型署名（原来只有附带「安排说明」时卡片里才有）。
                 if !(result.explanation?.version == 1) {
@@ -3153,26 +3281,42 @@ struct ParsePlanView: View {
     }
 
     private var waitingView: some View {
-        VStack(spacing: 24) {
-            Spacer()
-            AIProcessingMark()
-            VStack(spacing: 8) {
-                Text("正在整理你的计划")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(BojiColor.textPrimary)
-                Text("正在分析文字中的动作、组数与训练日")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+        ZStack {
+            BojiBrandMosaicStage(mode: .ai, appeared: true)
+                .ignoresSafeArea()
+
+            VStack(spacing: 20) {
+                Spacer()
+                VStack(spacing: 16) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundStyle(BojiColor.logoRibbon)
+                        .frame(width: 64, height: 64)
+                        .bojiControlGlass(in: RoundedRectangle(cornerRadius: BojiDS3.Radius.row, style: .continuous))
+                    VStack(spacing: 6) {
+                        Text("正在整理你的计划")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Text("正在分析文字中的动作、组数与训练日")
+                            .font(.footnote)
+                            .foregroundStyle(BojiColor.textSecondary)
+                    }
+                    ClubWaitBar(tint: BojiColor.logoRibbon)
+                        .frame(maxWidth: 180)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity)
+                .bojiNativeGlassCard(radius: 27, lightTint: 0.56, darkTint: 0.36)
+                Spacer()
+                Button("后台处理，稍后查看") {
+                    if let jobID { onDeferred?(jobID) }
+                    dismiss()
+                }
+                .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
+                .padding(.bottom, 20)
             }
-            Spacer()
-            Button("稍后查看") {
-                if let jobID { onDeferred?(jobID) }
-                dismiss()
-            }
-            .buttonStyle(.bordered)
-            .padding(.bottom, 20)
+            .padding(.horizontal, 20)
         }
-        .padding()
     }
 
     private func previewContent(_ result: AIResult) -> some View {
@@ -4339,7 +4483,7 @@ struct PlanWaitSpinner: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion || scenePhase != .active)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let angle = (t.truncatingRemainder(dividingBy: 1.4) / 1.4) * 360
             let breathe = 0.5 + 0.5 * sin(t * 2.2)

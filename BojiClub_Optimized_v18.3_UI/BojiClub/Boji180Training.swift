@@ -61,8 +61,15 @@ struct B180ReorderableStack<Content: View>: View {
 
     private var order: [String] { working ?? ids }
     private var swapAnimation: Animation? { reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82) }
+    private static var space: String { "b180.stack" }
 
     private var frames: [String: CGRect] { box.frames }
+    private var localFingerY: CGFloat {
+        if let container = box.containerView, let window = container.window {
+            return container.convert(CGPoint(x: 0, y: fingerY), from: window).y
+        }
+        return fingerY - box.origin.y
+    }
 
     var body: some View {
         let _ = layoutTick
@@ -73,8 +80,9 @@ struct B180ReorderableStack<Content: View>: View {
                     .scaleEffect(isDragging ? 1.03 : 1)
                     .shadow(color: Color.black.opacity(isDragging ? 0.18 : 0), radius: isDragging ? 22 : 0, y: isDragging ? 12 : 0)
                     .offset(y: isDragging ? dragOffset(for: id) : 0)
-                    // 位置要量「布局槽位」，所以挂在 offset / scale 之后（不跟着位移走）。
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                    // 位置改用容器局部坐标：平时竖向滚动零 120Hz 全局坐标回调。
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
+                        guard frame.width > 0, frame.height > 0 else { return }
                         box.frames[id] = frame
                         if draggingID != nil {
                             layoutTick &+= 1
@@ -93,6 +101,8 @@ struct B180ReorderableStack<Content: View>: View {
                     .accessibilityAction(named: "下移一位") { step(id, by: 1) }
             }
         }
+        .coordinateSpace(name: Self.space)
+        .background(B180ContainerAnchorView(box: box))
         .preference(key: B180ReorderingKey.self, value: draggingID != nil)
         .bojiOnChange(of: ids) { _, _ in
             if draggingID == nil { working = nil }
@@ -104,7 +114,7 @@ struct B180ReorderableStack<Content: View>: View {
 
     private func dragOffset(for id: String) -> CGFloat {
         guard let grab = grabDY, let frame = frames[id] else { return 0 }
-        return (fingerY - grab) - frame.minY
+        return (localFingerY - grab) - frame.minY
     }
 
     private func begin(_ id: String, at point: CGPoint?) {
@@ -113,7 +123,7 @@ struct B180ReorderableStack<Content: View>: View {
         working = ids
         if let point {
             fingerY = point.y
-            grabDY = frames[id].map { point.y - $0.minY }
+            grabDY = frames[id].map { localFingerY - $0.minY }
         } else {
             grabDY = nil
         }
@@ -124,8 +134,8 @@ struct B180ReorderableStack<Content: View>: View {
 
     private func move(_ id: String, to point: CGPoint) {
         guard draggingID == id else { return }
-        if grabDY == nil, let frame = frames[id] { grabDY = point.y - frame.minY }
         fingerY = point.y
+        if grabDY == nil, let frame = frames[id] { grabDY = localFingerY - frame.minY }
         updateTarget()
         updateAutoScroll()
     }
@@ -135,7 +145,7 @@ struct B180ReorderableStack<Content: View>: View {
         guard let dragged = draggingID, let grab = grabDY, var list = working,
               let height = frames[dragged]?.height,
               let current = list.firstIndex(of: dragged) else { return }
-        let center = fingerY - grab + height / 2
+        let center = localFingerY - grab + height / 2
         var target = 0
         for other in list where other != dragged {
             if let frame = frames[other], frame.midY < center { target += 1 }

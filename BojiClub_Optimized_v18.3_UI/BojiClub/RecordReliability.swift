@@ -40,16 +40,16 @@ enum LocalRecoveryTransaction {
     }
     static func commit(_ checkpoint: Data, accountID: Int, recordURL: URL) throws {
         let folder = recordURL.deletingLastPathComponent().appendingPathComponent("recovery-\(accountID)-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         for source in [recordURL, recordURL.appendingPathExtension("journal")] where FileManager.default.fileExists(atPath: source.path) {
             let destination = folder.appendingPathComponent(source.lastPathComponent)
             try FileManager.default.copyItem(at: source, to: destination)
-            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: destination.path)
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: destination.path)
         }
         // The marker is durable before either original is changed. If power is
         // lost midway, the next launch completes the user's accepted recovery.
         let marker = recordURL.appendingPathExtension("recovery-pending")
-        try JSONEncoder().encode(Pending(accountID: accountID, checkpoint: checkpoint)).write(to: marker, options: [.atomic, .completeFileProtection])
+        try JSONEncoder().encode(Pending(accountID: accountID, checkpoint: checkpoint)).write(to: marker, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         try finishPending(accountID: accountID, recordURL: recordURL)
     }
     static func finishPending(accountID: Int, recordURL: URL) throws {
@@ -57,8 +57,8 @@ enum LocalRecoveryTransaction {
         guard FileManager.default.fileExists(atPath: marker.path) else { return }
         let pending = try JSONDecoder().decode(Pending.self, from: Data(contentsOf: marker))
         guard pending.accountID == accountID else { throw CocoaError(.fileReadNoPermission) }
-        try pending.checkpoint.write(to: recordURL, options: [.atomic, .completeFileProtection])
-        try Data().write(to: recordURL.appendingPathExtension("journal"), options: [.atomic, .completeFileProtection])
+        try pending.checkpoint.write(to: recordURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try Data().write(to: recordURL.appendingPathExtension("journal"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         try FileManager.default.removeItem(at: marker)
     }
 }

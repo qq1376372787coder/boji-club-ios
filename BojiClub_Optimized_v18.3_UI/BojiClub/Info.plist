@@ -50,9 +50,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>拍摄训练分享照片、你主动选择发送的照片，或用于饮食记录和自愿的身体记录；发送或保存前会由你核对。</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>读取你允许共享的身体测量、步数、静息与活动热量、锻炼时长、心率与恢复（HRV/静息心率/VO₂max/血氧）、呼吸、睡眠分期及运动记录，用于身体与训练看板；仅在你开启云端 AI 后，步数、睡眠时长、活动能量、心率、静息心率和身体指标的汇总才会用于日报和周报分析。</string>
+	<string>开启饮水读取后，在本机显示其他来源的饮水量。读取你允许共享的身体测量、步数、静息与活动热量、锻炼时长、心率与恢复（HRV/静息心率/VO₂max/血氧）、呼吸、睡眠分期及运动记录，用于身体与训练看板；仅在你开启云端 AI 后，步数、睡眠时长、活动能量、心率、静息心率和身体指标的汇总才会用于日报和周报分析。</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>在你开启训练写入后，把已保存训练的类型、开始和结束时间、距离写入 Apple 健康；没有手表等设备实测时，写入按体重和训练时长估算的活动能量并标注为估算。在你开启“手动记录写入”后，把你手动记录的体重、体脂率和腰围写入 Apple 健康。不会写入心率或组次。</string>
+	<string>开启饮水写入后，将手动登记的饮水量和时间同步至 Apple 健康。在你开启训练写入后，把已保存训练的类型、开始和结束时间、距离写入 Apple 健康；没有手表等设备实测时，写入按体重和训练时长估算的活动能量并标注为估算。在你开启“手动记录写入”后，把你手动记录的体重、体脂率和腰围写入 Apple 健康。不会写入心率或组次。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>在户外跑步期间记录 GPS 运动轨迹、实时距离、配速与海拔爬升，用于生成跑步实况与路线回顾；定位仅在你主动开始户外跑步时采集。</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -105,5 +105,18 @@
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>117.50.119.49</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<false/>
+				<key>NSExceptionMinimumTLSVersion</key>
+				<string>TLSv1.2</string>
+			</dict>
+		</dict>
+	</dict>
 </dict>
 </plist>

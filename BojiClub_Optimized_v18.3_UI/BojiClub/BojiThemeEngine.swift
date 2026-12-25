@@ -463,7 +463,7 @@ enum BojiObservationCopy {
 
     static func dailySummaryLine(enabled: Bool, hour: Int) -> String {
         let safeHour = min(23, max(0, hour))
-        if enabled { return "每晚 \(safeHour):00 自动生成今日总结" }
+        if enabled { return "\((6...10).contains(safeHour) ? "次日" : "当天") \(safeHour):00 自动生成总结" }
         return "手动总结，随时回顾训练与饮食"
     }
 
@@ -475,7 +475,7 @@ enum BojiObservationCopy {
     }
 
     static func statusCapsule(dailyEnabled: Bool, dailyHour: Int, dimensionCount: Int) -> String {
-        if dailyEnabled { return "自动总结已开启（每晚 \(min(23, max(0, dailyHour))):00）" }
+        if dailyEnabled { return "自动总结已开启（每天 \(min(23, max(0, dailyHour))):00）" }
         return "已同步 \(dimensionCount) 项健康与训练维度"
     }
 
@@ -605,18 +605,30 @@ enum BojiCardioMath {
     static func matchingWorkout(_ workouts: [DeviceWorkout], exerciseName: String) -> DeviceWorkout? {
         let name = exerciseName
         let tokens: [String]
-        if name.contains("爬") || name.contains("楼") || name.contains("登山") {
+        if name.contains("爬坡") {
+            tokens = ["walking", "running", "爬坡", "步行", "跑"]
+        } else if name.contains("楼梯") || name.contains("爬楼") || name.contains("登山机") || (name.contains("登山") && !name.contains("跑")) {
             tokens = ["stairs", "爬", "楼"]
+        } else if name.contains("椭圆") {
+            tokens = ["elliptical", "椭圆"]
         } else if name.contains("骑") || name.contains("单车") {
             tokens = ["cycling", "骑"]
         } else if name.contains("划船") {
             tokens = ["rowing", "划船"]
+        } else if name.contains("滑雪") || name.lowercased().contains("ski") {
+            tokens = ["skiing", "滑雪", "mixedCardio", "有氧"]
         } else if name.contains("跳绳") {
             tokens = ["jumpRope", "跳绳"]
-        } else if name.contains("步行") || name.contains("徒步") {
-            tokens = ["walking", "hiking", "步行", "徒步"]
-        } else {
+        } else if name.contains("泳") {
+            tokens = ["swimming", "泳"]
+        } else if name.contains("操") || name.contains("舞") {
+            tokens = ["dance", "操", "舞", "mixedCardio"]
+        } else if name.contains("步行") || name.contains("快走") || name.contains("健走") || name.contains("徒步") {
+            tokens = ["walking", "hiking", "步行", "快走", "徒步"]
+        } else if name.contains("跑步") || name.contains("跑台") || name.contains("慢跑") || name.contains("室内跑") || name.contains("户外跑") {
             tokens = ["running", "跑"]
+        } else {
+            tokens = ["mixedCardio", "interval", "skiing", "rowing", "elliptical", "cycling", "walking", "running", "swimming", "stairs", "jumpRope", "dance", "有氧", "间歇"]
         }
         return workouts.first { workout in
             tokens.contains { token in
@@ -745,7 +757,7 @@ enum BojiPlanPackEngine {
 
     /// 旧版官方训练包名字（用于无损升级老用户尚未改动的官方预设；用户自己复制改名的不动）。
     static let legacyPresetTitles: Set<String> = [
-        "推 · 胸肩三头", "拉 · 背与二头", "腿 · 股四与臀腿后侧", "新手全身 · 器械与哑铃", "居家 · 一对哑铃",
+        "推日 胸肩三头", "拉日 背与二头", "腿日 股四与臀腿后侧", "新手全身 器械与哑铃", "居家 一对哑铃",
         "胸肩三头推", "背与二头拉", "股四与臀腿后侧", "新手全身"
     ]
 
@@ -1192,6 +1204,7 @@ struct BojiCardioWorkoutCard: View {
     @State private var showFullCockpit = false
     /// BUILD199：这段有氧是手表自己发起、正在由手表记录的那一场时，卡片改成手表的实时镜像。
     @ObservedObject private var watchLive = WatchLiveWorkoutCoordinator.shared
+    @ObservedObject private var cardioEngine = BojiCardioEngine.shared
     @State private var confirmWatchEnd = false
 
     private enum CardioField: String, Identifiable {
@@ -1209,7 +1222,7 @@ struct BojiCardioWorkoutCard: View {
 
     private var target: TrainingSet? { exercise.sets.first }
     private var completedSets: [TrainingSet] { exercise.sets.filter(\.validCompletion) }
-    private var isStairs: Bool { exercise.displayName.contains("楼") }
+    private var isStairs: Bool { BojiCardioMachineKind.infer(from: exercise.displayName) == .stairClimber }
     private var isCompleted: Bool { !completedSets.isEmpty }
     private var isInMixedStrengthSession: Bool {
         store.log(for: date).trainingLog.exercises.contains { !$0.isCardioExercise }
@@ -1244,6 +1257,7 @@ struct BojiCardioWorkoutCard: View {
 
     private var watchMirror: some View {
         let machine = BojiCardioMachineKind.infer(from: exercise.displayName)
+        let displayTitle = machine.displayTitle(forExerciseName: exercise.displayName)
         let fresh = watchLive.isTelemetryFresh
         let status: String = watchSyncingResult ? "手表已结束" : (watchLive.isPaused ? "手表已暂停" : (fresh ? "Apple Watch 正在记录" : "正在连接 Apple Watch…"))
         let statusTint: Color = watchLive.isPaused ? .orange : (fresh || watchSyncingResult ? BojiColor.emerald : BojiColor.textSecondary)
@@ -1258,7 +1272,7 @@ struct BojiCardioWorkoutCard: View {
                     Text(status)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(statusTint)
-                    Text(machine.title)
+                    Text(displayTitle)
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(BojiColor.textPrimary)
                 }
@@ -1289,27 +1303,38 @@ struct BojiCardioWorkoutCard: View {
                         watchStat("距离", String(format: "%.2f", watchLive.distanceKM), "公里")
                     }
                 }
-                HStack(spacing: 8) {
+                if cardioEngine.ledByWatch(sessionID: exercise.workoutSessionID) {
+                    // BUILD213 #4：这一场已经接到有氧页面（坡度 / 速度 / 爬升都在那里），这里只做入口。
                     Button {
                         BojiHaptics.selection()
-                        watchLive.requestPause(!watchLive.isPaused)
+                        cardioEngine.restoreCockpit()
                     } label: {
-                        Label(watchLive.isPaused ? "继续" : "暂停", systemImage: watchLive.isPaused ? "play.fill" : "pause.fill")
-                    }
-                    .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
-                    Button {
-                        confirmWatchEnd = true
-                    } label: {
-                        Label("结束", systemImage: "stop.fill")
+                        Label("进行中，打开有氧页面", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                     .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .regular, fillsWidth: true))
+                } else {
+                    HStack(spacing: 8) {
+                        Button {
+                            BojiHaptics.selection()
+                            watchLive.requestPause(!watchLive.isPaused)
+                        } label: {
+                            Label(watchLive.isPaused ? "继续" : "暂停", systemImage: watchLive.isPaused ? "play.fill" : "pause.fill")
+                        }
+                        .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
+                        Button {
+                            confirmWatchEnd = true
+                        } label: {
+                            Label("结束", systemImage: "stop.fill")
+                        }
+                        .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .regular, fillsWidth: true))
+                    }
                 }
                 Text("由 Apple Watch 计时和测心率，结束后自动记入这里。")
                     .font(.system(size: 12))
                     .foregroundStyle(BojiColor.textTertiary)
             }
         }
-        .alert("结束这段\(machine.title)？", isPresented: $confirmWatchEnd) {
+        .alert("结束这段\(displayTitle)？", isPresented: $confirmWatchEnd) {
             Button("结束并保存") { watchLive.requestEnd() }
             Button("继续训练", role: .cancel) {}
         } message: {
@@ -1344,6 +1369,7 @@ struct BojiCardioWorkoutCard: View {
     @ViewBuilder private var standardBody: some View {
         let seconds = displaySeconds(at: Date())
         let machine = BojiCardioMachineKind.infer(from: exercise.displayName)
+        let displayTitle = machine.displayTitle(forExerciseName: exercise.displayName)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: machine.symbol)
@@ -1370,7 +1396,7 @@ struct BojiCardioWorkoutCard: View {
 
             if watchLedStrength {
                 // BUILD199：手表正在记录这场训练：这段有氧在手表上开始 / 完成，手机不再另开一个计时器。
-                Label("手表正在记录这场训练，请在手表上开始 / 完成这段\(machine.title)", systemImage: "applewatch")
+                Label("手表正在记录这场训练，请在手表上开始 / 完成这段\(displayTitle)", systemImage: "applewatch")
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(BojiColor.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1381,14 +1407,16 @@ struct BojiCardioWorkoutCard: View {
                     NotificationCenter.default.post(name: .bojiCardioBlockStarted, object: nil)
                     showFullCockpit = true
                 } label: {
-                    Label(isCompleted ? "再练一段" : "开始\(machine.title)", systemImage: "play.fill")
+                    Label(isCompleted ? "再练一段" : "开始\(displayTitle)", systemImage: "play.fill")
                 }
                 .buttonStyle(BojiCanonicalButtonStyle(kind: isCompleted ? .secondary : .primary, size: .regular, fillsWidth: true))
                 .fullScreenCover(isPresented: $showFullCockpit) {
                     BojiCardioSessionSheet(
                         initialMachine: machine,
                         date: date,
-                        targetExerciseID: exercise.id
+                        targetExerciseID: exercise.id,
+                        exerciseTitle: machine == .general ? exercise.displayName : nil,
+                        initialTargetMinutes: plannedMinutes ?? 0
                     )
                 }
             }
@@ -1400,11 +1428,18 @@ struct BojiCardioWorkoutCard: View {
                         let initial = seconds > 0 ? max(1, seconds / 60) : (plannedMinutes ?? 20)
                         beginEdit(.minutes, text: "\(initial)")
                     }
-                    metric(isStairs ? "爬楼" : "距离",
-                           isStairs ? (floors > 0 ? "\(floors)" : "—") : (distanceKM > 0 ? distanceKM.formatted(.number.precision(.fractionLength(2))) : "—"),
-                           isStairs ? "层  点此填" : "公里  点此填") {
-                        if isStairs { beginEdit(.floors, text: floors > 0 ? "\(floors)" : "") }
-                        else { beginEdit(.distance, text: distanceKM > 0 ? String(format: "%.2f", distanceKM) : "") }
+                    if isStairs {
+                        metric("爬楼", floors > 0 ? "\(floors)" : "—", "层  点此填") {
+                            beginEdit(.floors, text: floors > 0 ? "\(floors)" : "")
+                        }
+                    } else if machine.tracksDistance {
+                        metric("距离", distanceKM > 0 ? distanceKM.formatted(.number.precision(.fractionLength(2))) : "—", "公里  点此填") {
+                            beginEdit(.distance, text: distanceKM > 0 ? String(format: "%.2f", distanceKM) : "")
+                        }
+                    } else {
+                        metric("平均心率", heartRate > 0 ? "\(heartRate)" : "—", "bpm  点此填") {
+                            beginEdit(.heart, text: heartRate > 0 ? "\(heartRate)" : "")
+                        }
                     }
                 }
                 HStack(spacing: 8) {
@@ -1614,6 +1649,9 @@ struct BojiCardioWorkoutCard: View {
         updated.distanceKM = distanceKM > 0 ? distanceKM : nil
         updated.floors = floors > 0 ? floors : nil
         updated.avgHeartRate = heartRate > 0 ? heartRate : nil
+        if updated.cardioMachine == nil {
+            updated.cardioMachine = BojiCardioMachineKind.infer(from: exercise.displayName).rawValue
+        }
         updated.reps = 0
         updated.weight = 0
         updated.actualEntered = true
@@ -1692,25 +1730,29 @@ struct BojiPlanPackSheet: View {
                     .padding(.horizontal, 20)
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 18) {
+                        HStack(spacing: 8) {
                             ForEach(muscleTags, id: \.self) { tag in
                                 let on = selectedMuscleTag == tag
                                 Button {
                                     BojiHaptics.selection()
-                                    withAnimation(.snappy(duration: 0.25)) { selectedMuscleTag = tag }
+                                    withAnimation(.bojiSnappy) { selectedMuscleTag = tag }
                                 } label: {
-                                    VStack(spacing: 4) {
-                                        Text(tag)
-                                            .font(.system(size: 15, weight: on ? .bold : .medium))
-                                            .foregroundStyle(on ? BojiColor.textPrimary : BojiColor.textTertiary)
-                                        Capsule().fill(on ? BojiColor.textPrimary : .clear).frame(width: 14, height: 2.5)
-                                    }
+                                    Text(tag)
+                                        .font(.system(size: 13, weight: on ? .semibold : .medium))
+                                        .foregroundStyle(on ? BojiColor.invertedInk : BojiColor.textPrimary)
+                                        .fixedSize()
+                                        .padding(.horizontal, 14)
+                                        .frame(height: 34)
+                                        .bojiModeGlassChip(selected: on)
+                                        .contentShape(Capsule())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.bojiTap)
                                 .accessibilityAddTraits(on ? .isSelected : [])
                             }
                         }
+                        .clubGlassGroup(spacing: 8)
                         .padding(.horizontal, 20)
+                        .padding(.vertical, 4)
                     }
 
                     if isLoadingPacks && allPacks.isEmpty {
@@ -1724,6 +1766,20 @@ struct BojiPlanPackSheet: View {
                             }
                         }
                         .padding(.horizontal, 20)
+                    }
+
+                    if filterTab == 1, store.hasDeletedPresetPlanPacks {
+                        Button {
+                            BojiHaptics.selection()
+                            if store.restoreDeletedPresetPlanPacks() {
+                                BojiToastCenter.shared.show("已恢复官方精选训练包")
+                            }
+                        } label: {
+                            Label("恢复已删除的官方精选", systemImage: "arrow.counterclockwise")
+                        }
+                        .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
+                        .padding(.horizontal, 20)
+                        .padding(.top, 2)
                     }
 
                     if !store.log(for: date).trainingLog.exercises.isEmpty {
@@ -1801,6 +1857,15 @@ struct BojiPlanPackSheet: View {
                 Button("新建训练包") { isCreating = true }
                     .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .regular))
                     .padding(.top, 4)
+            } else if store.hasDeletedPresetPlanPacks {
+                Button("恢复官方精选训练包") {
+                    BojiHaptics.selection()
+                    if store.restoreDeletedPresetPlanPacks() {
+                        BojiToastCenter.shared.show("已恢复官方精选训练包")
+                    }
+                }
+                .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular))
+                .padding(.top, 4)
             }
         }
         .padding(28)
@@ -1843,7 +1908,7 @@ struct BojiPlanPackSheet: View {
         // v13 #12：移除 LazyVGrid 内的 GeometryReader，彻底杜绝列表首次布局时高度塌陷成空白的问题。
         return BojiPackPosterCard(pack: pack, width: nil) { use(pack) }
         .contextMenu {
-            Button { use(pack) } label: { Label(onChoosePack == nil ? "编辑" : "预览并准备开练", systemImage: onChoosePack == nil ? "pencil" : "play.fill") }
+            Button { use(pack) } label: { Label(onChoosePack == nil ? "编辑" : (ClubDates.key(date) < ClubDates.key(Date()) ? "预览并补记" : "预览训练包"), systemImage: onChoosePack == nil ? "pencil" : "play.fill") }
             if onChoosePack != nil, !isPreset {
                 Button { editingPack = pack } label: { Label("编辑", systemImage: "pencil") }
             }
@@ -1854,9 +1919,8 @@ struct BojiPlanPackSheet: View {
                     editingPack = forked
                 }
             } label: { Label("复制一份", systemImage: "plus.square.on.square") }
-            if !isPreset {
-                Button(role: .destructive) { pendingDelete = pack } label: { Label("删除", systemImage: "trash") }
-            }
+            // BUILD216 #10：系统自带（官方精选）训练包也提供删除键，删除后不再复活，可随时在底部恢复。
+            Button(role: .destructive) { pendingDelete = pack } label: { Label("删除", systemImage: "trash") }
         }
     }
 
@@ -1980,10 +2044,9 @@ struct BojiRoutinePreviewSheet: View {
                                 onEdit(pack)
                             }
                         }
-                        if !isPreset {
-                            Button("删除训练包", role: .destructive) {
-                                showDeleteConfirm = true
-                            }
+                        // BUILD216 #10：官方精选训练包同样开放删除入口。
+                        Button("删除训练包", role: .destructive) {
+                            showDeleteConfirm = true
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -3441,6 +3504,7 @@ struct BojiMoreSettingsHub: View {
                 }
                 .buttonStyle(.bojiTapRow)
                 .clubSettingsRowChrome()
+                .listRowSeparator(.hidden)
             } footer: {
                 Text("一分钟看懂怎么排训练、记饮食、收日报周报，以及手表和耳机能帮你做什么。")
             }
@@ -3449,9 +3513,11 @@ struct BojiMoreSettingsHub: View {
                 settingsLink("通知与提醒", icon: "bell.badge") {
                     NotificationSettingsView()
                 }
+                .clubSettingsRowDivider()
                 settingsLink("权限管理", icon: "lock.shield") {
                     BojiPermissionsView()
                 }
+                .listRowSeparator(.hidden)
             } footer: {
                 Text("权限管理里能看到相机、健康、定位等每一项的状态，并一键跳到系统设置。")
             }
@@ -3460,18 +3526,17 @@ struct BojiMoreSettingsHub: View {
                 settingsLink("隐私", icon: "hand.raised") {
                     AboutSettings132()
                 }
+                .clubSettingsRowDivider()
                 settingsLink("意见反馈", icon: "bubble.left.and.bubble.right") {
                     MemberFeedbackHub128()
                 }
+                .listRowSeparator(.hidden)
             } footer: {
                 Text("隐私里有隐私政策、用户协议、AI 服务说明、版本与备案信息。")
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Color.appBackground)
-        .bojiSectionSpacing(ListMetrics.cardSpacing)
-        .environment(\.defaultMinListRowHeight, ListMetrics.rowHeight)
+        .clubSettingsListChrome()
+        .listRowSeparator(.hidden)
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
         .bojiDayFilm(trigger: $playDayFilm)

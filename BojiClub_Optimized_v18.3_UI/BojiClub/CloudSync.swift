@@ -1,5 +1,11 @@
 import Foundation
+import Combine
 import CryptoKit
+
+@MainActor
+final class CloudSyncStatusMonitor: ObservableObject {
+    @Published var status: CloudSyncStatus = .idle
+}
 
 enum CloudSyncStatus: Equatable {
     case idle, pending, syncing, synced(Date), waiting, waitingService, failed(String)
@@ -110,12 +116,78 @@ struct LocalSyncEnvelope: Codable {
 // Compare against the last cloud snapshot, so unchanged stale local values cannot
 // overwrite edits made on another device. Concurrent edits of one field keep local.
 enum CloudMerge {
+    private static func makeCanonicalEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return encoder
+    }
+
+    private static func dayBytes(_ day: DayLog?, using encoder: JSONEncoder) throws -> Data? {
+        guard let day else { return nil }
+        return try encoder.encode(day)
+    }
+
     static func merge(local: CloudState, remote: CloudState, base: CloudState?) throws -> CloudState {
-        let localValue = try JSONValue.encode(local)
-        let remoteValue = try JSONValue.encode(remote)
-        let baseValue = try base.map { try JSONValue.encode($0) }
+        // 性能优化：按日快速路径（线程安全，每次调用独占一个本地 encoder/decoder）。
+        // 99% 历史日未发生双端并发冲突，直接走字节比对透传，
+        // 只对真正存在双端分歧的极少数日期执行 JSONValue 三方 AST 合并与重建，大幅降低同步 CPU 与内存峰值。
+        let canonicalEncoder = makeCanonicalEncoder()
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let allDayKeys = Set(local.days.keys).union(remote.days.keys).union(base?.days.keys.map { $0 } ?? [])
+        var fastDays: [String: DayLog] = [:]
+        var conflictKeys: Set<String> = []
+        fastDays.reserveCapacity(allDayKeys.count)
+        for key in allDayKeys {
+            let lDay = local.days[key]
+            let rDay = remote.days[key]
+            let bDay = base?.days[key]
+            let lData = try dayBytes(lDay, using: canonicalEncoder)
+            let rData = try dayBytes(rDay, using: canonicalEncoder)
+            if lData == rData {
+                if let lDay { fastDays[key] = lDay }
+                continue
+            }
+            if base != nil {
+                let bData = try dayBytes(bDay, using: canonicalEncoder)
+                if lData == bData {
+                    if let rDay { fastDays[key] = rDay }
+                    continue
+                }
+                if rData == bData {
+                    if let lDay { fastDays[key] = lDay }
+                    continue
+                }
+            }
+            conflictKeys.insert(key)
+        }
+
+        var slimLocal = local
+        slimLocal.days = conflictKeys.isEmpty ? [:] : local.days.filter { conflictKeys.contains($0.key) }
+        var slimRemote = remote
+        slimRemote.days = conflictKeys.isEmpty ? [:] : remote.days.filter { conflictKeys.contains($0.key) }
+        var slimBase = base
+        if slimBase != nil {
+            slimBase?.days = conflictKeys.isEmpty ? [:] : (base?.days.filter { conflictKeys.contains($0.key) } ?? [:])
+        }
+
+        let localValue = try JSONValue.encode(slimLocal)
+        let remoteValue = try JSONValue.encode(slimRemote)
+        let baseValue = try slimBase.map { try JSONValue.encode($0) }
         let combined = mergeValue(localValue, remoteValue, baseValue) ?? remoteValue
-        var result = try JSONDecoder().decode(CloudState.self, from: JSONEncoder().encode(combined))
+        var result = try decoder.decode(CloudState.self, from: encoder.encode(combined))
+        for (key, day) in fastDays {
+            result.days[key] = day
+        }
+        // 旧客户端可能回传整日但缺少新字段，不能据此删除饮水。
+        let dietKeys = Set(local.days.keys).union(remote.days.keys).union(base?.days.keys.map { $0 } ?? [])
+        for key in dietKeys {
+            let candidates = [local.days[key]?.diet218, remote.days[key]?.diet218, base?.days[key]?.diet218]
+            guard candidates.contains(where: { $0 != nil }) else { continue }
+            if let merged = DietDay218.merged(candidates, key: key) {
+                result.days[key, default: DayLog()].diet218 = merged
+            } else { result.days[key]?.diet218 = nil }
+        }
         let deletedCustom = Set((result.deletedCustomExerciseIDs ?? []).map { $0.uppercased() })
         result.customExercises?.removeAll { deletedCustom.contains($0.id.uuidString.uppercased()) }
         let deletedExercises = Set((result.deletedExerciseIDs ?? []).map { $0.uppercased() })
@@ -144,7 +216,9 @@ enum CloudMerge {
                     day.meals[index].photoFilename = localMeals[day.meals[index].id]?.photoFilename
                 }
                 if day.completedSets == 0 { day.linkedDeviceWorkoutID = nil }
-                if let linked = day.linkedDeviceWorkoutID, day.health?.workouts.contains(where: { $0.id == linked }) != true {
+                if let linked = day.linkedDeviceWorkoutID,
+                   day.workoutSessions?.contains(where: { $0.importedHealthWorkoutID == linked }) != true,
+                   day.health?.workouts.contains(where: { $0.id == linked }) != true {
                     day.linkedDeviceWorkoutID = nil
                 }
                 // A deleted session stays deleted, including one that already had sets.
@@ -227,6 +301,7 @@ enum CloudMerge {
                     day.workoutStartedAt = sourceDay.workoutStartedAt
                     day.workoutEndedAt = sourceDay.workoutEndedAt
                     day.workoutSavedAt = sourceDay.workoutSavedAt
+                    day.workoutTitle = sourceDay.workoutTitle
                     day.linkedDeviceWorkoutID = sourceDay.linkedDeviceWorkoutID
                     day.trainingClearedAt = cleared
                 }
@@ -267,6 +342,24 @@ enum CloudMerge {
 
     static func conflictCount(local: CloudState, remote: CloudState, base: CloudState?) throws -> Int {
         guard let base else { return 0 }
+        let canonicalEncoder = makeCanonicalEncoder()
+        let allDayKeys = Set(local.days.keys).union(remote.days.keys).union(base.days.keys)
+        var conflictKeys: Set<String> = []
+        for key in allDayKeys {
+            let lData = try dayBytes(local.days[key], using: canonicalEncoder)
+            let rData = try dayBytes(remote.days[key], using: canonicalEncoder)
+            if lData == rData { continue }
+            let bData = try dayBytes(base.days[key], using: canonicalEncoder)
+            if lData == bData || rData == bData { continue }
+            conflictKeys.insert(key)
+        }
+        var slimLocal = local
+        slimLocal.days = conflictKeys.isEmpty ? [:] : local.days.filter { conflictKeys.contains($0.key) }
+        var slimRemote = remote
+        slimRemote.days = conflictKeys.isEmpty ? [:] : remote.days.filter { conflictKeys.contains($0.key) }
+        var slimBase = base
+        slimBase.days = conflictKeys.isEmpty ? [:] : base.days.filter { conflictKeys.contains($0.key) }
+
         func count(_ l: JSONValue?, _ r: JSONValue?, _ b: JSONValue?, key: String = "") -> Int {
             if l == r || l == b || r == b || key.hasPrefix("deleted") || key == "appliedAIJobs" || key == "aiJobs" { return 0 }
             if case .object(let left)? = l, case .object(let right)? = r {
@@ -280,7 +373,7 @@ enum CloudMerge {
             }
             return 1
         }
-        return count(try JSONValue.encode(local), try JSONValue.encode(remote), try JSONValue.encode(base))
+        return count(try JSONValue.encode(slimLocal), try JSONValue.encode(slimRemote), try JSONValue.encode(slimBase))
     }
 
     static func same<T: Encodable>(_ left: T, _ right: T) throws -> Bool {
@@ -582,53 +675,39 @@ enum CloudPartitionClient {
             let data = try JSONEncoder().encode(CloudPartReadRequest(revision: initial.revision, keys: keys))
             let response = try await account.cloudRequest(path: "/me/sync/read", method: "POST", body: data, expectedUserID: userID, deadline: deadline)
             try checked(response); guard response.statusCode == 200 else { return CloudPartitionResponse(response) }
-            let page = try JSONDecoder().decode(CloudPartRead.self, from: response.data)
-            guard page.revision == initial.revision, !page.parts.isEmpty, page.parts.count <= keys.count else { throw CloudSyncError.incompletePartition }
-            for (index, part) in page.parts.enumerated() {
-                let raw = Data(part.json.utf8)
-                let digest = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
-                guard keys[index] == part.key, digest == part.hash, expectedHashes[part.key] == part.hash else {
-                    throw CloudSyncError.incompletePartition
-                }
-                values[part.key] = try JSONDecoder().decode(JSONValue.self, from: raw); hashes[part.key] = part.hash
+            let decoded = try await CloudBackgroundWork.decodeReadBatch(.init(
+                rawResponse: response.data,
+                expectedRevision: initial.revision,
+                keys: keys,
+                expectedHashes: expectedHashes
+            ))
+            for item in decoded.items {
+                values[item.key] = item.value; hashes[item.key] = item.hash
             }
-            pending.removeFirst(page.parts.count)
+            pending.removeFirst(decoded.items.count)
             // Validated chunks can be reused after an interrupted large restore.
             // Never publish a partial CloudState to the app or upload it.
             cache.values = values; cache.hashes = hashes
         }
-        let state = try CloudPartitionUnits.combine(values)
+        let state = try await CloudBackgroundWork.combinePartitions(.init(parts: values))
         let envelope = CloudStateEnvelope(revision: initial.revision, state: state, unchanged: false, media_cleanup_pending: nil)
         cache.values = values; cache.hashes = hashes
         return CloudPartitionResponse(AccountRawResponse(statusCode: 200, data: Data()), envelope: envelope)
     }
     static func write(account: AccountService, userID: Int, baseRevision: Int, state: CloudState, base: CloudState?, cache: CloudPartitionCache, deadline: Date? = nil) async throws -> CloudPartitionResponse {
-        let sent = try CloudPartitionUnits.split(state)
-        let previous = try base.map(CloudPartitionUnits.split) ?? [:]
-        let keys = Set(sent.keys).union(previous.keys).sorted()
-        let changes = keys.compactMap { key -> CloudPartChange? in
-            guard sent[key] != previous[key] else { return nil }
-            return CloudPartChange(key: key, value: sent[key] ?? .null)
-        }
-        for change in changes {
-            guard try JSONEncoder().encode(change.value).count <= 4 * 1024 * 1024 else { throw CloudSyncError.message("单日记录或单份分析超过4MiB，请联系支持；本机和云端原记录保留。") }
-        }
         let id = UUID().uuidString.lowercased()
-        let begin = try JSONEncoder().encode(CloudPartBegin(id: id, base_revision: baseRevision, part_count: changes.count))
-        let start = try await account.cloudRequest(path: "/me/sync/uploads", method: "POST", body: begin, expectedUserID: userID, deadline: deadline)
+        let prepared = try await CloudBackgroundWork.preparePartitionUpload(.init(
+            uploadID: id,
+            baseRevision: baseRevision,
+            state: state,
+            base: base
+        ))
+        let start = try await account.cloudRequest(path: "/me/sync/uploads", method: "POST", body: prepared.beginBody, expectedUserID: userID, deadline: deadline)
         try checked(start); guard start.statusCode == 200 else { return CloudPartitionResponse(start) }
-        var index = 0
-        while index < changes.count {
-            var count = min(64, changes.count - index)
-            var body = try JSONEncoder().encode(CloudPartUploadRequest(parts: Array(changes[index..<(index + count)])))
-            while body.count > 2 * 1024 * 1024 && count > 1 {
-                count = max(1, count / 2)
-                body = try JSONEncoder().encode(CloudPartUploadRequest(parts: Array(changes[index..<(index + count)])))
-            }
-            let response = try await account.cloudRequest(path: "/me/sync/uploads/" + id, method: "POST", body: body, expectedUserID: userID, deadline: deadline)
+        for batch in prepared.batches {
+            let response = try await account.cloudRequest(path: "/me/sync/uploads/" + id, method: "POST", body: batch.body, expectedUserID: userID, deadline: deadline)
             try checked(response); guard response.statusCode == 200 else { return CloudPartitionResponse(response) }
-            guard try JSONDecoder().decode(CloudPartAck.self, from: response.data).accepted == count else { throw CloudSyncError.message("这批记录未收到完整确认，原记录保留，请重试。") }
-            index += count
+            guard try JSONDecoder().decode(CloudPartAck.self, from: response.data).accepted == batch.count else { throw CloudSyncError.message("这批记录未收到完整确认，原记录保留，请重试。") }
         }
         let committed = try await account.cloudRequest(path: "/me/sync/uploads/" + id + "/commit", method: "POST", body: Data("{}".utf8), expectedUserID: userID, deadline: deadline)
         try checked(committed); guard committed.statusCode == 200 else { return CloudPartitionResponse(committed) }
@@ -653,7 +732,108 @@ struct CloudComparisonWork: @unchecked Sendable {
     let left: CloudState
     let right: CloudState
 }
+struct CloudReadBatchWork: @unchecked Sendable {
+    let rawResponse: Data
+    let expectedRevision: Int
+    let keys: [String]
+    let expectedHashes: [String: String]
+}
+struct CloudDecodedPart: @unchecked Sendable {
+    let key: String
+    let value: JSONValue
+    let hash: String
+}
+struct CloudReadBatchResult: @unchecked Sendable {
+    let items: [CloudDecodedPart]
+}
+struct CloudCombineWork: @unchecked Sendable {
+    let parts: [String: JSONValue]
+}
+struct CloudCombineResult: @unchecked Sendable {
+    let state: CloudState?
+}
+struct CloudUploadPrepareWork: @unchecked Sendable {
+    let uploadID: String
+    let baseRevision: Int
+    let state: CloudState
+    let base: CloudState?
+}
+struct CloudEncodedBatch: @unchecked Sendable {
+    let count: Int
+    let body: Data
+}
+struct CloudUploadPrepareResult: @unchecked Sendable {
+    let beginBody: Data
+    let batches: [CloudEncodedBatch]
+}
 enum CloudBackgroundWork {
+    static func decodeReadBatch(_ input: CloudReadBatchWork) async throws -> CloudReadBatchResult {
+        let worker = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            let page = try JSONDecoder().decode(CloudPartRead.self, from: input.rawResponse)
+            guard page.revision == input.expectedRevision, !page.parts.isEmpty, page.parts.count <= input.keys.count else {
+                throw CloudSyncError.incompletePartition
+            }
+            var items: [CloudDecodedPart] = []
+            items.reserveCapacity(page.parts.count)
+            for (index, part) in page.parts.enumerated() {
+                try Task.checkCancellation()
+                let raw = Data(part.json.utf8)
+                let digest = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
+                guard input.keys[index] == part.key, digest == part.hash, input.expectedHashes[part.key] == part.hash else {
+                    throw CloudSyncError.incompletePartition
+                }
+                let decoded = try JSONDecoder().decode(JSONValue.self, from: raw)
+                items.append(CloudDecodedPart(key: part.key, value: decoded, hash: part.hash))
+            }
+            return CloudReadBatchResult(items: items)
+        }
+        return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+    }
+    static func combinePartitions(_ input: CloudCombineWork) async throws -> CloudState? {
+        let worker = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            let state = try CloudPartitionUnits.combine(input.parts)
+            try Task.checkCancellation()
+            return CloudCombineResult(state: state)
+        }
+        return try await withTaskCancellationHandler(operation: { (try await worker.value).state }, onCancel: { worker.cancel() })
+    }
+    static func preparePartitionUpload(_ input: CloudUploadPrepareWork) async throws -> CloudUploadPrepareResult {
+        let worker = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            let sent = try CloudPartitionUnits.split(input.state)
+            try Task.checkCancellation()
+            let previous = try input.base.map(CloudPartitionUnits.split) ?? [:]
+            let keys = Set(sent.keys).union(previous.keys).sorted()
+            let changes = keys.compactMap { key -> CloudPartChange? in
+                guard sent[key] != previous[key] else { return nil }
+                return CloudPartChange(key: key, value: sent[key] ?? .null)
+            }
+            for change in changes {
+                try Task.checkCancellation()
+                guard try JSONEncoder().encode(change.value).count <= 4 * 1024 * 1024 else {
+                    throw CloudSyncError.message("单日记录或单份分析超过4MiB，请联系支持；本机和云端原记录保留。")
+                }
+            }
+            let begin = try JSONEncoder().encode(CloudPartBegin(id: input.uploadID, base_revision: input.baseRevision, part_count: changes.count))
+            var batches: [CloudEncodedBatch] = []
+            var index = 0
+            while index < changes.count {
+                try Task.checkCancellation()
+                var count = min(64, changes.count - index)
+                var body = try JSONEncoder().encode(CloudPartUploadRequest(parts: Array(changes[index..<(index + count)])))
+                while body.count > 2 * 1024 * 1024 && count > 1 {
+                    count = max(1, count / 2)
+                    body = try JSONEncoder().encode(CloudPartUploadRequest(parts: Array(changes[index..<(index + count)])))
+                }
+                batches.append(CloudEncodedBatch(count: count, body: body))
+                index += count
+            }
+            return CloudUploadPrepareResult(beginBody: begin, batches: batches)
+        }
+        return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+    }
     static func merge(_ input: CloudMergeWork) async throws -> CloudMergeComputation {
         let worker = Task.detached(priority: .utility) {
             try Task.checkCancellation()

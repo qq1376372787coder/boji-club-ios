@@ -54,7 +54,7 @@ struct BojiPlanSquareFeed195: View {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
         return model.plans.filter {
-            $0.title.localizedCaseInsensitiveContains(q)
+            $0.matches215(q) || $0.title.localizedCaseInsensitiveContains(q)
                 || $0.plan.detectedRhythmShort.localizedCaseInsensitiveContains(q)
                 || $0.plan.detectedRhythmDetail.localizedCaseInsensitiveContains(q)
                 || ($0.splitLabel ?? "").localizedCaseInsensitiveContains(q)
@@ -201,7 +201,8 @@ struct BojiPlanSquareFeed195: View {
     // MARK: ① 官方精选计划幻灯片轮播
 
     private var officialCarouselSection: some View {
-        let slides = Array(officialPlans.prefix(8))
+        let groups: [[BojiPlanCard190]] = ["入门","增肌","专项","居家"].map { group in officialPlans.filter { $0.category215 == group } }
+        let slides: [BojiPlanCard190] = [0,1].flatMap { i in groups.compactMap { $0.indices.contains(i) ? $0[i] : nil } }
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("官方精选")
@@ -265,8 +266,8 @@ struct BojiPlanSquareFeed195: View {
                         Text(card.title)
                             .font(.headline.weight(.semibold))
                             .foregroundStyle(BojiColor.textPrimary)
-                            .lineLimit(1)
-                        Text("\(card.weeks) 周  \(card.plan.detectedRhythmShort)  约 \(card.estMinutes) 分  \(card.equipmentLabel)")
+                            .lineLimit(2).minimumScaleFactor(0.82)
+                        Text("\(card.plan.span215)  \(card.plan.detectedRhythmShort)  约 \(card.estMinutes) 分  \(card.equipmentLabel)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(BojiColor.textSecondary)
                             .lineLimit(1)
@@ -373,7 +374,7 @@ struct BojiPlanSquareFeed195: View {
                             .lineLimit(1)
 
                         HStack(spacing: 8) {
-                            Text("\(card.weeks) 周  约 \(card.estMinutes) 分")
+                            Text("\(card.plan.span215)  约 \(card.estMinutes) 分")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(BojiColor.textTertiary)
                             if card.followers > 0 {
@@ -517,7 +518,7 @@ struct BojiPlanGridCard197: View {
                             .foregroundStyle(BojiColor.textPrimary)
                             .lineLimit(1)
 
-                        Text("\(card.plan.detectedRhythmShort)  \(card.weeks) 周  \(card.estMinutes) 分")
+                        Text("\(card.plan.detectedRhythmShort)  \(card.plan.span215)  \(card.estMinutes) 分")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(BojiColor.textSecondary)
                             .lineLimit(1)
@@ -597,6 +598,7 @@ struct BojiPlanCatalogPage197: View {
     @State private var sort: SortMode = .hot
     @State private var goal = ""
     @State private var rhythm = ""
+    @State private var group215 = "全部"
     @State private var equipment = ""
     @State private var showFilterSheet = false
 
@@ -625,13 +627,14 @@ struct BojiPlanCatalogPage197: View {
         let base = allPlans.filter { scope == .official ? $0.official : !$0.official }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let list = base.filter { card in
+            if scope == .official && group215 != "全部" && card.category215 != group215 { return false }
             if !goal.isEmpty && card.goal != goal { return false }
             if !matchesRhythm(card, filter: rhythm) { return false }
             if equipment == "bodyweight" && !card.equipment.isEmpty { return false }
             if equipment == "home" && !Set(card.equipment).isSubset(of: homeEquipment) { return false }
             if equipment == "gym" && (card.equipment.isEmpty || Set(card.equipment).isSubset(of: homeEquipment)) { return false }
             if !q.isEmpty {
-                let hit = card.title.localizedCaseInsensitiveContains(q)
+                let hit = card.matches215(q) || card.title.localizedCaseInsensitiveContains(q)
                     || card.plan.detectedRhythmShort.localizedCaseInsensitiveContains(q)
                     || card.plan.detectedRhythmDetail.localizedCaseInsensitiveContains(q)
                     || (card.splitLabel ?? "").localizedCaseInsensitiveContains(q)
@@ -654,6 +657,11 @@ struct BojiPlanCatalogPage197: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
+                if scope == .official {
+                    Picker("类型", selection: $group215) {
+                        ForEach(["全部","入门","增肌","专项","居家"], id: \.self) { Text($0).tag($0) }
+                    }.pickerStyle(.segmented)
+                }
                 // v21 #9：全新设计的单行轻筛选栏（目标快选胶囊 + 单一筛选图标按钮，彻底告别丑陋四连下拉框）
                 HStack(spacing: 8) {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -864,5 +872,25 @@ struct BojiPlanFilterSheet197: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+}
+
+private extension BojiPlanCard190 {
+    var category215: String {
+        if title.contains("居家") || equipment.isEmpty { return "居家" }
+        if title.contains("入门") || title.contains("轻量") || title.contains("小白") { return "入门" }
+        if ["上胸","肩部","背部","臀","腿部","倒三角"].contains(where: { title.contains($0) }) { return "专项" }
+        return "增肌"
+    }
+    func matches215(_ query: String) -> Bool {
+        func key(_ text: String) -> String {
+            var v = text.lowercased().filter { !$0.isWhitespace }
+            for (a,b) in [("一","1"),("二","2"),("两","2"),("三","3"),("四","4"),("五","5"),("六","6"),("焚诀","焚决"),("谭成毅","谭成义"),("pamela","帕梅拉"),("ppl","推拉腿"),("凯圣旺","凯圣王")] {
+                v = v.replacingOccurrences(of: a, with: b)
+            }
+            return v
+        }
+        let body = key([title,category215,plan.detectedRhythmShort,plan.notes,plan.packs.map(\.title).joined(separator:" ")].joined(separator:" "))
+        return query.split(whereSeparator: { $0.isWhitespace }).allSatisfy { body.contains(key(String($0))) }
     }
 }

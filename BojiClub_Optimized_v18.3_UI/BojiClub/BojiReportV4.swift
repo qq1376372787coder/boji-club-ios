@@ -1099,6 +1099,23 @@ struct BojiReportTodayDataPanel: View {
                 cell("蛋白", value: log.protein > 0 ? "\(Int(log.protein.rounded()))" : "—", unit: log.protein > 0 ? "g" : "",
                      detail: target.targetProteinGrams > 0 ? "目标 \(Int(target.targetProteinGrams.rounded())) g" : "",
                      ok: target.targetProteinGrams > 0 && log.protein >= target.targetProteinGrams * 0.95)
+                let dietSchedule218 = DietSchedule218(store.state.days)
+                let waterTotal218 = log.diet218?.total ?? 0
+                let waterGoal218 = dietSchedule218.plan(date).goal
+                let dietSlot218 = dietSchedule218.slot(date)
+                if waterTotal218 > 0 || dietSlot218 != nil {
+                    dataDivider
+                    let waterDetail: String = {
+                        if waterGoal218 > 0 { return "目标 \(waterGoal218) ml" }
+                        if let dietSlot218 { return "\(dietSlot218.planTitle) \(dietSlot218.label)" }
+                        return ""
+                    }()
+                    cell("饮水",
+                         value: waterTotal218 > 0 ? "\(waterTotal218)" : "—",
+                         unit: waterTotal218 > 0 ? "ml" : "",
+                         detail: waterDetail,
+                         ok: waterGoal218 > 0 && waterTotal218 >= waterGoal218)
+                }
                 dataDivider
                 cell("睡眠与恢复", value: sleepHours.map { String(format: "%.1f", $0) } ?? "—", unit: sleepHours == nil ? "" : "h",
                      detail: recoveryScore.map { "恢复度 \($0)" } ?? (health?.restingHeartRate?.value).map { "静息心率 \(Int($0.rounded()))" } ?? "",

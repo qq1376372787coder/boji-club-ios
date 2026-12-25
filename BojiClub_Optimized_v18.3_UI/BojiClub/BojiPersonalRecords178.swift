@@ -258,7 +258,9 @@ struct BojiPRSparkleBurst: View {
     let particleCount: Int
     let originY: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var startDate = Date()
+    @State private var finished = false
 
     private struct Particle {
         let angle: Double
@@ -299,10 +301,10 @@ struct BojiPRSparkleBurst: View {
     }
 
     var body: some View {
-        if reduceMotion {
+        if reduceMotion || finished {
             EmptyView()
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: scenePhase != .active)) { context in
                 let elapsed = max(0, context.date.timeIntervalSince(startDate))
                 Canvas { ctx, size in
                     guard elapsed < 1.9 else { return }
@@ -331,6 +333,10 @@ struct BojiPRSparkleBurst: View {
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
+            .task {
+                try? await Task.sleep(for: .seconds(2.0))
+                finished = true
+            }
         }
     }
 }
@@ -458,10 +464,15 @@ struct BojiSessionPRCelebrationOverlay: View {
                 .padding(.leading, 11)
                 .padding(.trailing, 18)
                 .padding(.vertical, 11)
+                .background {
+                    BojiBrandMosaicStage(mode: .celebration, transparentBase: true, compact: true)
+                        .opacity(0.45)
+                        .clipShape(Capsule())
+                }
                 .bojiControlGlass(in: Capsule())
                 .overlay(
                     Capsule()
-                        .strokeBorder(BojiColor.prGoldDeep.opacity(0.5), lineWidth: 1)
+                        .strokeBorder(BojiColor.prGoldDeep.opacity(0.55), lineWidth: 1)
                 )
                 .shadow(color: BojiColor.textPrimary.opacity(0.12), radius: 16, y: 7)
                 .padding(.horizontal, 16)

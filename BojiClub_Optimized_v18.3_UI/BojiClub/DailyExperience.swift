@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 
 struct MealEditorDraft: Codable {
+    var chosenMinute218: Int? = nil
     var id: UUID
     var name: String
     var category: String
@@ -521,9 +522,15 @@ enum ActiveWorkoutRules {
             }()
             let pauseState = pause?.sessionID == sessionID ? pause : nil
             let elapsed = pauseState?.elapsed(startedAt: startedAt, now: now) ?? max(0, now.timeIntervalSince(startedAt))
+            let customWorkoutName = (day.workoutSessions?.first(where: { $0.id == sessionID })?.customTitle ?? training.workoutTitle)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedWorkoutName = (customWorkoutName?.isEmpty == false ? customWorkoutName : nil)
+                ?? currentExercise?.displayName
+                ?? exercises.first?.displayName
+                ?? "训练"
             return ActiveWorkoutSnapshot(
                 dateKey: key, sessionID: sessionID, startedAt: startedAt,
-                workoutName: currentExercise?.displayName ?? exercises.first?.displayName ?? "训练",
+                workoutName: resolvedWorkoutName,
                 currentExerciseName: currentExercise?.displayName,
                 currentSetNumber: currentSet.map { $0 + 1 },
                 completedSets: completed, totalSets: total,
@@ -620,7 +627,7 @@ enum WorkoutSessions {
     static func initialize(_ day: inout DayLog) {
         guard day.workoutSessions?.isEmpty != false else { return }
         let id = day.exercises.first?.id ?? UUID()
-        day.workoutSessions = [WorkoutSession(id: id, startedAt: day.workoutStartedAt, endedAt: day.workoutEndedAt, savedAt: day.workoutSavedAt, linkedDeviceWorkoutID: day.linkedDeviceWorkoutID)]
+        day.workoutSessions = [WorkoutSession(id: id, startedAt: day.workoutStartedAt, endedAt: day.workoutEndedAt, savedAt: day.workoutSavedAt, linkedDeviceWorkoutID: day.linkedDeviceWorkoutID, customTitle: day.workoutTitle)]
         day.activeWorkoutSessionID = id
         for index in day.exercises.indices { day.exercises[index].workoutSessionID = id }
     }
@@ -638,12 +645,17 @@ enum WorkoutSessions {
             sessions[index].endedAt = day.workoutEndedAt
             sessions[index].savedAt = completed ? day.workoutSavedAt : nil
             sessions[index].linkedDeviceWorkoutID = completed ? day.linkedDeviceWorkoutID : nil
+            sessions[index].customTitle = day.workoutTitle
         }
         var linkedDevices = Set<String>()
         for index in sessions.indices.sorted(by: { sessions[$0].id.uuidString < sessions[$1].id.uuidString }) {
             let completed = day.exercises.filter { $0.workoutSessionID == sessions[index].id }.flatMap(\.sets).contains(where: \.validCompletion)
             if !completed { sessions[index].savedAt = nil; sessions[index].linkedDeviceWorkoutID = nil }
-            if let linked = sessions[index].linkedDeviceWorkoutID, day.health?.workouts.contains(where: { $0.id == linked }) != true { sessions[index].linkedDeviceWorkoutID = nil }
+            if let linked = sessions[index].linkedDeviceWorkoutID,
+               sessions[index].importedHealthWorkoutID != linked,
+               day.health?.workouts.contains(where: { $0.id == linked }) != true {
+                sessions[index].linkedDeviceWorkoutID = nil
+            }
             if let linked = sessions[index].linkedDeviceWorkoutID, !linkedDevices.insert(linked).inserted { sessions[index].linkedDeviceWorkoutID = nil }
         }
         day.workoutSessions = sessions
@@ -655,10 +667,39 @@ enum WorkoutSessions {
         day.activeWorkoutSessionID = selected.id
         day.workoutStartedAt = selected.startedAt; day.workoutEndedAt = selected.endedAt
         day.workoutSavedAt = selected.savedAt; day.linkedDeviceWorkoutID = selected.linkedDeviceWorkoutID
+        day.workoutTitle = selected.customTitle
     }
     static func select(_ id: UUID, in day: inout DayLog) -> Bool {
         guard day.workoutSessions?.contains(where: { $0.id == id && $0.cancelledAt == nil }) == true else { return false }
         synchronize(&day); day.activeWorkoutSessionID = id; restoreActiveFields(&day); return true
+    }
+
+    /// BUILD216 #4：判断某天是否存在「真正有训练事实的场次」，避免把结束计划或浏览后残留的空壳 WorkoutSession 误判为忙碌/不可覆盖。
+    static func hasLiveSession(_ day: DayLog) -> Bool {
+        if !day.exercises.isEmpty { return true }
+        guard let sessions = day.workoutSessions, !sessions.isEmpty else { return false }
+        return sessions.contains { session in
+            session.cancelledAt == nil && (
+                session.startedAt != nil
+                || session.endedAt != nil
+                || session.savedAt != nil
+                || session.linkedDeviceWorkoutID != nil
+                || session.backfilledAt != nil
+                || session.cardioDetail != nil
+                || session.watchImportID != nil
+                || session.importedHealthWorkoutID != nil
+            )
+        }
+    }
+
+    /// BUILD216 #4：当某天动作已清空且全部场次均未开始/未保存时，回收空壳场次记录，避免污染后续排期判忙。
+    static func pruneEmptyUnstarted(_ day: inout DayLog) {
+        guard day.exercises.isEmpty, !hasLiveSession(day) else { return }
+        day.workoutSessions = nil
+        day.activeWorkoutSessionID = nil
+        day.workoutStartedAt = nil
+        day.workoutEndedAt = nil
+        day.workoutSavedAt = nil
     }
 }
 

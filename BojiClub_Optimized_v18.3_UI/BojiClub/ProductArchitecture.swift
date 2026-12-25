@@ -26,6 +26,7 @@ struct PlanMoveRoute: Identifiable {
 struct PlanAdvanceRoute: Identifiable {
     let id = UUID()
     let date: Date
+    var source: Date? = nil
 }
 
 struct PlanListSummaryRoute: Identifiable {
@@ -37,6 +38,7 @@ struct PlanListSummaryRoute: Identifiable {
 struct ClubPlanHub: View {
     @Binding var selectedDate: Date
     let openWorkout: () -> Void
+    var overnightResume: (() -> Void)? = nil
     var embeddedInShell = false
     var scrollAnchor: Binding<String?> = .constant(nil)
     var calendarExpanded: Binding<Bool>? = nil
@@ -53,6 +55,10 @@ struct ClubPlanHub: View {
     @State private var showCreation = false
     @State private var planRoute: PlanListRoute?
     @State private var showLibrary = false
+    @State private var packViewport: CGFloat = 0
+    @State private var searchDate = Date()
+    @State private var searchSeed: [Exercise] = []
+    @Environment(\.dynamicTypeSize) private var trainingSize
     @State private var showManualPlan = false
     @State private var showVersions = false
     @State private var moveRoute: PlanMoveRoute?
@@ -79,8 +85,21 @@ struct ClubPlanHub: View {
     @State private var showCreatePack = false
     /// 独立隔离的页头滚动状态：避免滑过 8pt 时触发整个 ClubPlanHub 重新求值掉帧。
     @State private var headerScrollBox = BojiHeaderScrollBox()
+    /// BUILD214：往期补记页、调整动作和组数页、往后推页（都由本页托管，卡片在懒加载容器里挂不住 push）。
+    @State private var backfillRoute: BojiBackfillRoute?
+    @State private var adjustDayRoute: PlanMoveRoute?
+    @State private var shiftFromRoute: PlanMoveRoute?
+
+    private func openAfterPreview() {
+        if ClubDates.calendar.isDateInToday(selectedDate), let overnightResume {
+            overnightResume()
+        } else if ClubDates.key(selectedDate) >= ClubDates.key(Date()) {
+            openWorkout()
+        }
+    }
 
     private var hasActiveOrUnconfirmedWorkoutToday: Bool {
+        if overnightResume != nil { return true }
         let todayLog = store.log(for: Date())
         if todayLog.hasUnconfirmedTraining { return true }
         let training = todayLog.trainingLog
@@ -89,10 +108,21 @@ struct ClubPlanHub: View {
 
     /// BUILD187 #2：点训练包只是打开预览，不写入当天。今天按住「开始训练」、其它日期点「加到某天」才写进去。
     /// v11 #19：今天已有进行中或待确认训练时，不允许叠开新训练包，直接引导继续当前训练。
+    private func resumePastIfNeeded() -> Bool {
+        guard ClubDates.key(selectedDate) < ClubDates.key(Date()) else { return false }
+        let day = store.log(for: selectedDate)
+        guard day.hasUnconfirmedTraining ||
+                (day.workoutStartedAt != nil && day.workoutSavedAt == nil && !day.trainingLog.exercises.isEmpty) else { return false }
+        store.message = "请先完成或确认这一天的训练。"
+        openWorkout()
+        return true
+    }
+
     private func startPack(_ pack: ManualPlanTemplate) {
+        if resumePastIfNeeded() { return }
         if ClubDates.calendar.isDateInToday(selectedDate) && hasActiveOrUnconfirmedWorkoutToday {
             store.message = "当前有一场训练正在进行中或待确认，请先继续完成或确认。"
-            openWorkout()
+            openAfterPreview()
             return
         }
         guard store.requireMemberWrite(.addToPlan, retry: {}) else { return }
@@ -100,12 +130,18 @@ struct ClubPlanHub: View {
     }
 
     private var activeCycles: [TrainingCycle] {
-        store.trainingCycles.filter { !$0.plannedDates.isEmpty }
+        store.trainingCycles.filter { cycle in
+            cycle.plannedDates.contains { key in
+                guard let log = store.state.days[key] else { return false }
+                return PlanCalendarDay.liveExercises(log).contains { PlanMembership.isPlanned($0, day: log, dateKey: key) }
+            }
+        }
     }
     private var currentCycle: TrainingCycle? {
         let today = ClubDates.key(Date())
-        return activeCycles.first { $0.dates.contains(today) && $0.end >= today }
-            ?? activeCycles.filter { $0.start > today }.min { $0.start < $1.start }
+        let cycles = activeCycles
+        return cycles.first { $0.dates.contains(today) && $0.end >= today }
+            ?? cycles.filter { $0.start > today }.min { $0.start < $1.start }
     }
     private var cycleTitle: String? {
         guard let currentCycle else { return nil }
@@ -123,7 +159,7 @@ struct ClubPlanHub: View {
             if ClubDates.calendar.isDateInToday(selectedDate) && hasActiveOrUnconfirmedWorkoutToday {
                 Button {
                     BojiHaptics.selection()
-                    openWorkout()
+                    openAfterPreview()
                 } label: {
                     Label("继续当前训练", systemImage: "play.fill")
                 }
@@ -148,15 +184,6 @@ struct ClubPlanHub: View {
             } label: {
                 Label("编排计划", systemImage: "calendar.badge.plus")
             }
-
-            Divider()
-
-            Button {
-                BojiHaptics.tick()
-                showPlanPacks = true
-            } label: {
-                Label("训练包", systemImage: "square.stack.3d.up")
-            }
         } label: {
             if iconStyle {
                 BojiTabHeaderIcon(symbol: "plus")
@@ -171,16 +198,13 @@ struct ClubPlanHub: View {
     }
 
     var body: some View {
-        // BUILD188 #8：186 把训练页整页换回 183 时，185 统一的页头也一起退回了系统大标题。
-        // 现在嵌在外壳里时用 BojiTabHeader（和「我的」「记录」一样：28pt 粗体标题 + 右边 36pt 圆钮，固定不收起）。
-        VStack(spacing: 0) {
-        if embeddedInShell {
-            BojiObservedTabHeader(title: "训练", scrollState: headerScrollBox.state) {
-                createMenu(iconStyle: true)
-            }
-        }
+        // BUILD219：改为 ZStack 悬浮顶部渐隐毛玻璃，卡片上滑自然钻入毛玻璃下方，彻底消除实心顶栏硬切。
+        ZStack(alignment: .top) {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
+                if embeddedInShell {
+                    Color.clear.frame(height: BojiTabHeader<EmptyView>.contentTopInset - 22).accessibilityHidden(true)
+                }
                 if !embeddedInShell {
                     BojiPageHeader(
                         eyebrow: "",
@@ -197,8 +221,24 @@ struct ClubPlanHub: View {
                     PlanWeekCard(selectedDate: $selectedDate, monthExpanded: calendarExpanded,
                                  cycleTitle: nil,
                                  cycleDetail: nil,
-                                 openPlan: { planRoute = PlanListRoute(cycleStart: currentCycle?.start) },
-                                 embedded: true)
+                                 embedded: true,
+                                 onQuickAdvanceToToday: { target in
+                                     advanceRoute = PlanAdvanceRoute(date: Date(), source: target)
+                                 },
+                                 onQuickMoveDate: { target in
+                                     moveRoute = PlanMoveRoute(date: target)
+                                 },
+                                 onQuickRestDate: { target in
+                                     restDate = target
+                                     showRestConfirm = true
+                                 },
+                                 onQuickAdjustDate: { target in
+                                     if ClubDates.key(target) < ClubDates.key(Date()) {
+                                         backfillRoute = BojiBackfillRoute(date: target)
+                                     } else {
+                                         adjustDayRoute = PlanMoveRoute(date: target)
+                                     }
+                                 })
 
                     Divider()
                         .overlay(BojiColor.divider)
@@ -207,6 +247,10 @@ struct ClubPlanHub: View {
                                        onMove: { moveRoute = PlanMoveRoute(date: selectedDate) },
                                        onRest: { restDate = selectedDate; showRestConfirm = true },
                                        onAdvance: { advanceRoute = PlanAdvanceRoute(date: selectedDate) },
+                                       onAdvanceToToday: {
+                                           advanceRoute = PlanAdvanceRoute(date: Date(), source: selectedDate)
+                                       },
+                                       resumeOvernight: overnightResume,
                                        openPlan: {
                                            EnvelopePresenter.shared.requireAccess(.editPlan, hasAccess: membership.hasMemberAccess) {
                                                showCreationSheet = true
@@ -236,6 +280,15 @@ struct ClubPlanHub: View {
                                            }
                                        },
                                        onOpenPacks: { showPlanPacks = true },
+                                       onBackfill: { newSession in backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: newSession) },
+                                       onAdjustDay: {
+                                           if ClubDates.key(selectedDate) < ClubDates.key(Date()) {
+                                               backfillRoute = BojiBackfillRoute(date: selectedDate)
+                                           } else {
+                                               adjustDayRoute = PlanMoveRoute(date: selectedDate)
+                                           }
+                                       },
+                                       onShiftFromDay: { shiftFromRoute = PlanMoveRoute(date: $0) },
                                        embedded: true)
                 }
                 .padding(BojiSpace.cardInset)
@@ -255,6 +308,12 @@ struct ClubPlanHub: View {
             .frame(maxWidth: .infinity)
         }
         .modifier(BojiScrolledPastHeaderState(threshold: 8, state: headerScrollBox.state))
+        if embeddedInShell {
+            BojiObservedTabHeader(title: "训练", scrollState: headerScrollBox.state) {
+                createMenu(iconStyle: true)
+            }
+            .zIndex(2)
+        }
         }
         .background { ClubBackground() }
         .navigationTitle(embeddedInShell ? "" : "训练")
@@ -297,6 +356,14 @@ struct ClubPlanHub: View {
         // BUILD196 #11：训练包列表改为 push；训前准备仍从列表上弹出（半屏 → 倒计时 → 训练页一条线，见 #3）。
         .bojiPush(isPresented: $showPlanPacks) {
             BojiPlanPackSheet(date: selectedDate, dismissesItself: false, onChoosePack: { pack in
+                if ClubDates.key(selectedDate) < ClubDates.key(Date()) {
+                    let log = store.log(for: selectedDate)
+                    if log.hasUnconfirmedTraining || (log.workoutStartedAt != nil && log.workoutSavedAt == nil && !log.trainingLog.exercises.isEmpty) {
+                        store.message = "请先完成或确认这一天的训练。"
+                        showPlanPacks = false
+                        return
+                    }
+                }
                 if ClubDates.calendar.isDateInToday(selectedDate) && hasActiveOrUnconfirmedWorkoutToday {
                     store.message = "当前有一场训练正在进行中或待确认，请先继续完成或确认。"
                     openWorkoutAfterPrep = true
@@ -325,7 +392,7 @@ struct ClubPlanHub: View {
         .bojiOnChange(of: showPlanPacks) { _, shown in
             guard !shown, openWorkoutAfterPrep else { return }
             openWorkoutAfterPrep = false
-            openWorkout()
+            openAfterPreview()
         }
         // BUILD196 #3：训练页无动画盖上来以后，本页持有的列表 / 预览状态跟着清掉，回来时停在训练页本身。
         .bojiResetOnTrainingCover {
@@ -340,7 +407,7 @@ struct ClubPlanHub: View {
         .sheet(item: $prepPack, onDismiss: {
             if openWorkoutAfterPrep {
                 openWorkoutAfterPrep = false
-                openWorkout()
+                openAfterPreview()
             }
         }) { pack in
             BojiWorkoutPreviewSheet(date: selectedDate, pendingPack: pack, onAddedForAnotherDay: { openWorkoutAfterPrep = true }) {
@@ -387,8 +454,22 @@ struct ClubPlanHub: View {
         .bojiPush(isPresented: $showManualPlan) { BojiPlanWorkbench197(startDate: max(Date(), selectedDate)) }
         .bojiPush(isPresented: $showVersions) { ClubPlanVersionsView() }
         .bojiPush(item: $planRoute) { route in TrainingPlansView(focusDate: selectedDate, initialCycleStart: route.cycleStart) }
-        .sheet(item: $moveRoute) { route in PlanMoveSheet(sourceDate: route.date) }
-        .bojiPush(item: $advanceRoute) { route in AdvanceWorkoutView(date: route.date) }
+        // BUILD214 #9：换日期、往后推都是内容多的页面，改为全屏 push（原来是半屏 sheet）。
+        .bojiPush(item: $moveRoute) { route in PlanMoveSheet(sourceDate: route.date) }
+        .bojiPush(item: $shiftFromRoute) { route in ShiftScheduleView(startDate: route.date) }
+        .bojiPush(item: $advanceRoute) { route in
+            AdvanceWorkoutView(date: route.date, initialSource: route.source, onApplied: { selectedDate = $0 })
+        }
+        .bojiPush(item: $backfillRoute) { route in
+            BojiBackfillWorkoutView(date: route.date, startsNewSession: route.startsNewSession)
+                .id(route.id)
+        }
+        // BUILD214 #10：「调整动作和组数」：训前准备页的调整模式，每行点开就能改组数 / 次数 / 重量，底部是「完成」。
+        .sheet(item: $adjustDayRoute) { route in
+            BojiWorkoutPreviewSheet(date: route.date, adjustOnly: true) { adjustDayRoute = nil }
+                .environment(\.clubEmbeddedNavigation132, false)
+                .environment(\.clubPushed132, false)
+        }
         .bojiPush(item: $summarySessionRoute) { route in
             ClubWorkoutSummaryView(
                 date: route.date,
@@ -405,14 +486,13 @@ struct ClubPlanHub: View {
             ClubDaySessionListView(date: route.date)
         }
         .fullScreenCover(isPresented: $showLibrary) {
-            NavigationStack {
-                ExerciseLibraryView(date: selectedDate) { showLibrary = false }
-                    .navigationTitle("添加到 \(ClubDates.label(selectedDate))")
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton() } }
-            }
+            searchContent
+                .environment(\.clubEmbeddedNavigation132, false)
+                .environment(\.clubPushed132, false)
         }
-        .alert("设为休息日？", isPresented: $showRestConfirm) {
-            Button("设为休息日", role: .destructive) {
+        .alert(restDate.map { ClubDates.calendar.isDateInToday($0) ? "今天改为休息日？" : "\(ClubDates.label($0))改为休息日？" } ?? "改为休息日？",
+               isPresented: $showRestConfirm) {
+            Button("改为休息日", role: .destructive) {
                 if let date = restDate, !store.setPlannedRestDay(on: date) {
                     store.message = store.takeMessage(fallback: "这一天暂时不能改为休息日，请先确认没有已开始的训练。")
                 }
@@ -420,7 +500,7 @@ struct ClubPlanHub: View {
             }
             Button("取消", role: .cancel) { restDate = nil }
         } message: {
-            Text("清空未开始安排，已完成记录保留。")
+            Text("这天的安排会去掉，后面的不变。")
         }
     }
 
@@ -541,32 +621,61 @@ struct ClubPlanHub: View {
 
     // MARK: - BUILD197-v9：同一行双液态玻璃入口——左「动作库搜索框」+ 右「我的计划」醒目胶囊（不叠罗汉、一眼可见）
 
+    @ViewBuilder private var searchContent: some View {
+        if ClubDates.key(searchDate) < ClubDates.key(Date()) {
+            if searchSeed.isEmpty {
+                NavigationStack {
+                    ExerciseLibraryView(date: searchDate, selectionAction: { item in
+                        searchSeed = BojiWorkoutPreviewSheet.libraryDraft([item], tag: nil, customExercises: store.customExercises)
+                    }, added: {})
+                    .navigationTitle("补记到 \(ClubDates.label(searchDate))")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton() } }
+                }
+            } else {
+                BojiBackfillWorkoutView(date: searchDate, seed: searchSeed)
+            }
+        } else {
+            NavigationStack {
+                ExerciseLibraryView(date: searchDate) { showLibrary = false }
+                    .navigationTitle("添加到 \(ClubDates.label(searchDate))")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton() } }
+            }
+        }
+    }
+
     private var compactWorkbenchGrid: some View {
         let libraryCount = ExerciseVisibleCatalog.count
-        let hasCycle = currentCycle != nil
-        return HStack(spacing: 10) {
+        let label = cycleTitle ?? "我的计划"
+        let hasCycle = label != "我的计划"
+        let layout = trainingSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
             Button {
                 BojiHaptics.tick()
+                if resumePastIfNeeded() { return }
+                if ClubDates.calendar.isDateInToday(selectedDate), let overnightResume { overnightResume(); return }
+                searchDate = selectedDate
+                searchSeed = []
                 showLibrary = true
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(BojiColor.textSecondary)
-                    Text(libraryCount > 0 ? "搜索 \(libraryCount) 个动作…" : "搜索动作库…")
-                        .font(.system(size: 15, weight: .medium))
+                    Text(libraryCount > 0 && trainingSize <= .large ? "搜索 \(libraryCount) 个动作…" : "搜索动作库…")
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(BojiColor.textSecondary)
-                        .lineLimit(1)
+                        .lineLimit(trainingSize.isAccessibilitySize ? nil : 1)
                     Spacer(minLength: 2)
                 }
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity)
-                .frame(height: 46)
+                .frame(minHeight: 46)
                 .clubFloatingGlass(in: Capsule())
             }
             .buttonStyle(.bojiTap)
             .accessibilityIdentifier("plan-open-library")
             .accessibilityLabel("搜索动作库")
+            .accessibilityHint("为\(ClubDates.label(selectedDate))选择动作")
 
             Button {
                 BojiHaptics.tick()
@@ -574,22 +683,23 @@ struct ClubPlanHub: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "calendar.badge.clock")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(hasCycle ? BojiColor.emerald : BojiColor.textPrimary)
-                    Text(hasCycle ? "当前计划" : "我的计划")
-                        .font(.system(size: 15, weight: .semibold))
+                    Text(label)
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(BojiColor.textPrimary)
-                        .lineLimit(1)
+                        .lineLimit(trainingSize.isAccessibilitySize ? nil : 1)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(BojiColor.textTertiary)
                 }
                 .padding(.horizontal, 14)
-                .frame(height: 46)
+                .frame(minHeight: 46)
                 .clubFloatingGlass(in: Capsule())
             }
             .buttonStyle(.bojiTap)
-            .accessibilityLabel("我的计划")
+            .accessibilityLabel(label)
+            .accessibilityIdentifier("training-plans")
         }
         .clubGlassGroup(spacing: 10)
     }
@@ -600,6 +710,7 @@ struct ClubPlanHub: View {
         let allPacks = store.syncedPlanTemplates().filter { BojiPlanPackEngine.isPack($0) }
         let customPacks = allPacks.filter { !BojiPlanPackEngine.isPreset($0) }
         let orderedPacks = customPacks + allPacks.filter { BojiPlanPackEngine.isPreset($0) }
+        let cardWidth = trainingSize.isAccessibilitySize ? max(140, packViewport - 4) : max(128, (packViewport - 12) / 2)
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
@@ -630,9 +741,9 @@ struct ClubPlanHub: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
-                    // BUILD183 #10：海报封面；点一下 = 加到这一天 → 今天直接打开训前准备（不再有单独的训练包预览页）。
+                    // 仅首页使用横版。所有日期先预览，不在轻点时写入。
                     ForEach(orderedPacks.prefix(10)) { pack in
-                        BojiPackPosterCard(pack: pack, width: 140) { startPack(pack) }
+                        TrainingPackTile217(pack: pack, date: selectedDate, width: cardWidth) { startPack(pack) }
                             .contextMenu {
                                 if !BojiPlanPackEngine.isPreset(pack) {
                                     Button { editingPack = pack } label: { Label("编辑", systemImage: "pencil") }
@@ -644,6 +755,12 @@ struct ClubPlanHub: View {
                 .padding(.vertical, 2)
             }
             .bojiAligned()
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.onAppear { packViewport = proxy.size.width }
+                        .bojiOnChange(of: proxy.size.width) { _, value in packViewport = value }
+                }
+            }
         }
         .padding(.top, 4)
     }

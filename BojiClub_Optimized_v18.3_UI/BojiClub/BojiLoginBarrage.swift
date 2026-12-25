@@ -28,7 +28,7 @@ enum BojiLoginReviews {
     static let features: [BojiLoginReview] = [
         .init(text: "拍一张照，记下一餐", author: ""),
         .init(text: "Apple Watch 帮你数组数", author: ""),
-        .init(text: "每晚一份训练日报", author: ""),
+        .init(text: "每天一份训练日报", author: ""),
         .init(text: "蛋白还差多少，一眼看清", author: ""),
         .init(text: "跑步机、爬坡机实时仪表", author: ""),
         .init(text: "每周一送上周复盘", author: ""),

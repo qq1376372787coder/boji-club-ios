@@ -167,6 +167,14 @@ final class CloudAIHealthTests202: XCTestCase {
         XCTAssertNil(object["weightSamples"])
     }
 
+    func testTokenHub219AttributionAndLegacy() {
+        for (id, name) in [("hy4-flash","由腾讯混元大模型生成"),("mimo-v2.6-flash","由小米MiMo大模型生成"),("deepseek/deepseek-flash","由深度求索DeepSeek大模型生成")] {
+            XCTAssertEqual(BojiAIModelSignature.resolve(provider: nil, model: id)?.text, name)
+        }
+        XCTAssertEqual(BojiAIModelSignature.resolve(provider: "ds219", model: nil)?.text, "由深度求索DeepSeek大模型生成")
+        XCTAssertEqual(BojiAIModelSignature.resolve(provider: "deepseek", model: "deepseek/deepseek-flash")?.text, "内容由DeepSeek大模型生成")
+    }
+
     func testNoticeVersionMatchesServerContract() {
         XCTAssertEqual(AIPrivacyNotice.version, "2026-12-12.cloud-ai-v2")
         XCTAssertTrue(AIPrivacyNotice.supports("2026-12-05.cloud-ai-health-v1"))

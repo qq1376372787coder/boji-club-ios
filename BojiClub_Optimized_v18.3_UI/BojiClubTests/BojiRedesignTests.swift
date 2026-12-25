@@ -1,4 +1,5 @@
 import XCTest
+import HealthKit
 @testable import BojiClub
 
 @MainActor
@@ -567,18 +568,21 @@ final class Build185Tests: XCTestCase {
         XCTAssertFalse(decoded.workoutEnabled)
     }
 
-    /// #16：老用户保存的饮食卡顺序升级后，四张营养小卡插在「营养目标」后面。
+    /// #16：老用户保存的饮食卡顺序升级后，四张营养小卡插在「营养目标」后面；BUILD219 饮水与饮食计划拆成两张独立半宽卡。
     func testDietOrderInsertsMacroTilesAfterHeader() {
         // BUILD191 的顺序规则（四张营养卡插到营养目标后面）只对旧版饮食页生效。
         let legacy = BojiRecordsLayoutStore.defaultDiet191.map(\.id)
         let order = BojiRecordsLayoutStore.reconcileDiet(saved: ["diet_timeline", "diet_macros", "diet_journal"], defaults: legacy)
-        XCTAssertEqual(order, ["diet_timeline", "diet_macros", "diet_calories", "diet_protein", "diet_carbs", "diet_fat", "diet_journal"])
+        XCTAssertEqual(order, ["diet_timeline", "diet_macros", "diet_calories", "diet_protein", "diet_carbs", "diet_fat", "diet_journal", "diet_water218", "diet_plan218"])
         XCTAssertEqual(BojiRecordsLayoutStore.reconcileDiet(saved: nil, defaults: legacy), legacy)
         // BUILD195：餐盘第一次出现时放到最前，营养目标 / 三张小卡从老顺序里去掉。
         let v195 = BojiRecordsLayoutStore.defaultDiet195.map(\.id)
-        // BUILD196 #7：饮食手账并进时间轴卡，老顺序里的 diet_journal 也去掉。
+        // BUILD196 #7 + BUILD219：饮食手账并进时间轴卡，新增饮水 + 饮食计划两张独立半宽卡。
         XCTAssertEqual(BojiRecordsLayoutStore.reconcileDiet(saved: ["diet_timeline", "diet_macros", "diet_protein", "diet_journal"], defaults: v195),
-                       ["diet_plate", "diet_timeline", "diet_calories"])
+                       ["diet_plate", "diet_water218", "diet_plan218", "diet_timeline", "diet_calories"])
+        // 老版本保存的合并卡 diet_rhythm218 原位迁移拆分为 diet_water218 + diet_plan218。
+        XCTAssertEqual(BojiRecordsLayoutStore.reconcileDiet(saved: ["diet_plate", "diet_rhythm218", "diet_calories", "diet_timeline"], defaults: v195),
+                       ["diet_plate", "diet_water218", "diet_plan218", "diet_calories", "diet_timeline"])
     }
 
     #if canImport(ActivityKit)
@@ -1136,6 +1140,86 @@ final class Build188SenseQualityTests: XCTestCase {
         XCTAssertGreaterThan(BojiCardioPhysics.distanceKMPerSecond(machine: .swimming, speedKMH: 1.8), 0)
     }
 
+    func testSkiErgAndGeneralCardioDoNotFallbackToTreadmill() {
+        XCTAssertEqual(BojiCardioMachineKind.infer(from: "滑雪机"), .skiErg)
+        XCTAssertEqual(BojiCardioMachineKind.infer(from: "SkiErg"), .skiErg)
+        XCTAssertEqual(BojiCardioMachineKind.skiErg.title, "滑雪机")
+        XCTAssertEqual(BojiCardioMachineKind.skiErg.symbol, "figure.skiing.crosscountry")
+        XCTAssertEqual(BojiCardioMachineKind.skiErg.libraryID, "2142")
+        XCTAssertGreaterThan(BojiCardioPhysics.kcalPerSecond(machine: .skiErg, speedKMH: 10.0, inclineOrLevel: 5.0, weightKG: 68), 0)
+        XCTAssertGreaterThan(BojiCardioPhysics.distanceKMPerSecond(machine: .skiErg, speedKMH: 10.0), 0)
+        XCTAssertEqual(HealthDataService.activityType(for: .skiErg), .crossCountrySkiing)
+
+        for name in ["快走", "健身操", "原地踏步", "低冲击开合步", "手摇功率车", "前后踏步", "小步跑", "自定义有氧"] {
+            let inferred = BojiCardioMachineKind.infer(from: name)
+            XCTAssertEqual(inferred, .general, "\(name) 不应回落到跑步机")
+            XCTAssertEqual(inferred.displayTitle(forExerciseName: name), name)
+        }
+        XCTAssertEqual(BojiCardioMachineKind.infer(from: "跑步机"), .treadmill)
+        XCTAssertEqual(BojiCardioMachineKind.infer(from: "跑步机爬坡走"), .inclineWalker)
+        XCTAssertEqual(BojiCardioMachineKind.infer(from: "健身车椭圆机"), .elliptical)
+        XCTAssertGreaterThan(BojiCardioPhysics.kcalPerSecond(machine: .general, speedKMH: 0, inclineOrLevel: 2.0, weightKG: 68), 0)
+        XCTAssertEqual(BojiCardioPhysics.distanceKMPerSecond(machine: .general, speedKMH: 10.0), 0)
+        XCTAssertEqual(HealthDataService.activityType(for: .general), .mixedCardio)
+
+        let customDetail = CardioSessionDetail(
+            machine: .general, elapsedSeconds: 600, distanceKM: 0, elevationGainMeters: 0,
+            floors: 0, avgSpeedKMH: 0, avgInclinePercent: 2, estimatedCalories: 72, customTitle: "健身操"
+        )
+        XCTAssertEqual(customDetail.displayTitle, "健身操")
+        let fallbackDetail = CardioSessionDetail(
+            machine: .skiErg, elapsedSeconds: 600, distanceKM: 1.8, elevationGainMeters: 0,
+            floors: 0, avgSpeedKMH: 10.8, avgInclinePercent: 5, estimatedCalories: 95
+        )
+        XCTAssertEqual(fallbackDetail.displayTitle, "滑雪机")
+        XCTAssertEqual(BojiCardioMachineKind.general.intensityLabel(for: 1), "轻度")
+        XCTAssertEqual(BojiCardioMachineKind.general.intensityLabel(for: 2), "标准")
+        XCTAssertEqual(BojiCardioMachineKind.general.intensityLabel(for: 3), "高强度")
+
+        // 外部 Apple 健康：滑雪机与混合有氧应纳入自动导入与名称识别
+        let now = Date()
+        let src = HealthSource(id: "com.apple.health.watch", name: "Apple Watch")
+        let skiWorkout = DeviceWorkout(
+            id: "hk-ski-001", name: "滑雪机", start: now.addingTimeInterval(-1200), end: now,
+            minutes: 20, calories: 180, source: src, activityKind: "skiing"
+        )
+        let mixedWorkout = DeviceWorkout(
+            id: "hk-mixed-001", name: "混合有氧", start: now.addingTimeInterval(-1200), end: now,
+            minutes: 20, calories: 150, source: src, activityKind: "mixedCardio"
+        )
+        let defaults = Set(BojiExternalWorkouts.defaultAutoImportKindsCSV.split(separator: ",").map(String.init))
+        XCTAssertEqual(BojiExternalWorkouts.normalizedKind(for: skiWorkout), "skiing")
+        XCTAssertEqual(BojiExternalWorkouts.normalizedKind(for: mixedWorkout), "other")
+        XCTAssertTrue(BojiExternalWorkouts.shouldAutoImport(skiWorkout, enabled: true, selectedKinds: defaults, minMinutes: 15, dismissedIDs: []))
+        XCTAssertTrue(BojiExternalWorkouts.shouldAutoImport(mixedWorkout, enabled: true, selectedKinds: defaults, minMinutes: 15, dismissedIDs: []))
+        XCTAssertEqual(BojiCardioMath.matchingWorkout([skiWorkout], exerciseName: "滑雪机")?.id, skiWorkout.id)
+
+        // 未来排期快捷有氧：滑雪机 / 椭圆机 / 游泳 / 自由有氧不得误标为 boji-cardio-run
+        let store = AppStore()
+        let futureDate = Calendar.current.date(byAdding: .day, value: 5, to: now) ?? now
+        _ = store.deleteAllTraining(on: futureDate)
+        defer { _ = store.deleteAllTraining(on: futureDate) }
+        if store.addQuickCardioExercise(name: "滑雪机", minutes: 10, on: futureDate) {
+            let skiEx = store.log(for: futureDate).exercises.last
+            XCTAssertEqual(skiEx?.libraryID, "2142")
+            XCTAssertEqual(skiEx?.equipment, "滑雪机")
+            XCTAssertEqual(skiEx?.isCardioExercise, true)
+            XCTAssertEqual(skiEx?.isRunningExercise, false)
+        }
+        if store.addQuickCardioExercise(name: "健身操", minutes: 20, on: futureDate) {
+            let danceEx = store.log(for: futureDate).exercises.last
+            XCTAssertEqual(danceEx?.libraryID, "boji-cardio-general")
+            XCTAssertEqual(danceEx?.equipment, "健身操")
+            XCTAssertEqual(danceEx?.isCardioExercise, true)
+            XCTAssertEqual(danceEx?.isRunningExercise, false)
+        }
+        if store.addQuickCardioExercise(name: "户外跑步", minutes: 20, on: futureDate) {
+            let runEx = store.log(for: futureDate).exercises.last
+            XCTAssertEqual(runEx?.libraryID, "boji-cardio-run")
+            XCTAssertEqual(runEx?.isRunningExercise, true)
+        }
+    }
+
     func testWorkoutSetHintCarriesOverCustomRepsFromPreviousSet() {
         let firstSet = TrainingSet(weight: 10, reps: 12, completed: true, actualEntered: true)
         let nextSet = TrainingSet(weight: 0, reps: 10, completed: false, actualEntered: false)
@@ -1421,5 +1505,59 @@ final class Build188SenseQualityTests: XCTestCase {
             completed: [orphanEvent]
         )
         XCTAssertFalse(store.importWatchStrengthWorkout(orphanResult, on: date))
+    }
+}
+
+extension BojiRedesignTests {
+    func testReportMorning215() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier:"Asia/Shanghai"))
+        let date = try XCTUnwrap(calendar.date(from: DateComponents(year:2026,month:12,day:31,hour:23,minute:20)))
+        var settings = ClubAutomationSettings()
+        for h in 6...10 {
+            settings.dailyChoice215 = 24 + h
+            let due = settings.due215(date,calendar:calendar)
+            XCTAssertEqual(calendar.component(.year,from:due),2027)
+            XCTAssertEqual(calendar.component(.day,from:due),1)
+            XCTAssertEqual(calendar.component(.hour,from:due),h)
+            let restored = try JSONDecoder().decode(ClubAutomationSettings.self,from:JSONEncoder().encode(settings))
+            XCTAssertEqual(restored.dailyChoice215,h+24)
+        }
+        settings.dailyChoice215 = 22
+        XCTAssertEqual(settings.dayShift215,0)
+        XCTAssertEqual(calendar.component(.day,from:settings.due215(date,calendar:calendar)),31)
+    }
+    func testCycle215() throws {
+        let sample = #"{"v":1,"p":"official215-07","ti":"鹿晨辉训练思路参考｜经典五分化","nt":"薄肌独立编排，参考公开教学主题，非作者原版或联名。五个部位按顺序轮换，每两练休一天，15 天完整轮换两遍。 从能稳定完成的重量开始，按实际恢复调整。","sp":"split5","wk":8,"lv":"advanced","gl":"增肌","pk":[{"v":1,"p":"official215-07-0","ti":"胸","tg":"胸","rv":0,"iw":false,"mv":[{"n":"平板杠铃卧推","m":"胸","l":"0025","u":"次","k":3,"r":8,"s":30,"t":100},{"n":"上斜哑铃卧推","m":"胸","l":"0314","u":"次","k":3,"r":10,"s":30,"t":100},{"n":"蝴蝶机夹胸","m":"胸","l":"0596","u":"次","k":2,"r":12,"s":30,"t":70},{"n":"中位绳索夹胸","m":"胸","l":"0188","u":"次","k":2,"r":15,"s":30,"t":70}],"cx":[]},{"v":1,"p":"official215-07-1","ti":"背","tg":"背","rv":0,"iw":false,"mv":[{"n":"引体向上","m":"背","l":"0652","u":"次","k":3,"r":8,"s":30,"t":100},{"n":"杠铃俯身划船","m":"背","l":"0027","u":"次","k":3,"r":10,"s":30,"t":100},{"n":"器械坐姿划船","m":"背","l":"1350","u":"次","k":2,"r":12,"s":30,"t":70},{"n":"绳索直臂下压（直杆变式）","m":"背","l":"0199","u":"次","k":2,"r":12,"s":30,"t":70}],"cx":[]},{"v":1,"p":"official215-07-2","ti":"腿","tg":"大腿","rv":0,"iw":false,"mv":[{"n":"杠铃深蹲","m":"大腿","l":"0043","u":"次","k":3,"r":8,"s":30,"t":100},{"n":"45度腿举","m":"大腿","l":"0739","u":"次","k":3,"r":12,"s":30,"t":100},{"n":"杠铃罗马尼亚硬拉","m":"臀","l":"0085","u":"次","k":2,"r":10,"s":30,"t":70},{"n":"坐姿腿弯举","m":"大腿","l":"0599","u":"次","k":2,"r":15,"s":30,"t":70},{"n":"45度腿举机提踵","m":"小腿","l":"0738","u":"次","k":2,"r":15,"s":30,"t":70}],"cx":[]},{"v":1,"p":"official215-07-3","ti":"肩","tg":"肩","rv":0,"iw":false,"mv":[{"n":"坐姿哑铃肩推","m":"肩","l":"0405","u":"次","k":3,"r":10,"s":30,"t":100},{"n":"哑铃侧平举","m":"肩","l":"0334","u":"次","k":3,"r":15,"s":30,"t":100},{"n":"反向蝴蝶机","m":"肩","l":"0602","u":"次","k":2,"r":15,"s":30,"t":70},{"n":"单臂绳索侧平举","m":"肩","l":"0192","u":"次","k":2,"r":15,"s":30,"t":70}],"cx":[]},{"v":1,"p":"official215-07-4","ti":"臂","tg":"手臂","rv":0,"iw":false,"mv":[{"n":"杠铃弯举","m":"手臂","l":"0031","u":"次","k":3,"r":10,"s":30,"t":100},{"n":"绳索下压（绳把）","m":"手臂","l":"0200","u":"次","k":3,"r":12,"s":30,"t":100},{"n":"哑铃锤式弯举","m":"手臂","l":"0313","u":"次","k":2,"r":12,"s":30,"t":70},{"n":"绳索过顶臂屈伸（绳把）","m":"手臂","l":"0194","u":"次","k":2,"r":12,"s":30,"t":70}],"cx":[]}],"pg":{"t":"none","d":0},"rm":"loop","ls":[0,1,null,2,3,null,4,0,null,1,2,null,3,4,null],"rl":"练 2 休 1","cy":[0,1,null,2,3,null,4]}"#
+        let plan = try JSONDecoder().decode(BojiSharedPlan190.self,from:Data(sample.utf8))
+        XCTAssertEqual(plan.loopTrainCount,2)
+        XCTAssertEqual(plan.loopRestCount,1)
+        XCTAssertEqual(plan.effectiveLoopSequence.count,15)
+        XCTAssertEqual(plan.trainingDays,5)
+        for n in 1...6 {
+            for r in 1...3 {
+                let v = plan.rhythm215(n,r)
+                XCTAssertEqual(v.loopTrainCount,n)
+                XCTAssertEqual(v.loopRestCount,r)
+                XCTAssertEqual(v.cycle.count,7)
+                XCTAssertEqual(v.effectiveLoopSequence.compactMap { $0 }.count % 5,0)
+                XCTAssertLessThanOrEqual(v.effectiveLoopSequence.count,63)
+            }
+        }
+    }
+    func testBundledCatalog215() async throws {
+        let items = try await ExerciseLibraryAPI.search("",limit:2000)
+        XCTAssertGreaterThanOrEqual(items.count,1337)
+        XCTAssertEqual(Set(items.map(\.id)).count, items.count)
+        let chinese = try await ExerciseLibraryAPI.search("卧推")
+        let phonetic = try await ExerciseLibraryAPI.search("wotui")
+        XCTAssertFalse(chinese.isEmpty)
+        XCTAssertFalse(phonetic.isEmpty)
+    }
+    func testNoAccountReroute215() async throws {
+        let url = try XCTUnwrap(URL(string:"https://api.bojiclub.fun/account/v1/me/automation"))
+        let request = await Routes215.shared.choose(URLRequest(url:url),ai:true)
+        XCTAssertEqual(request.url,url)
+        XCTAssertFalse(Routes215.beforeSend(URLError(.timedOut)))
     }
 }

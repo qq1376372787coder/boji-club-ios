@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import AuthenticationServices
 import UserNotifications
+import UIKit
 
 
 /// 一根「不订阅 objectWillChange」的服务引用。
@@ -125,6 +126,7 @@ struct BojiClubApp: App {
                         watchSync: watchSync,
                         imuFlywheel: imuFlywheel
                     ))
+                    .task { await Routes215.shared.refresh() }
                     .onAppear {
                         watchSync.bind(store: store, airpods: airpods, flywheel: imuFlywheel)
                         watchSync.syncPlan(from: store, on: Date())
@@ -256,18 +258,18 @@ struct RootView: View {
     // 这几个服务只调用方法、不读 @Published，所以走普通 Environment：
     // 用 @EnvironmentObject 会让它们每次发布都带着整条页面链重算。
     @Environment(\.bojiBackgroundServices) private var services
-    @EnvironmentObject private var automation: ClubAutomationService
+    // 性能优化：automation / runTrackStore 不再通过 @EnvironmentObject 订阅，
+    // 避免后台轮询状态或跑步记录变动导致 RootView 带动整棵页面树重算；
+    // 真正需要响应的属性改为定点 onReceive 监听。
+    private var automation: ClubAutomationService { BojiAppModel.shared.automation }
     @EnvironmentObject private var account: AccountService
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var ai: AIService
     @EnvironmentObject private var membership: MembershipService
     @EnvironmentObject private var notifications: AppNotificationService
     @Environment(\.scenePhase) private var scenePhase
-    // #9：不要用 @EnvironmentObject 订阅跑步引擎：跑步时它每秒发布（用时、距离、轨迹点），
-    // RootView 订阅它 = 整个 App 视图链每秒重算一次，所有页面滑动都会一顿一顿。
-    // 这里只在需要时读值，「驾驶舱是否显示」改用 onReceive 单独监听。
     private var runEngine: BojiRunEngine { BojiRunEngine.shared }
-    @EnvironmentObject private var runTrackStore: BojiRunTrackStore
+    private var runTrackStore: BojiRunTrackStore { BojiRunTrackStore.shared }
     // 不要用 @EnvironmentObject：耳机姿态服务在收帧时会发布，RootView 不该跟着它重算整条页面链。
     @Environment(\.bojiAirPodsService) private var airpods: BojiAirPodsMotionService?
     @State private var showRecordRepair = false
@@ -276,6 +278,8 @@ struct RootView: View {
     @State private var lastForegroundSyncAt: Date?
     @State private var lastForegroundSyncUserID: Int?
     @State private var pendingCardioDraft: BojiCardioDraft? = nil
+    @State private var pendingRunDraft: BojiRunDraft? = nil
+    @State private var lastIncludeHealthRecovery: Bool? = nil
     @AppStorage("remoteConfig.dismissedVersion") private var dismissedConfigVersion = -1
     @ObservedObject private var envelope = EnvelopePresenter.shared
 
@@ -325,8 +329,18 @@ struct RootView: View {
                     BojiFlowPresenter.shared.dismiss(id: "cardio-cockpit")
                 }
             }
+            // BUILD213 #4：手表上开始的室内有氧，手机自动进和手机发起时同一个有氧页面（手表主导模式）。
+            .onReceive(WatchLiveWorkoutCoordinator.shared.$live) { live in
+                attachWatchCardio(live)
+            }
+            .bojiOnChange(of: account.phase) { _, _ in
+                attachWatchCardio(WatchLiveWorkoutCoordinator.shared.live)
+            }
             .onReceive(BojiCardioEngine.shared.$pendingDraft) { draft in
                 pendingCardioDraft = draft
+            }
+            .onReceive(BojiRunTrackStore.shared.$pendingDraft) { draft in
+                pendingRunDraft = draft
             }
             .alert(
                 "检测到未结束的室内有氧",
@@ -356,7 +370,7 @@ struct RootView: View {
                 }
             } message: {
                 if let draft = pendingCardioDraft {
-                    Text("上次 \(draft.machine.title) 已进行 \(BojiCardioMath.clockLabel(seconds: draft.elapsedSeconds))，是否继续计时？")
+                    Text("上次 \(draft.displayTitle) 已进行 \(BojiCardioMath.clockLabel(seconds: draft.elapsedSeconds))，是否继续计时？")
                 }
             }
             .alert(
@@ -365,7 +379,7 @@ struct RootView: View {
                     get: {
                         account.phase == .ready
                             && pendingCardioDraft == nil
-                            && runTrackStore.pendingDraft != nil
+                            && pendingRunDraft != nil
                             && !runEngine.isPresentingCockpit
                             && !runEngine.isRunActive
                             && ProcessInfo.processInfo.environment["BOJI_AUDIT_SCREEN"] == nil
@@ -374,7 +388,7 @@ struct RootView: View {
                 )
             ) {
                 Button("继续跑步") {
-                    if let draft = runTrackStore.pendingDraft {
+                    if let draft = pendingRunDraft {
                         runEngine.resumeDraft(
                             draft,
                             store: store,
@@ -388,7 +402,7 @@ struct RootView: View {
                     runEngine.discardPendingDraft()
                 }
             } message: {
-                if let draft = runTrackStore.pendingDraft {
+                if let draft = pendingRunDraft {
                     Text("上次 \(draft.mode.title) 已记录 \(draft.distanceKM.formatted(.number.precision(.fractionLength(2)))) km，是否继续？")
                 }
             }
@@ -453,7 +467,7 @@ struct RootView: View {
                     icon: "exclamationmark.triangle.fill",
                     title: store.localRecovery != nil ? "本机记录需要恢复" : store.photoSyncIssues.isEmpty ? "有照片附件待清理" : "记录已保留，\(store.photoSyncIssues.count) 张照片待处理",
                     detail: "点击查看安全的处理与恢复方式",
-                    tint: BojiColor.timerAccent,
+                    tint: BojiColor.warningAmber,
                     actionTitle: "处理",
                     action: { showRecordRepair = true }
                 )
@@ -461,15 +475,33 @@ struct RootView: View {
         }
         .sheet(isPresented: $showRecordRepair) { RecordRepairView() }
         .bojiOnChange(of: account.user?.id) { _, _ in showRecordRepair = false }
+        .bojiOnChange(of: store.localRecovery == nil && store.photoSyncIssues.isEmpty && store.mediaCleanupNotice == nil) { _, clean in
+            if clean { showRecordRepair = false }
+        }
     }
 
     private var accountLifecycleContent: some View {
         recoveryContent
         .task { if case .checking = account.phase { await account.restore() } }
         .onReceive(NotificationCenter.default.publisher(for: ASAuthorizationAppleIDProvider.credentialRevokedNotification)) { _ in Task { await account.checkAppleCredential(force: true) } }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            // BUILD216：设备解锁后若本机记录此前处于锁屏静默等待态，立刻无感恢复。
+            _ = store.retryLocalRecordsIfNeeded()
+        }
+        .bojiOnChange(of: store.protectedDataRecoveryRevision) { _, _ in
+            // BUILD216：无论是通知自动自愈还是用户点击重新读取恢复，统一在此补同步手表与云端，杜绝通知顺序竞态。
+            guard !store.awaitingProtectedDataUnlock, store.canSave, account.user != nil else { return }
+            services.watchSync?.flushUnresolvedEvents()
+            services.watchSync?.syncPlan(from: store, on: Date())
+            WatchLiveWorkoutCoordinator.shared.accountDidActivate()
+            if !account.isPreviewAccount {
+                store.beginCloudSync(account: account, ai: ai)
+            }
+        }
         .bojiOnChange(of: scenePhase, initial: true) { _, phase in
             services.weekly?.setForeground(phase == .active)
             if phase == .active {
+                _ = store.retryLocalRecordsIfNeeded()
                 BojiCardioEngine.shared.handleForegroundResume()
                 services.watchSync?.flushUnresolvedEvents()
                 Task {
@@ -506,14 +538,14 @@ struct RootView: View {
                 ai.memberAIAllowed = allowed
                 runTrackStore.memberWritesAllowed = allowed
                 notifications.habitRemindersAllowed = account.user?.membership?.active == true || account.isPreviewAccount
-                // 闸门先设好，再处理手表事件、下发计划。原来顺序反了：登录后的第一批手表记组会在
-                // 「闸门还没设」的瞬间被放行，下发的第一份计划里带的也还是上一个账号的会员状态。
-                services.watchSync?.flushUnresolvedEvents()
-                services.watchSync?.syncPlan(from: store, on: Date())
-                // BUILD199：账号接上后登记 push-to-start 令牌，并把手表训练的实时状态和本机记录对一遍。
-                WatchLiveWorkoutCoordinator.shared.accountDidActivate()
-                if !account.isPreviewAccount {
-                    store.beginCloudSync(account: account, ai: ai)
+                // 闸门先设好，再处理手表事件、下发计划。若此时处于锁屏静默等待态，等解锁自愈后再补发，不向手表刷空计划。
+                if !store.awaitingProtectedDataUnlock {
+                    services.watchSync?.flushUnresolvedEvents()
+                    services.watchSync?.syncPlan(from: store, on: Date())
+                    WatchLiveWorkoutCoordinator.shared.accountDidActivate()
+                    if !account.isPreviewAccount {
+                        store.beginCloudSync(account: account, ai: ai)
+                    }
                 }
             }
             else { store.deactivateAccount(); ai.deactivateAccount() }
@@ -524,10 +556,12 @@ struct RootView: View {
             services.health?.activate(owner)
             try? await account.syncAIConsentDecision(owner: owner, refresh: true)
         }
-        .bojiOnChange(of: store.syncStatus) { _, value in
+        .onReceive(store.syncStatusMonitor.$status.removeDuplicates().dropFirst()) { value in
             if case .synced = value {
-                services.watchSync?.flushUnresolvedEvents()
-                services.watchSync?.syncPlan(from: store, on: Date())
+                Task { @MainActor in
+                    services.watchSync?.flushUnresolvedEvents()
+                    services.watchSync?.syncPlan(from: store, on: Date())
+                }
             }
         }
         .task(id: "\(account.pendingLocalErasureIDs)-\(account.localErasureRetry)") {
@@ -596,6 +630,11 @@ struct RootView: View {
                     }
                     else if route.kind == "task" || route.kind == "task_center" { TaskCenterView() }
                     else if route.kind == "body" { BodyWeightEntrySheet(date: ClubDates.date(fromKey: route.date) ?? Date()) }
+                    else if route.kind == "diet218" {
+                        ScrollView {
+                            DietPanel218(date: Date(), owner: route.accountID, range: nil).padding()
+                        }.navigationTitle("饮食计划与饮水")
+                    }
                     else if route.kind == "meal" {
                         if let date = ClubDates.date(fromKey: route.date) { MealEditorView(date: date) }
                         else { EmptyNote(title: "日期不可用", detail: "请从输入框左侧“＋”或侧栏“我的记录 → 饮食”重新打开登记。") }
@@ -632,6 +671,10 @@ struct RootView: View {
             notifications.syncMealReminders(days: store.state.days)
             syncDinnerNudge()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            notifications.syncMealReminders(days: store.state.days)
+            if store.editingAccountID != nil { WaterHealth218.shared.refresh(store) }
+        }
         .bojiOnChange(of: store.mealReminderSignature) { _, _ in
             // 记录/删除餐食后重排：已有记录的餐次不再提醒；补记晚餐后也立刻撤掉日报前晚餐提醒。
             notifications.syncMealReminders(days: store.state.days)
@@ -647,6 +690,18 @@ struct RootView: View {
             membership.activate(account: account.user, accountService: account)
         }
         .bojiOnChange(of: ai.cloudChangeID) { _, _ in store.scheduleCloudSync() }
+    }
+
+    /// BUILD213 #4：手表开始室内有氧 → 手机打开同一个有氧页面，时间 / 心率 / 消耗跟手表走，坡度 / 速度在手机上调。
+    /// 已经接上的不再重复打开；跑步页正开着时只在后台接上，不抢屏。
+    private func attachWatchCardio(_ live: WatchLiveWorkoutCoordinator.LiveSession?) {
+        guard account.phase == .ready, let live, !live.provisional, let machine = live.machine,
+              let date = ClubDates.date(fromKey: live.dateKey) else { return }
+        BojiCardioEngine.shared.attachWatchLed(
+            sessionID: live.sessionID, draftID: live.draftID, machine: machine, startedAt: live.startedAt,
+            date: date, store: store, watchSync: services.watchSync, health: services.health,
+            present: !BojiRunEngine.shared.isPresentingCockpit
+        )
     }
 
     private func applyMemberAccess() {
@@ -712,17 +767,23 @@ struct RootView: View {
         } }
         .bojiOnChange(of: notifications.dailyReportEnabled) { _, _ in Task { await ClubPushService.shared.sync(account: account, ai: ai, notifications: notifications, settings: automation.settings) } }
         .bojiOnChange(of: notifications.weeklyReviewEnabled) { _, _ in Task { await ClubPushService.shared.sync(account: account, ai: ai, notifications: notifications, settings: automation.settings) } }
-        // 「健康与手表」开关变了：立刻按新范围对账云端（关掉后云上的健康汇总会在这次同步里被去掉）。
-        .bojiOnChange(of: automation.settings.includeHealthRecovery) { _, _ in Task { await store.syncNow() } }
-        .bojiOnChange(of: automation.settings) { _, _ in
+        // 「健康与手表」或自动报告设置变了：定点响应 settings 变更，不再因 status/probe 轮询触发整棵 RootView 重绘。
+        .onReceive(BojiAppModel.shared.automation.$settings.removeDuplicates()) { newSettings in
+            guard let previousHealth = lastIncludeHealthRecovery else {
+                lastIncludeHealthRecovery = newSettings.includeHealthRecovery
+                return
+            }
+            let healthChanged = newSettings.includeHealthRecovery != previousHealth
+            lastIncludeHealthRecovery = newSettings.includeHealthRecovery
             syncDinnerNudge()
             Task {
+                if healthChanged { await store.syncNow() }
                 await automation.syncServer(account: account, ai: ai, store: store)
-                await ClubPushService.shared.sync(account: account, ai: ai, notifications: notifications, settings: automation.settings)
+                await ClubPushService.shared.sync(account: account, ai: ai, notifications: notifications, settings: newSettings)
             }
             if scenePhase == .active { automation.evaluate(store: store, ai: ai, account: account, membership: membership) }
         }
-        .bojiOnChange(of: store.syncStatus) { _, status in
+        .onReceive(store.syncStatusMonitor.$status.removeDuplicates().dropFirst()) { status in
             guard case .synced = status else { return }
             Task {
                 await automation.syncServer(account: account, ai: ai, store: store)
@@ -735,6 +796,13 @@ struct RootView: View {
         .safeAreaInset(edge: .top, spacing: 0) { remoteConfigNotice }
         .task(id: "\(account.user?.id ?? 0)-\(scenePhase == .active)") {
             guard let userID = account.user?.id, scenePhase == .active else { return }
+            // 让回前台首帧与切页手势先流畅落地，再启动例行后台对账。
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, account.user?.id == userID, scenePhase == .active else { return }
+            if store.editingAccountID == userID {
+                notifications.syncMealReminders(days: store.state.days)
+                WaterHealth218.shared.refresh(store)
+            }
             if lastForegroundSyncUserID == userID,
                let last = lastForegroundSyncAt,
                Date().timeIntervalSince(last) < 180 {
@@ -755,6 +823,7 @@ struct RootView: View {
                 notifications.syncTrainingReminders(profile: store.state.profile, plannedDays: store.state.days)
                 store.publishWidgetSnapshot()
                 await store.syncNow()
+                if store.editingAccountID == userID { WaterHealth218.shared.refresh(store) }
                 try? await account.syncAIConsentDecision(owner: userID)
                 guard !Task.isCancelled, account.user?.id == userID else { return }
                 services.weekly?.reconcileCloudReviews(store: store)

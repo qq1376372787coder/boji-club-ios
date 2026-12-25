@@ -372,7 +372,7 @@ struct BojiHealthConnectSheet: View {
                     Task {
                         await health.connect(on: Date())
                         if let h = health.summary(for: Date()) {
-                            _ = store.saveHealth(h, on: Date())
+                            _ = store.saveHealthIfChanged(h, on: Date())
                         }
                         connecting = false
                     }

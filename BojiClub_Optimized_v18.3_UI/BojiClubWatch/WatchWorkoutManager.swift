@@ -123,6 +123,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         if wristWorkout != nil { return true }
         if let blockID = plan?.activeBlock?.id { return stoppedPhoneBlockID != blockID && !isFinalizing }
         if alreadyEndedCardio(plan?.workoutSessionID) { return false }
+        // BUILD213 #1：手表上刚结束并保存的这一场，手机的新计划到达之前不能被旧计划里的「进行中」重新打开。
+        if predatesFinish(plan) { return false }
         guard !planFinished, !isFinalizing, watchEndedSessionKey == nil || watchEndedSessionKey != (plan?.sessionKey ?? plan?.dateKey) else { return false }
         return isSessionActive || isSessionPaused || (!planIsStale && plan?.sessionActive == true && !predatesDiscard(plan))
     }
@@ -208,7 +210,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         return weight <= 0 && !zeroWeightConfirmed.contains(exercise.id)
     }
 
-    /// 用户在手表上确认了当前这一组的重量（转完表冠点「完成」，包括明确确认成 0）。之后这一组才能保存。
+    /// 用户在手表上确认了当前这一组的重量（包括明确确认成 0）。之后这一组才能保存。
     func confirmWeightEntry() {
         guard let exercise = currentExercise,
               let setID = nextUnconsumedSetID(for: exercise) ?? exercise.nextSetID else { return }
@@ -330,6 +332,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     private var replayTask: Task<Void, Never>?
     /// 用户在手表上明确把某个动作的重量确认成 0（自重 / 无额外负重）。同一动作后面的组不再重复要求填重量。
     private var zeroWeightConfirmed: Set<UUID> = []
+    /// BUILD213 #1：手表上结束并保存过的场次 id → 结束时间。
+    private var finishMarks: [UUID: Date] = [:]
     /// BUILD199：已舍弃的场次（场次 id → 舍弃时间）。手机舍弃、手表舍弃都记在这里，持久化，保留 2 天。
     private var discardMarks: [UUID: Date] = [:]
     /// BUILD199：已执行过的控制指令（sendMessage 与 transferUserInfo 会各到一份），按 id 去重。
@@ -457,8 +461,17 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         case .cycling: config.activityType = .cycling
         case .elliptical: config.activityType = .elliptical
         case .rowing: config.activityType = .rowing
+        case .skiErg: config.activityType = .crossCountrySkiing
         case .jumpRope: config.activityType = .jumpRope
         case .swimming: config.activityType = .swimming
+        case .general:
+            if exName.contains("快走") || exName.contains("健走") || exName.contains("步行") {
+                config.activityType = .walking
+            } else if exName.contains("操") || exName.contains("舞") || exName.contains("dance") {
+                config.activityType = .dance
+            } else {
+                config.activityType = .mixedCardio
+            }
         }
         let outdoorBlock = plan?.activeBlock.map { $0.id == cardio.id && $0.outdoor } ?? false
         let outdoor = wristWorkout?.run.map { $0 == .outdoor } ?? (outdoorBlock || exName.contains("户外"))
@@ -513,9 +526,11 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     private var restEndsAt: Date?
     private var lastAppliedRestUpdatedAt: Date = .distantPast
     private var localRestStartedAt: Date = .distantPast
-    /// 防止休息自然结束后被手机迟到的旧快照复活重开。
+    /// 防止休息自然结束或主动跳过后被手机迟到的旧快照复活重开。
     private var lastCompletedRestDeadline: Date?
     private var lastRestCompletedAt: Date = .distantPast
+    /// BUILD216 #2：本地点击「跳过」的时间戳，用于拦截在途的手机旧休息快照回弹。
+    private var localRestSkippedAt: Date = .distantPast
     private var restDidPreAlert = false
     private var restLastCountdownTick: Int = -1
     private var restExtensionsUsed = 0
@@ -798,6 +813,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
         let end = Date()
         let usesPhoneSession = wristWorkout == nil
+        // BUILD213 #1：结束前先记下这一场在手机上的场次 id，后面 wristWorkout / plan 会被清掉。
+        let endedLiveID = wristPhoneSessionID ?? plan?.workoutSessionID
         guard var result = wristWorkout ?? plan.map({ payload in
             let resolvedTitle: String = {
                 if let block = payload.activeBlock { return block.name }
@@ -862,6 +879,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             }
         }
         watchEndedSessionKey = plan?.sessionKey ?? plan?.dateKey
+        if let endedLiveID { noteFinish(endedLiveID, at: end) }
         phoneSessionKeyWhileRecording = nil
         lastWorkout = result
         workoutSyncLabel = hasLog ? "待同步至 iPhone" : (result.run == nil ? "本次未登记训练组" : "本次有氧未产生记录")
@@ -1027,6 +1045,11 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 }
                 let nextLbs = max(0, min(1100, ((currentLbs + direction * stepLbs) * 2).rounded() / 2))
                 setCurrentWeightKilograms(exercise.kilograms(fromDisplayWeight: nextLbs))
+                // BUILD216 #1：用户主动从 >0 向下调到 0，直接视为明确选择 0 重量，不再锁回「—」。
+                if current > 0 && nextLbs <= 0 {
+                    zeroWeightConfirmed.insert(exercise.id)
+                    weightEntryRevision &+= 1
+                }
             } else {
                 let step: Double
                 if direction > 0 {
@@ -1034,7 +1057,12 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 } else {
                     step = current <= 10 ? 1.0 : 2.5
                 }
+                let nextKg = adjustedWeight(current, delta: direction * step)
                 adjustCurrentWeight(delta: direction * step)
+                if current > 0 && nextKg <= 0 {
+                    zeroWeightConfirmed.insert(exercise.id)
+                    weightEntryRevision &+= 1
+                }
             }
         }
     }
@@ -1265,7 +1293,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             return
         }
         guard !needsWeightEntry else {
-            showWristNotice("请先调整重量或确认无负重")
+            showWristNotice(ex.allowsZeroWeight ? "请先调整重量，或点「\(ex.zeroWeightActionTitle)」" : "请先转表冠填重量")
             return
         }
 
@@ -1485,7 +1513,11 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 weight = adjustedWeight(weight, delta: direction * step)
             }
         }
+        let previousWeight = item.weight
         item.weight = weight
+        if previousWeight > 0 && weight <= 0 {
+            zeroWeightConfirmed.insert(item.exercise.id)
+        }
         pendingConfirm = item
         WKInterfaceDevice.current().play(.click)
     }
@@ -1500,6 +1532,16 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     }
 
     func skipRest() {
+        // BUILD216 #2：跳过前先记录被跳过的截止时刻与当前时间戳，防复活守卫立刻生效，
+        // 拦截手机端仍在途的旧 restState / plan 快照，杜绝「闪一下又回到组间休息页」。
+        let skippedDeadline = restEndsAt
+        let now = Date()
+        if let skippedDeadline {
+            lastCompletedRestDeadline = skippedDeadline
+        }
+        lastRestCompletedAt = now
+        localRestSkippedAt = now
+        lastAppliedRestUpdatedAt = max(lastAppliedRestUpdatedAt, now)
         cancelRestCountdown()
         persistWristState()
         rebuildDetector()
@@ -1537,6 +1579,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             restTimerTask = nil
             watchRestAlertTask?.cancel()
             watchRestAlertTask = nil
+            motionManager.stopDeviceMotionUpdates()
             restEndsAt = nil
             restPausedRemainingSeconds = remaining
             restRemainingSeconds = remaining
@@ -1685,7 +1728,10 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 az: motion.userAcceleration.z + motion.gravity.z,
                 gx: motion.rotationRate.x,
                 gy: motion.rotationRate.y,
-                gz: motion.rotationRate.z
+                gz: motion.rotationRate.z,
+                ux: motion.userAcceleration.x,
+                uy: motion.userAcceleration.y,
+                uz: motion.userAcceleration.z
             )
             self.imuLock.lock()
             self.tryOutSamples.append(sample)
@@ -2255,12 +2301,12 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         motionManager.deviceMotionUpdateInterval = 1.0 / hz
     }
 
-    private func start50HzIMU() {
-        // 关掉「自动识别组数」或正在组间休息 / 暂停 / 存在待确认组时，不开启 50Hz 自动识别，避免看手机、喝水、晃手腕误报。
+    private func start50HzIMU(allowDuringRest: Bool = false) {
+        // 关掉「自动识别组数」或暂停 / 独立有氧时不开 50Hz 自动识别；
+        // 组间休息满 15 秒后可允许 allowDuringRest 静默监听早开组，防止提前开始下一组被完全漏记。
         guard motionManager.isDeviceMotionAvailable,
               isAutoDetectEnabled,
-              restEndsAt == nil,
-              restRemainingSeconds == 0,
+              allowDuringRest || (restEndsAt == nil && restRemainingSeconds == 0),
               !isRestPaused,
               !isSessionPaused,
               segmentCardioExercise == nil else { return }
@@ -2274,7 +2320,10 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 az: motion.userAcceleration.z + motion.gravity.z,
                 gx: motion.rotationRate.x,
                 gy: motion.rotationRate.y,
-                gz: motion.rotationRate.z
+                gz: motion.rotationRate.z,
+                ux: motion.userAcceleration.x,
+                uy: motion.userAcceleration.y,
+                uz: motion.userAcceleration.z
             )
             let now = Date()
             self.imuLock.lock()
@@ -2295,10 +2344,30 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                       self.isSessionActive,
                       self.isAutoDetectEnabled,
                       !self.isSessionPaused,
-                      self.restEndsAt == nil,
-                      self.restRemainingSeconds == 0,
                       !self.isRestPaused,
                       self.pendingConfirm == nil else { return }
+
+                // 组间休息中检测到真实规律做组（连续发力 >= 5.0s + 强周期 >= 0.62 + 已计数 >= 2 次，且排除有氧摆臂与无剩余组动作）：
+                // 检测器从第 0 秒即在缓存整段波形，多确认 1 秒不会漏记次数，同时拦截休息走动接水误提前结束。
+                if self.restEndsAt != nil || self.restRemainingSeconds > 0 {
+                    let startedEarly = (output.phase == .activeSet
+                                        && output.activeDurationSeconds >= 5.0
+                                        && output.periodicityConfidence >= 0.62
+                                        && (output.liveDetectedReps ?? 0) >= 2
+                                        && output.predictedFamily != .cardioRhythm)
+                        || (output.phase == .setCompleted
+                            && output.activeDurationSeconds >= 3.5
+                            && output.periodicityConfidence >= 0.58
+                            && (output.detectedReps ?? 0) >= 3
+                            && output.predictedFamily != .cardioRhythm)
+                    guard startedEarly,
+                          let ex = self.currentExercise,
+                          !ex.isCardio,
+                          ex.resolvedSenseTier == .autoCount || ex.resolvedSenseTier == .autoSet,
+                          self.nextUnconsumedSetID(for: ex) != nil else { return }
+                    self.endRestForEarlyNextSet()
+                }
+
                 self.detectorPhase = output.phase
                 self.periodicityScore = output.periodicityConfidence
                 self.activeSeconds = output.activeDurationSeconds
@@ -2320,6 +2389,36 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         }
     }
 
+    /// 组间休息期间检测到提前开练下一组：静默结束倒计时并保留正在采集中的检测器，同时通知手机端结束休息。
+    private func endRestForEarlyNextSet() {
+        let skippedDeadline = restEndsAt
+        let now = Date()
+        if let skippedDeadline {
+            lastCompletedRestDeadline = skippedDeadline
+        }
+        lastRestCompletedAt = now
+        localRestSkippedAt = now
+        lastAppliedRestUpdatedAt = max(lastAppliedRestUpdatedAt, now)
+        cancelRestCountdown(clearNotification: true, preserveLiveDetector: true)
+        persistWristState()
+        statusMessage = "已检测到下一组开始，自动结束休息"
+        WKInterfaceDevice.current().play(.start)
+        let event = BojiWatchSetEvent(
+            kind: .skippedRest,
+            dateKey: plan?.dateKey ?? "",
+            exerciseID: currentExercise?.id ?? UUID(),
+            setID: currentExercise?.nextSetID ?? UUID(),
+            reps: 0,
+            weight: 0,
+            durationSeconds: nil,
+            confidence: 1,
+            detectedFamily: currentExercise?.motionFamily ?? .nonExerciseRest,
+            workoutSessionID: plan?.workoutSessionID,
+            ownerID: plan?.ownerID
+        )
+        sendEventToPhone(event, imuSamples: [])
+    }
+
     private func onAutoDetectedSet(
         exercise: BojiWatchExerciseItem,
         setID: UUID,
@@ -2339,26 +2438,25 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
               exercise.setTargets?.first(where: { $0.id == setID })?.isSplit != true,
               exercise.setTargets != nil || exercise.durationSeconds == nil else { return }
 
-        // 计算窗口加速度动态能量（过滤看手机/轻微晃腕等低幅微动）
-        let accelAmplitude: Double = {
+        // 计算去重力线性加速度 + 旋转角速度的联合有效能量，兼顾大重量短组与平滑绳索器械，同时过滤静止微动。
+        let combinedEnergy: Double = {
             guard window.count >= 20 else { return 0 }
-            let mags = window.map { sqrt($0.ax * $0.ax + $0.ay * $0.ay + $0.az * $0.az) }
-            let mean = mags.reduce(0, +) / Double(mags.count)
-            let variance = mags.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(mags.count)
-            return sqrt(variance)
+            let linRMS = sqrt(window.map { pow($0.dynamicAccelMagnitude, 2) }.reduce(0, +) / Double(window.count))
+            let gyroRMS = sqrt(window.map { pow($0.gyroMagnitude, 2) }.reduce(0, +) / Double(window.count))
+            return linRMS + gyroRMS * 0.28
         }()
-        // 严格组合门控：必须同时满足足够时长 + 明显周期规律 + 真实训练幅度 + 明确计次（不再用 OR 放过短时晃动）
+        // 统一门控：与 WatchSetMotionDetector（3s 最小有效做组时长）对齐，不再误杀 3~5 次大重量组与平滑绳索动作。
         let reps = output.detectedReps ?? 0
         let repConf = output.repConfidence ?? 0
-        let strongCountedSet = output.activeDurationSeconds >= 7.0
-            && output.periodicityConfidence >= 0.62
-            && reps >= 4
-            && repConf >= 0.62
-            && accelAmplitude >= 0.14
+        let strongCountedSet = output.activeDurationSeconds >= 3.0
+            && output.periodicityConfidence >= 0.50
+            && reps >= 3
+            && repConf >= 0.50
+            && combinedEnergy >= 0.10
         let strongSustainedSet = tier == .autoSet
-            && output.activeDurationSeconds >= 10.5
-            && output.periodicityConfidence >= 0.72
-            && accelAmplitude >= 0.16
+            && output.activeDurationSeconds >= 6.5
+            && output.periodicityConfidence >= 0.58
+            && combinedEnergy >= 0.10
         guard strongCountedSet || strongSustainedSet else { return }
         WKInterfaceDevice.current().play(.notification)
 
@@ -2441,7 +2539,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     // MARK: - v13 #2 & #5：墙钟组间休息计时 + 强触感序列 + 无会话通知兜底
 
-    private func cancelRestCountdown(clearNotification: Bool = true) {
+    private func cancelRestCountdown(clearNotification: Bool = true, preserveLiveDetector: Bool = false) {
         restTimerTask?.cancel()
         restTimerTask = nil
         watchRestAlertTask?.cancel()
@@ -2450,13 +2548,17 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         restRemainingSeconds = 0
         isRestPaused = false
         restPausedRemainingSeconds = 0
+        wrist.restDeadline = nil
+        wrist.restPausedRemaining = nil
+        wrist.restTotal = 0
         readyForNextSetHint = false
         restDidPreAlert = false
         restLastCountdownTick = -1
         if clearNotification {
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: watchRestNotificationIDs)
         }
-        if isSessionActive, !isSessionPaused, segmentCardioExercise == nil, isAutoDetectEnabled, !motionManager.isDeviceMotionActive {
+        if !preserveLiveDetector,
+           isSessionActive, !isSessionPaused, segmentCardioExercise == nil, isAutoDetectEnabled, !motionManager.isDeviceMotionActive {
             rebuildDetector()
             start50HzIMU()
         }
@@ -2611,6 +2713,24 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 }
 
                 let elapsedRest = max(0, self.restTotalSeconds - remaining)
+                // 组间休息前 15 秒彻底静默（过滤放器械/喝水/看表干扰），15 秒后仅当当前动作仍有剩余未完成组时开启早开组监听。
+                if elapsedRest >= 15,
+                   remaining >= 5,
+                   self.isAutoDetectEnabled,
+                   self.isSessionActive,
+                   !self.isSessionPaused,
+                   !self.isRestPaused,
+                   self.segmentCardioExercise == nil,
+                   self.pendingConfirm == nil,
+                   let ex = self.currentExercise,
+                   !ex.isCardio,
+                   ex.resolvedSenseTier == .autoCount || ex.resolvedSenseTier == .autoSet,
+                   self.nextUnconsumedSetID(for: ex) != nil,
+                   !self.motionManager.isDeviceMotionActive {
+                    self.rebuildDetector()
+                    self.start50HzIMU(allowDuringRest: true)
+                }
+
                 if !self.readyForNextSetHint,
                    elapsedRest >= 40,
                    self.restPeakHR > 0,
@@ -2646,9 +2766,18 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                     self.wrist.restTotal = 0
                     self.persistWristState()
                     self.playStrongRestEndHaptic()
-                    // 休息结束，清空检测器缓存并重新开启 50Hz 自动识别（若用户开启了自动识别）。
-                    self.rebuildDetector()
-                    self.start50HzIMU()
+                    // 若用户刚在最后 1~3 秒内已开始动作，保留现场检测器避免丢失起手次数；否则干净重置。
+                    let alreadyMoving: Bool = {
+                        self.imuLock.lock()
+                        defer { self.imuLock.unlock() }
+                        return self.detector?.phase == .activeSet
+                    }()
+                    if !alreadyMoving {
+                        self.rebuildDetector()
+                    }
+                    if !self.motionManager.isDeviceMotionActive {
+                        self.start50HzIMU()
+                    }
                     if self.heartRateBPM >= 130, self.restPeakHR > 0,
                        Double(self.heartRateBPM) > Double(self.restPeakHR) * 0.85 {
                         self.statusMessage = "休息结束，心率仍高可手动加歇"
@@ -2854,7 +2983,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
            ((!planIsStale && hasIncomplete && payload.sessionActive == true && payload.activeBlock == nil
                && watchEndedSessionKey != phoneKey) || blockRunning),
            payload.sessionPaused != true, payload.activeBlock?.paused != true,
-           !predatesDiscard(payload),
+           !predatesDiscard(payload), !predatesFinish(payload),
            Date().timeIntervalSince(lastAutoStartAttemptAt) > (blockRunning ? 5 : 30) {
             if workoutSession != nil {
                 workoutSession = nil
@@ -3011,6 +3140,11 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         guard pendingConfirm == nil else { return }
         guard state.updatedAt >= lastAppliedRestUpdatedAt else { return }
         if let paused = state.pausedRemaining, paused > 0 {
+            // BUILD216 #2：刚在手表跳过休息时，忽略手机端在途的旧暂停快照回弹。
+            if Date().timeIntervalSince(localRestSkippedAt) < 3.5,
+               state.updatedAt <= localRestSkippedAt.addingTimeInterval(1.5) {
+                return
+            }
             let rem = max(1, min(3600, Int(paused.rounded(.up))))
             lastAppliedRestUpdatedAt = state.updatedAt
             restTimerTask?.cancel()
@@ -3041,13 +3175,17 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             }
             return
         }
-        // 防复活：若手机迟到包仍携带刚才已自然结束的那一段休息截止时间，或时间戳早于结束时刻，直接忽略。
+        // 防复活：若手机迟到包仍携带刚才已自然结束或手腕主动跳过的那一段休息截止时间，或时间戳早于结束/跳过时刻，直接忽略。
         if let completed = lastCompletedRestDeadline,
-           abs(deadline.timeIntervalSince(completed)) <= 3.0 {
+           abs(deadline.timeIntervalSince(completed)) <= 5.0 {
             lastAppliedRestUpdatedAt = max(lastAppliedRestUpdatedAt, state.updatedAt)
             return
         }
         if state.updatedAt <= lastRestCompletedAt {
+            return
+        }
+        if Date().timeIntervalSince(localRestSkippedAt) < 3.5,
+           state.updatedAt <= localRestSkippedAt.addingTimeInterval(1.5) {
             return
         }
         lastAppliedRestUpdatedAt = state.updatedAt
@@ -3068,7 +3206,10 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             return
         }
         if let completed = lastCompletedRestDeadline,
-           abs(deadline.timeIntervalSince(completed)) <= 3.0 {
+           abs(deadline.timeIntervalSince(completed)) <= 5.0 {
+            return
+        }
+        if Date().timeIntervalSince(localRestSkippedAt) < 3.5 {
             return
         }
         let remaining = Int(deadline.timeIntervalSinceNow.rounded(.up))
@@ -4631,5 +4772,31 @@ extension WatchWorkoutManager {
     func predatesDiscard(_ payload: BojiWatchPlanPayload?) -> Bool {
         guard let payload, let id = payload.workoutSessionID, let at = discardMarks[id] else { return false }
         return payload.updatedAt <= at
+    }
+
+    /// BUILD213 #1：这份手机计划是不是在手表结束并保存这一场之前生成的（多给 2 秒时钟误差）。
+    /// 是的话它里面的「进行中」已经过时，不能把训练界面重新打开。
+    func predatesFinish(_ payload: BojiWatchPlanPayload?) -> Bool {
+        guard let payload, let id = payload.workoutSessionID, let at = finishMarks[id] else { return false }
+        return payload.updatedAt <= at.addingTimeInterval(2)
+    }
+
+    private func noteFinish(_ id: UUID, at: Date) {
+        finishMarks[id] = at
+        if finishMarks.count > 20, let oldest = finishMarks.min(by: { $0.value < $1.value })?.key {
+            finishMarks.removeValue(forKey: oldest)
+        }
+    }
+
+    /// BUILD213 #6：息屏时用系统计时文字显示总用时（息屏也能按秒走）。暂停中或还没开始时返回 nil。
+    var elapsedAnchorDate: Date? {
+        // 和训练页的用时同一个算法（startElapsedTicker）：墙钟 − 开始时间 − 累计暂停。
+        guard let start = sessionWallStartAt, !isSessionPaused, isSessionActive || wristWorkout != nil else { return nil }
+        return start.addingTimeInterval(sessionPausedAccumulated)
+    }
+
+    /// BUILD213 #6：组间休息的结束时刻（休息暂停时为 nil）。
+    var restDeadlineDate: Date? {
+        isRestPaused ? nil : restEndsAt
     }
 }

@@ -22,9 +22,8 @@ struct BojiAirPodsSettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 statusCard
                 airpodsEmeraldHeroCard
-                headMotionCard
                 gestureSelfTestCard
-                calibrationCard
+                headMotionCard
                 reminderCard
             }
             // 整页统一 21：列表卡片不再自己垫边距，玻璃大卡片也落在同一条线上。
@@ -142,13 +141,13 @@ struct BojiAirPodsSettingsView: View {
                             .rotation3DEffect(.degrees(yawTilt), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
                             .rotation3DEffect(.degrees(pitchTilt), axis: (x: 1, y: 0, z: 0), perspective: 0.5)
 
-                        Text(airpods.isStreamingHeadMotion ? "空间姿态实时追踪中" : "SPATIAL MOTION STAGE")
+                        Text(heroStageBadge)
                             .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .tracking(1.6)
-                            .foregroundStyle(Color.white.opacity(0.72))
+                            .tracking(1.2)
+                            .foregroundStyle(Color.white.opacity(0.82))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .background(Color.white.opacity(0.10), in: Capsule())
+                            .background(Color.white.opacity(0.12), in: Capsule())
                     }
                 }
                 .frame(height: 176)
@@ -160,7 +159,9 @@ struct BojiAirPodsSettingsView: View {
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(BojiColor.textPrimary)
 
-                Text("开启「运动与健身」后，BOJI CLUB 可读取支持头部追踪的耳机（AirPods Pro / Max / 第 3 代及以上）的实时俯仰与偏航角，用于跑步低头姿态提醒与力量训练点头确认记组。")
+                Text(airpods.hasConfirmedNonMotionHeadphone
+                     ? "当前已连接普通耳机，不支持头部姿态传感器。佩戴 AirPods Pro / Max / 第 3 代或第 4 代后，将自动开启点头确认与跑姿监测。"
+                     : "佩戴支持头部追踪的 AirPods（Pro / Max / 3 代 / 4 代），力量训练完一组轻点头即可记组（低头看表不误触），跑步前 25 秒自动学习抬头基线。")
                     .font(.subheadline)
                     .foregroundStyle(BojiColor.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -175,25 +176,16 @@ struct BojiAirPodsSettingsView: View {
         .clubViewportVisibility($heroVisible)
     }
 
-    private var calibrationCard: some View {
-        AppListCard {
-            ClubListActionRow(symbol: "arrow.triangle.2.circlepath", title: "重新校准平视基准",
-                              statusText: airpods.calibration.isCalibrated ? "已校准" : "点击校准") {
-                BojiHaptics.selection()
-                airpods.calibrateNeutralBaseline()
-                selfTestFeedback = "已记录当前平视角度为基准零点"
-            }
-            AppListHairline()
-            ClubAICaption(text: "戴好 AirPods 自然抬头平视前方约 2 秒，点击「重新校准平视基准」即可。")
-                .padding(.horizontal, ListMetrics.horizontalPadding)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
+    private var heroStageBadge: String {
+        if airpods.isStreamingHeadMotion { return "空间姿态实时追踪中" }
+        if airpods.isMotionHeadphoneConnected { return "支持头部追踪，已就绪" }
+        if airpods.isHeadphoneRouteActive && airpods.hasConfirmedNonMotionHeadphone { return "普通耳机，不支持头部追踪" }
+        return "等待 AIRPODS 接入"
     }
 
     private var headMotionCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("实时头部动作")
+            Text("实时头部姿态与基准")
                 .font(.headline.weight(.bold))
                 .foregroundStyle(BojiColor.textPrimary)
                 .padding(.horizontal, 4)
@@ -204,13 +196,15 @@ struct BojiAirPodsSettingsView: View {
                         Image(systemName: "airpodspro")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(BojiColor.textSecondary)
-                        Text("戴上 AirPods，读取头部的俯仰、侧倾和晃动。")
+                        Text("跑步前 25 秒自动学习平视基线，也可随时手动校零。")
                             .font(.subheadline)
                             .foregroundStyle(BojiColor.textSecondary)
                         Spacer(minLength: 0)
                         BojiStatusDot(
                             text: statusLabel,
-                            color: airpods.isStreamingHeadMotion ? BojiColor.emerald : BojiColor.textTertiary
+                            color: airpods.isStreamingHeadMotion
+                                ? BojiColor.emerald
+                                : (airpods.hasConfirmedNonMotionHeadphone ? .orange : BojiColor.textTertiary)
                         )
                     }
 
@@ -221,10 +215,10 @@ struct BojiAirPodsSettingsView: View {
                             airpods.calibrateNeutralBaseline()
                             selfTestFeedback = "正在采样 1.4 秒头部基准，请自然平视前方…"
                         } label: {
-                            Text(airpods.isStreamingHeadMotion ? "重新读取" : "开始读取")
+                            Text(airpods.calibration.isCalibrated ? "重新校零" : "平视校零")
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(BojiColor.invertedInk)
-                                .padding(.horizontal, 20)
+                                .padding(.horizontal, 18)
                                 .padding(.vertical, 10)
                                 .background(BojiColor.inkPrimary, in: Capsule())
                         }
@@ -257,6 +251,12 @@ struct BojiAirPodsSettingsView: View {
                             }
                         }
                     }
+
+                    if airpods.calibration.isCalibrated {
+                        Text(String(format: "已手动校准平视零点（俯仰 %.1f°，侧倾 %.1f°）", airpods.calibration.neutralPitchDeg, airpods.calibration.neutralRollDeg))
+                            .font(.caption)
+                            .foregroundStyle(BojiColor.textTertiary)
+                    }
                 }
             }
         }
@@ -271,12 +271,15 @@ struct BojiAirPodsSettingsView: View {
                     BojiSenseSetConfirmationBanner(airpods: airpods)
                 } else {
                     ClubListActionRow(symbol: "checkmark.seal", title: "发起一次点头/摇头测试",
-                                      statusText: "开始测试", showsChevron: true) {
+                                      statusText: airpods.hasConfirmedNonMotionHeadphone ? "需空间音频耳机" : "开始测试",
+                                      showsChevron: true) {
                         BojiHaptics.medium()
-                        selfTestFeedback = "测试已启动：点一次头确认，或左右摇头取消"
+                        selfTestFeedback = airpods.hasConfirmedNonMotionHeadphone
+                            ? "当前耳机不支持头部追踪，请佩戴 AirPods Pro / Max / 3 / 4 后再试"
+                            : "测试已启动：自然轻点一次头确认，或左右摇头取消"
                         airpods.presentSetConfirmation(
                             title: "AirPods 动作自检：卧推 60kg × 10",
-                            subtitle: "点一次头确认完成，或左右摇头取消",
+                            subtitle: "自然轻点一次头确认，或左右摇头取消",
                             sourceBadge: "耳机自检",
                             onConfirm: {
                                 BojiHaptics.success()
@@ -306,7 +309,7 @@ struct BojiAirPodsSettingsView: View {
                 }
             }
 
-            Text("点头记下这一组，摇头去表上改")
+            Text("自然轻点头记下这一组，摇头去表上改；低头看表超过 0.85 秒不会误触")
                 .font(.footnote)
                 .foregroundStyle(BojiColor.textSecondary)
                 .padding(.horizontal, 6)
@@ -372,7 +375,7 @@ struct BojiSenseAboutView: View {
             VStack(alignment: .leading, spacing: 18) {
                 aboutSection(
                     title: "它能做什么",
-                    text: "戴上 Apple Watch 训练时，完成一组后手表会自动识别并给出实际完成次数（弯举、推肩、高位下拉、坐姿划船支持高精度自动计次，卧推、深蹲、划船等给出参考识别次数并支持表冠微调）；腿举、平板支撑等手腕几乎不动的动作请手动记录。戴着支持头部追踪的 AirPods（AirPods Pro / Max / 3 代 / 4 代），可以用点头一次确认、摇头一次取消；跑步时还可实时监测低头与步频衰减。"
+                    text: "戴上 Apple Watch 训练时，手表采用去重力纯线性加速度与相位感知陀螺仪主轴算法自动判组与计次（弯举、推肩、高位下拉、坐姿划船、侧平举、前平举、绳索下压支持高精度自动计次，卧推、深蹲、划船等给出参考次数并支持表冠微调；组间休息 15 秒后提前开练下一组也能自动识别承接）。腿举、平板支撑等手腕几乎不动的动作请手动记录。戴着支持头部追踪的 AirPods（AirPods Pro / Max / 3 代 / 4 代），可用自然轻点头确认、摇头取消（低头看表不误触）；跑步时前 25 秒自动学习抬头基线并监测低头与步频衰减。"
                 )
                 aboutSection(
                     title: "数据怎么用",
@@ -380,7 +383,7 @@ struct BojiSenseAboutView: View {
                 )
                 aboutSection(
                     title: "它不会做什么",
-                    text: "不会未经确认直接篡改你的训练记录。若你摇头取消，这一组不会写入训练记录；8 秒倒计时可随时轻点修改次数与重量。"
+                    text: "不会未经确认直接篡改你的训练记录。若你摇头取消，这一组不会写入训练记录；10 秒确认窗口随时可轻点修改次数与重量，超时也不会自动记入。"
                 )
             }
             .padding(.vertical, 16)

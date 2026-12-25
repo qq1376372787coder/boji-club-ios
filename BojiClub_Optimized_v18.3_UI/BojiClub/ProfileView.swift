@@ -29,59 +29,166 @@ struct CloudStorageUsageView: View {
 
     var body: some View {
         ClubNavigationStack132 {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    BojiGlassCard {
-                        SectionTitle(title: "云端照片", symbol: "photo.on.rectangle")
-                        if let usage { usageContent(usage) }
-                        else if loading { ProgressView("正在读取照片用量…") }
-                        if let problem { Text(problem).font(.subheadline).foregroundStyle(.secondary) }
-                        Button("刷新用量") { Task { await refresh() } }.buttonStyle(SecondaryButton()).disabled(loading)
-                    }
-                    .padding(.horizontal, ListMetrics.cardHorizontalMargin)
-                    BojiGlassCard {
-                        SectionTitle(title: "记录同步", symbol: "icloud")
-                        Text(store.syncStatus.label).font(.body)
-                        if let message = store.mediaSyncMessage { Text(message).font(.subheadline).foregroundStyle(.secondary) }
-                        Text("训练、饮食与分析记录支持增量同步与云端备份。").font(.subheadline).foregroundStyle(.secondary)
-                        Button("立即同步") { Task { await store.syncNow() } }.buttonStyle(SecondaryButton())
-                            .disabled(store.syncStatus == .syncing)
-                    }
-                    .padding(.horizontal, ListMetrics.cardHorizontalMargin)
-                    AppListCard {
-                        ClubListNavRow(symbol: "arrow.triangle.2.circlepath", title: "待同步项目") {
-                            ClubActionPreferencesView(pendingOnly132: true)
-                        }
-                        AppListHairline()
-                        ClubListNavRow(symbol: "externaldrive", title: "导出与备份") {
-                            RecordArchiveView()
-                        }
-                        AppListHairline()
-                        ClubListNavRow(symbol: "square.and.arrow.down", title: "导入与修复记录") {
-                            RecordRepairView()
+            List {
+                // 1. 云端照片用量（对齐 Apple iCloud 设置原生分组样式）
+                Section {
+                    AppListRow(
+                        symbol: "photo.on.rectangle",
+                        title: "已上传照片",
+                        showsChevron: false
+                    ) {
+                        if let usage {
+                            Text("\(usage.photo_files) 张  \(Double(usage.photo_bytes) / 1048576, specifier: "%.1f") MB")
+                                .font(.system(size: ListMetrics.trailingFontSize).monospacedDigit())
+                                .foregroundStyle(BojiColor.textSecondary)
+                        } else if loading {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Text("暂未读取")
+                                .font(.system(size: ListMetrics.trailingFontSize))
+                                .foregroundStyle(BojiColor.textTertiary)
                         }
                     }
-                    Text("离线或上传失败时，原记录和照片仍留在手机。调整空间不会删掉已经上传的内容。")
-                        .font(.subheadline).foregroundStyle(BojiColor.textSecondary)
-                        .padding(.horizontal, ListMetrics.cardHorizontalMargin)
+                    .clubSettingsRowChrome()
+                    .clubSettingsRowDivider()
+
+                    if let usage, usage.photo_limit_bytes > 0 {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("空间额度")
+                                    .font(.system(size: ListMetrics.titleFontSize))
+                                    .foregroundStyle(BojiColor.textPrimary)
+                                Spacer()
+                                Text("\((Double(usage.photo_limit_bytes) / 1048576).formatted(.number.precision(.fractionLength(0)))) MB")
+                                    .font(.system(size: ListMetrics.trailingFontSize).monospacedDigit())
+                                    .foregroundStyle(BojiColor.textSecondary)
+                            }
+                            ProgressView(value: min(1, Double(usage.photo_bytes) / Double(usage.photo_limit_bytes)))
+                                .tint(BojiColor.timerAccent)
+                        }
+                        .padding(.vertical, 8)
+                        .clubSettingsRowChrome()
+                        .clubSettingsRowDivider()
+                    } else if usage != nil {
+                        AppListRow(symbol: "infinity", title: "账号照片额度", showsChevron: false) {
+                            Text("不设上限")
+                                .font(.system(size: ListMetrics.trailingFontSize))
+                                .foregroundStyle(BojiColor.textSecondary)
+                        }
+                        .clubSettingsRowChrome()
+                        .clubSettingsRowDivider()
+                    }
+
+                    Button {
+                        BojiHaptics.tick()
+                        Task { await refresh() }
+                    } label: {
+                        HStack(spacing: ListMetrics.iconTitleSpacing) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: ListMetrics.iconSize, weight: .medium))
+                                .foregroundStyle(BojiColor.timerAccent)
+                                .frame(width: ListMetrics.iconColumnWidth, height: ListMetrics.iconColumnWidth)
+                            Text(loading ? "正在刷新用量…" : "刷新照片用量")
+                                .font(.system(size: ListMetrics.titleFontSize, weight: .medium))
+                                .foregroundStyle(loading ? BojiColor.textTertiary : BojiColor.timerAccent)
+                            Spacer()
+                        }
+                        .frame(minHeight: ListMetrics.rowHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.bojiTapRow)
+                    .disabled(loading)
+                    .clubSettingsRowChrome()
+                    .listRowSeparator(.hidden)
+                } header: {
+                    Text("云端照片").textCase(nil)
+                } footer: {
+                    if let problem {
+                        Text(problem)
+                            .foregroundStyle(BojiSemantic.danger)
+                    } else {
+                        Text("单张云端 JPEG 附件上限 4 MB，必要时 App 会自动压缩后上传。")
+                    }
                 }
-                .padding(.vertical, ListMetrics.pageVerticalInset)
+
+                // 2. 记录同步
+                Section {
+                    CloudSyncStatusView(monitor: store.syncStatusMonitor) { status in
+                        VStack(spacing: 0) {
+                            AppListRow(
+                                symbol: "icloud",
+                                title: "同步状态",
+                                subtitle: store.mediaSyncMessage,
+                                showsChevron: false
+                            ) {
+                                Text(status.label)
+                                    .font(.system(size: ListMetrics.trailingFontSize))
+                                    .foregroundStyle(BojiColor.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.leading, ListMetrics.horizontalPadding)
+                            .padding(.trailing, ListMetrics.rowTrailingInset)
+
+                            AppListHairline()
+
+                            Button {
+                                BojiHaptics.tick()
+                                Task { await store.syncNow() }
+                            } label: {
+                                HStack(spacing: ListMetrics.iconTitleSpacing) {
+                                    Image(systemName: "icloud.and.arrow.up")
+                                        .font(.system(size: ListMetrics.iconSize, weight: .medium))
+                                        .foregroundStyle(status == .syncing ? BojiColor.textTertiary : BojiColor.timerAccent)
+                                        .frame(width: ListMetrics.iconColumnWidth, height: ListMetrics.iconColumnWidth)
+                                    Text(status == .syncing ? "正在同步…" : "立即同步")
+                                        .font(.system(size: ListMetrics.titleFontSize, weight: .medium))
+                                        .foregroundStyle(status == .syncing ? BojiColor.textTertiary : BojiColor.timerAccent)
+                                    Spacer()
+                                }
+                                .frame(minHeight: ListMetrics.rowHeight)
+                                .padding(.leading, ListMetrics.horizontalPadding)
+                                .padding(.trailing, ListMetrics.rowTrailingInset)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.bojiTapRow)
+                            .disabled(status == .syncing)
+                        }
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    Text("记录同步").textCase(nil)
+                } footer: {
+                    Text("训练、饮食与分析记录支持增量同步与云端备份。")
+                }
+
+                // 3. 备份与修复
+                Section {
+                    ClubSettingsLink(symbol: "arrow.triangle.2.circlepath", title: "待同步项目") {
+                        ClubActionPreferencesView(pendingOnly132: true)
+                    }
+                    .clubSettingsRowDivider()
+
+                    ClubSettingsLink(symbol: "externaldrive", title: "导出与备份") {
+                        RecordArchiveView()
+                    }
+                    .clubSettingsRowDivider()
+
+                    ClubSettingsLink(symbol: "square.and.arrow.down", title: "导入与修复记录") {
+                        RecordRepairView()
+                    }
+                    .listRowSeparator(.hidden)
+                } footer: {
+                    Text("离线或上传失败时，原记录和照片仍留在手机。调整空间不会删掉已经上传的内容。")
+                }
             }
-            .background(Color.appBackground.ignoresSafeArea())
+            .clubSettingsListChrome()
+            .listRowSeparator(.hidden)
             .navigationTitle("云端照片与同步")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton() } }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { SheetOnlyDismissButton() } }
             .task { await refresh() }
-        }
-    }
-    private func usageContent(_ usage: CloudPhotoUsage) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("已上传 \(usage.photo_files) 张，共 \(Double(usage.photo_bytes) / 1048576, specifier: "%.1f") MB").bojiFont(.cardTitle).foregroundStyle(BojiColor.textPrimary)
-            Text(usage.photo_limit_bytes == 0 ? "照片空间：不设账号总量上限" : "照片空间：\((Double(usage.photo_limit_bytes) / 1048576).formatted(.number.precision(.fractionLength(0)))) MB").font(.subheadline)
-            Text(usage.photo_limit_files == 0 ? "照片数量：不设账号总量上限" : "照片数量：最多 \(usage.photo_limit_files) 张").font(.subheadline)
-            if usage.photo_limit_bytes > 0 {
-                ProgressView(value: min(1, Double(usage.photo_bytes) / Double(usage.photo_limit_bytes)))
-            }
-            Text("服务器仍有实际磁盘容量；单张云端JPEG附件最多4MB，必要时App会压缩后上传。").font(.caption).foregroundStyle(.secondary)
         }
     }
     @MainActor private func refresh() async {
@@ -195,7 +302,7 @@ struct NotificationSettingsView: View {
             .background(Color.appBackground.ignoresSafeArea())
             .navigationTitle("通知与提醒")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton() } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { SheetOnlyDismissButton() } }
             .sheet(isPresented: $showNotificationGuide) { BojiNotificationGuideSheet() }
             // 从系统设置开完通知回来，状态立刻更新（原来要重进页面）。
             .bojiOnChange(of: scenePhase) { _, phase in
@@ -239,7 +346,7 @@ struct NotificationSettingsView: View {
         if s.dailyEnabled, inQuiet(s.dailyHour) { parts.append("日报 \(String(format: "%02d:00", s.dailyHour))") }
         if s.weeklyEnabled, inQuiet(s.weeklyHour) { parts.append("周报 \(String(format: "%02d:00", s.weeklyHour))") }
         guard !parts.isEmpty else { return nil }
-        return parts.joined(separator: "、") + " 在免打扰时段内：你设定的定时报告在 3 小时内生成仍会照常推送；训练与餐次等其他提醒仍遵守免打扰（至 \(String(format: "%02d:00", s.quietEnd))）。"
+        return parts.joined(separator: "、") + " 在免打扰时段内：你设定的定时报告在 所选小时内生成仍会照常推送；训练与餐次等其他提醒仍遵守免打扰（至 \(String(format: "%02d:00", s.quietEnd))）。"
     }
 
     /// 训练提醒时间（时/分）与 Date 的双向转换。
@@ -402,7 +509,12 @@ struct ClubAvatarView: View {
     var ringOpacity: Double = 0.14
     var ringWidth: CGFloat = 1
     // BUILD178g：头像原来每次界面刷新都重新解码一次（名片、各页顶部都有），按内容缓存。
-    private static let decoded = NSCache<NSData, UIImage>()
+    private static let decoded: NSCache<NSData, UIImage> = {
+        let c = NSCache<NSData, UIImage>()
+        c.countLimit = 64
+        c.totalCostLimit = 8 * 1024 * 1024
+        return c
+    }()
     private var customImage: UIImage? {
         guard let data = profile.avatarImage, data.count <= 32768 else { return nil }
         let key = data as NSData

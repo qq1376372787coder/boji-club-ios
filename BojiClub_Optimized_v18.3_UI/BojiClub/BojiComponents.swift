@@ -12,7 +12,7 @@ struct BojiExerciseThumb: View {
     @State private var resolvedURL: String?
     var body: some View {
         BojiThumbImage(
-            urlString: resolvedURL ?? exercise.imageURL ?? exercise.gifURL,
+            urlString: resolvedURL ?? exercise.imageURL,
             fallback: exercise.displayName,
             isCardio: exercise.isCardioExercise
         )
@@ -23,7 +23,7 @@ struct BojiExerciseThumb: View {
                 resolvedURL = nil
                 return
             }
-            if let existing = exercise.imageURL ?? exercise.gifURL, !existing.isEmpty {
+            if let existing = exercise.imageURL, !existing.isEmpty {
                 resolvedURL = existing
                 return
             }
@@ -50,8 +50,9 @@ actor ExerciseMediaRepository {
         if let value = cache[id] { return value }
         if let task = pending[id] { return await task.value }
         let task = Task<String?, Never> {
+            if let local = await ExerciseLibraryAPI.local215(id) { return local.imageURL }
             guard let detail = try? await ExerciseLibraryAPI.detail(id) else { return nil }
-            return detail.imageURL ?? detail.gifURL
+            return detail.imageURL
         }
         pending[id] = task
         defer { pending[id] = nil }
@@ -71,7 +72,7 @@ actor ExerciseMediaRepository {
         let lookup = ExerciseLibraryAPI.preferredQuery(for: exercise.libraryQuery ?? cleanName)
         if let matched = try? await ExerciseLibraryAPI.verifiedMovement(lookup) {
             nameToIDCache[cleanName] = matched.id
-            if let url = matched.imageURL ?? matched.gifURL {
+            if let url = matched.imageURL {
                 cache[matched.id] = url
                 return url
             }
@@ -86,7 +87,7 @@ struct BojiThumbImage: View {
     let fallback: String
     var isCardio: Bool = false
     var body: some View {
-        if let urlString, let url = ExerciseLibraryAPI.mediaURL(urlString) {
+        if let urlString, let url = ExerciseLibraryAPI.mediaURL(urlString), !url.path.hasPrefix("/media/videos/") {
             BojiCachedThumb(url: url, fallback: fallback, isCardio: isCardio)
         } else {
             BojiCleanExercisePlaceholder(isCardio: isCardio)
@@ -146,9 +147,16 @@ private struct BojiCachedThumb: View {
             loadedImage = nil
             failed = false
             do {
-                let (data, response) = try await URLSession.shared.data(from: url)
+                let data: Data
+                if let mapped = ExerciseLibraryAPI.mediaURL(url.absoluteString), mapped.host == Routes215.domain, mapped.path.hasPrefix("/media/") {
+                    data = try await LibraryMedia215.shared.bytes(mapped)
+                } else {
+                    let (bytes, raw) = try await URLSession.shared.data(from: url)
+                    guard let http = raw as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+                    data = bytes
+                }
                 guard !Task.isCancelled else { return }
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
+                guard !data.isEmpty else {
                     failed = true
                     return
                 }
@@ -717,7 +725,7 @@ struct SavePlanPackSheet: View {
     }
 }
 
-// MARK: - 统一添加有氧 Sheet (第 7 点)
+// MARK: - 统一添加有氧 Sheet（原生分组快选，一屏直达，区别于开始训练页）
 
 struct AddCardioSheet: View {
     let date: Date
@@ -726,15 +734,15 @@ struct AddCardioSheet: View {
 
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var activeMachine: BojiCardioMachineKind?
     /// 选了跑步但还没打开跑步工作台。留到本页消失后再回调，
     /// 避免和 sheet 退场动画抢同一个呈现位。
     @State private var pendingRunSelection = false
-
-    private var isFuture: Bool { ClubDates.isFuture(date) }
-
     /// #4：本页内部直接打开跑步工作台（没有外部回调时用，例如训练完成页「顺手来段有氧」）。
     @State private var internalRunMode: BojiRunMode?
+
+    private var isFuture: Bool { ClubDates.isFuture(date) }
 
     private func startRun(_ mode: BojiRunMode) {
         BojiHaptics.selection()
@@ -746,64 +754,93 @@ struct AddCardioSheet: View {
         }
         BojiRunMode.requestedLaunchMode = mode
         if onRunSelected != nil {
-            // 等本页真正消失后再打开跑步工作台，避免两个弹层抢同一个呈现位。
             pendingRunSelection = true
             dismiss()
         } else {
-            // 原来没有回调时会直接加一条「户外跑步 20 分钟」的空记录——不计时、不记轨迹，和真正的跑步互相打架。
             internalRunMode = mode
         }
     }
 
+    private func selectMachine(_ machine: BojiCardioMachineKind) {
+        BojiHaptics.selection()
+        if isFuture {
+            if store.addQuickCardioExercise(name: machine.title, minutes: 20, on: date) {
+                onAdded?()
+                dismiss()
+            }
+        } else {
+            activeMachine = machine
+        }
+    }
+
+    private static let primaryIndoorSet: Set<BojiCardioMachineKind> = [
+        .treadmill, .inclineWalker, .stairClimber, .cycling, .elliptical, .rowing
+    ]
+
     var body: some View {
+        let primaryIndoor = BojiCardioMachineKind.indoorMenu.filter { Self.primaryIndoorSet.contains($0) }
+        let otherIndoor = BojiCardioMachineKind.indoorMenu.filter { !Self.primaryIndoorSet.contains($0) }
+
         NavigationStack {
             List {
-                // #4：按场地分组。户外只有户外跑步。
-                // BUILD178 #15：跑步机和爬坡机一样，进入室内器械仪表盘（速度 / 坡度实时调、按跑台读数计距离），
-                // 不再走户外跑步工作台（那套是 GPS、自动暂停、每公里分段，跑步机上用不上）。
+                // 1. 户外运动
                 Section {
-                    ForEach(BojiCardioMachineKind.indoorMenu) { machine in
-                        Button {
-                            BojiHaptics.selection()
-                            if isFuture {
-                                if store.addQuickCardioExercise(name: machine.title, minutes: 20, on: date) {
-                                    onAdded?()
-                                    dismiss()
-                                }
-                            } else {
-                                activeMachine = machine
-                            }
-                        } label: {
-                            cardioRow(
-                                title: machine.title,
-                                subtitle: isFuture ? "加入当天计划（20 分钟）" : machineSubtitle(machine),
-                                icon: machine.symbol,
-                                tint: machine.usesElevationPrimary ? Color.orange : BojiColor.emerald
-                            )
+                    Button {
+                        startRun(.outdoor)
+                    } label: {
+                        AppListRow(
+                            symbol: "figure.run",
+                            title: "户外跑步",
+                            subtitle: isFuture ? "加入当天户外跑计划，默认 20 分钟" : "GPS 轨迹记录与实时每公里配速",
+                            showsChevron: false
+                        ) {
+                            Image(systemName: isFuture ? "plus" : "chevron.right")
+                                .font(.system(size: ListMetrics.chevronSize, weight: .semibold))
+                                .foregroundStyle(BojiColor.textTertiary)
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.bojiTapRow)
+                    .clubSettingsRowChrome()
+                    .listRowSeparator(.hidden)
                 } header: {
-                    Label("室内有氧", systemImage: "building.2")
+                    Text("户外运动").textCase(nil)
                 } footer: {
-                    Text("器械有氧打开全屏仪表盘，可实时调速度、坡度和阻力。")
+                    if isFuture {
+                        Text("将添加到 \(ClubDates.label(date, format: "M月d日")) 训练安排（默认 20 分钟）")
+                    }
                 }
 
+                // 2. 常用室内器械（Apple Fitness 单色原生分组列表，告别花花绿绿 AI 方块网格）
                 Section {
-                    Button { startRun(.outdoor) } label: {
-                        cardioRow(title: "户外跑步",
-                                  subtitle: isFuture ? "加入当天计划（20 分钟）" : "GPS 轨迹，实时配速，每公里分段",
-                                  icon: "figure.run", tint: BojiColor.emerald)
+                    ForEach(Array(primaryIndoor.enumerated()), id: \.element.id) { idx, machine in
+                        indoorMachineRow(machine)
+                            .b180SettingsRowDivider(idx < primaryIndoor.count - 1)
                     }
                 } header: {
-                    Label("户外", systemImage: "sun.max")
+                    Text("常用室内器械").textCase(nil)
+                }
+
+                // 3. 其他有氧
+                Section {
+                    ForEach(Array(otherIndoor.enumerated()), id: \.element.id) { idx, machine in
+                        indoorMachineRow(machine)
+                            .b180SettingsRowDivider(idx < otherIndoor.count - 1)
+                    }
+                } header: {
+                    Text("其他有氧").textCase(nil)
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("选择有氧训练")
+            .clubSettingsListChrome()
+            .listRowSeparator(.hidden)
+            .navigationTitle(isFuture ? "安排有氧训练" : "选择有氧训练")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") {
+                        BojiHaptics.tick()
+                        dismiss()
+                    }
                 }
             }
             .fullScreenCover(item: $activeMachine, onDismiss: {
@@ -820,7 +857,8 @@ struct AddCardioSheet: View {
                 BojiRunLaunchSheet(targetDate: date, initialMode: mode)
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
         .onDisappear {
             guard pendingRunSelection else { return }
             pendingRunSelection = false
@@ -828,35 +866,39 @@ struct AddCardioSheet: View {
         }
     }
 
-    private func machineSubtitle(_ machine: BojiCardioMachineKind) -> String {
-        switch machine {
-        case .inclineWalker: return "累计爬升，速度/坡度实时微调，屏幕常亮"
-        case .treadmill: return "速度/坡度实时微调，按跑台读数计距离与配速"
-        case .stairClimber: return "爬升米数与楼层，实时千卡估算"
-        case .cycling: return "骑行距离，阻力档位与心率监测"
-        case .elliptical: return "低冲击全身有氧，阻力与热量积分"
-        case .rowing: return "划船距离，阻尼档位与千卡估算"
-        case .jumpRope: return "高强度燃脂计时，实时千卡"
-        case .swimming: return "泳池游泳记录，支持距离、强度与热量"
+    private func indoorMachineRow(_ machine: BojiCardioMachineKind) -> some View {
+        Button {
+            selectMachine(machine)
+        } label: {
+            AppListRow(
+                symbol: machine.symbol,
+                title: machine.title,
+                subtitle: machineShortTag(machine),
+                showsChevron: false
+            ) {
+                Image(systemName: isFuture ? "plus" : "chevron.right")
+                    .font(.system(size: ListMetrics.chevronSize, weight: .semibold))
+                    .foregroundStyle(BojiColor.textTertiary)
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.bojiTapRow)
+        .clubSettingsRowChrome()
     }
 
-    private func cardioRow(title: String, subtitle: String, icon: String, tint: Color) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(tint)
-                .frame(width: 34)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(BojiColor.textPrimary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(BojiColor.textSecondary)
-            }
+    private func machineShortTag(_ machine: BojiCardioMachineKind) -> String {
+        switch machine {
+        case .inclineWalker: return "速度与坡度爬升"
+        case .treadmill: return "速度坡度与跑台配速"
+        case .stairClimber: return "爬升米数与楼层"
+        case .cycling: return "阻力档位与骑行距离"
+        case .elliptical: return "低冲击全身有氧"
+        case .rowing: return "阻尼档位与划船距离"
+        case .skiErg: return "阻尼档位与拉引燃脂"
+        case .jumpRope: return "高强度燃脂计时"
+        case .swimming: return "泳池距离与强度"
+        case .general: return "自由强度与心率计时"
         }
-        .padding(.vertical, 4)
     }
 }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import StoreKit
 import RevenueCat
 import RevenueCatUI
 
@@ -22,6 +23,7 @@ struct MembershipView: View {
     @State private var showingPurchaseDiagnostics = false
     @State private var showingPaywall = false
     @State private var showingCustomerCenter = false
+    @State private var showingOfferCodeRedemption = false
     @State private var legalDocument: LegalDocument?
     @State private var selectedPlan: MembershipPlan = .annual
     @State private var previewNotice = false
@@ -60,7 +62,7 @@ struct MembershipView: View {
                 // BUILD180：黑色舞台 + 品牌视频的沉浸式头图（下拉拉伸、上滑视差、标题淡出）。
                 B180ProHeroStage(
                     headline: "解锁薄肌俱乐部全部功能",
-                    subline: "拍照记餐、手表记组、每晚日报、AI 排课",
+                    subline: "拍照记餐、手表记组、每天日报、AI 排课",
                     scrollOffset: b180ScrollOffset,
                     height: b180HeroHeight
                 )
@@ -152,13 +154,11 @@ struct MembershipView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !isMandatory && !pushed132 {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("关闭") { dismiss() }
-                    }
+                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 }
                 #if DEBUG
                 if !isPricePreview {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button("价格预览") { showingPricePreview = true }
                     }
                 }
@@ -178,9 +178,14 @@ struct MembershipView: View {
             .sheet(isPresented: $showingCustomerCenter, onDismiss: { membership.refresh(force: true) }) {
                 ClubCustomerCenterView(appUserID: membership.appUserID ?? "")
             }
+            .offerCodeRedemption(isPresented: $showingOfferCodeRedemption) { result in
+                if case .success = result {
+                    membership.restorePurchases()
+                }
+            }
             .sheet(item: $legalDocument) { LegalDocumentView(document: $0) }
             .bojiOnChange(of: membership.appUserID) { _, _ in
-                showingPaywall = false; showingCustomerCenter = false; confirmingUpgrade = false
+                showingPaywall = false; showingCustomerCenter = false; showingOfferCodeRedemption = false; confirmingUpgrade = false
             }
             .alert("会员价格页面预览", isPresented: $previewNotice) {
                 Button("知道了", role: .cancel) { }
@@ -495,19 +500,27 @@ struct MembershipView: View {
     }
 
     private var actionsFooterRow: some View {
-        HStack(spacing: 12) {
-            Button("恢复已有购买") { membership.restorePurchases() }
-                .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .small, fillsWidth: true))
-                .disabled(!membership.canUseStore)
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Button("恢复已有购买") { membership.restorePurchases() }
+                    .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .small, fillsWidth: true))
+                    .disabled(!membership.canUseStore)
 
-            Button("管理订阅") { showingCustomerCenter = true }
-                .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .small, fillsWidth: true))
-                .disabled(!membership.canUseStore)
+                Button("管理订阅") { showingCustomerCenter = true }
+                    .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .small, fillsWidth: true))
+                    .disabled(!membership.canUseStore)
+            }
 
-            if membership.supportsPurchaseDiagnostics {
-                Button("诊断") { showingPurchaseDiagnostics = true }
-                    .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .small))
-                    .disabled(membership.isBusy)
+            HStack(spacing: 12) {
+                Button("兑换优惠码") { showingOfferCodeRedemption = true }
+                    .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .small, fillsWidth: true))
+                    .disabled(!membership.canUseStore)
+
+                if membership.supportsPurchaseDiagnostics {
+                    Button("购买诊断") { showingPurchaseDiagnostics = true }
+                        .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .small, fillsWidth: true))
+                        .disabled(membership.isBusy)
+                }
             }
         }
     }
@@ -647,7 +660,7 @@ private struct MembershipPurchaseDiagnosticsView: View {
             }
             .background { ClubBackground() }
             .navigationTitle("购买服务检查").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .task { membership.checkPurchaseServices() }
         }
     }
@@ -1138,6 +1151,7 @@ struct MembershipEnvelopeSheet: View {
     @State private var detent: PresentationDetent = MembershipEnvelopeSheet.sealedDetent
     @State private var legalDocument: LegalDocument?
     @State private var showFullMembership = false
+    @State private var showingOfferCodeRedemption = false
     @State private var showingPurchaseDiagnostics = false
     private let typeHaptic = UIImpactFeedbackGenerator(style: .soft)
 
@@ -1204,6 +1218,11 @@ struct MembershipEnvelopeSheet: View {
         }
         .sheet(isPresented: $showingPurchaseDiagnostics) {
             MembershipPurchaseDiagnosticsView()
+        }
+        .offerCodeRedemption(isPresented: $showingOfferCodeRedemption) { result in
+            if case .success = result {
+                membership.restorePurchases()
+            }
         }
         .onAppear {
             typeHaptic.prepare()
@@ -1441,7 +1460,7 @@ struct MembershipEnvelopeSheet: View {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.circle.fill")
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(BojiColor.timerAccent)
+                                .foregroundStyle(BojiColor.warningAmber)
                                 .padding(.top, 1)
                             Text(statusMessage)
                                 .font(.system(size: 13))
@@ -1456,7 +1475,7 @@ struct MembershipEnvelopeSheet: View {
                                         membership.refresh(force: true)
                                     }
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(BojiColor.timerAccent)
+                                    .foregroundStyle(BojiColor.warningAmber)
                                 }
                                 if membership.supportsPurchaseDiagnostics {
                                     Button("查看购买诊断") {
@@ -1499,11 +1518,17 @@ struct MembershipEnvelopeSheet: View {
                 .disabled(!membership.canUseStore || membership.package(for: .annual) == nil || membership.isBusy)
                 .opacity((!membership.canUseStore || membership.package(for: .annual) == nil) ? 0.5 : 1)
 
-                HStack(spacing: 18) {
-                    Button("恢复已有购买") { membership.restorePurchases() }
-                    Button("先收起信封") { dismiss() }
-                    Button("使用条款") { legalDocument = .terms }
-                    Button("隐私政策") { legalDocument = .privacy }
+                VStack(spacing: 8) {
+                    HStack(spacing: 18) {
+                        Button("恢复已有购买") { membership.restorePurchases() }
+                        Button("兑换优惠码") { showingOfferCodeRedemption = true }
+                            .disabled(!membership.canUseStore)
+                        Button("先收起信封") { dismiss() }
+                    }
+                    HStack(spacing: 18) {
+                        Button("使用条款") { legalDocument = .terms }
+                        Button("隐私政策") { legalDocument = .privacy }
+                    }
                 }
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(cream.opacity(0.6))
@@ -1671,7 +1696,7 @@ private struct ProFeatureStory: View {
         ("拍一餐，自动识别", "抠出食物、估算热量与三大营养素，你只需要核对。"),
         ("戴上手表，自动记组", "Apple Watch 识别一组做完了，点一下确认就记入。"),
         ("AI 排好你的一周", "按目标、场地和恢复节奏排课，随时改。"),
-        ("每天一页，看见变化", "每晚自动写好日报，周一给出下周的微调建议。")
+        ("每天一页，看见变化", "每天自动写好日报，周一给出下周的微调建议。")
     ]
 
     var body: some View {

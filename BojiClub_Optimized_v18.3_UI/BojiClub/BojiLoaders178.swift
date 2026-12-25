@@ -184,49 +184,78 @@ struct BojiFoodRecognitionStage: View {
     }
 }
 
-/// 日报/周报生成等待：单色点阵运动剪影 + 轻盈骨架显影 + 克制步骤提示。
+/// 日报/周报生成等待剧场：薄肌冷灰蓝 AI 星核像素光阵 + iOS 原生液态玻璃进度面板 + 轻盈骨架显影。
 struct BojiReportComposingStage: View {
     var title = "正在为您生成今天的日报"
+    var steps: [String] = ["整理今天的训练与饮食", "对照近七天的节奏", "核算营养缺口与恢复状态", "生成复盘与明日行动"]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.bojiTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .center, spacing: 18) {
-                BojiHalftoneMotionCanvas(columns: 16, rows: 20)
-                    .frame(width: 82, height: 102)
-                    .background(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(BojiColor.textPrimary.opacity(0.05))
-                    )
+        let shape = RoundedRectangle(cornerRadius: 27, style: .continuous)
+        ZStack(alignment: .bottom) {
+            BojiBrandMosaicStage(mode: .ai, compact: true)
+                .clipShape(shape)
 
-                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || scenePhase != .active)) { context in
-                    let t = context.date.timeIntervalSinceReferenceDate
-                    let shimmer = CGFloat((t / 1.7).truncatingRemainder(dividingBy: 1))
-                    VStack(alignment: .leading, spacing: 10) {
-                        skeleton(width: 0.84, height: 15, shimmer: shimmer)
-                        skeleton(width: 0.58, height: 11, shimmer: shimmer)
-                        skeleton(width: 0.94, height: 9, shimmer: shimmer)
-                        skeleton(width: 0.76, height: 9, shimmer: shimmer)
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(BojiColor.logoRibbon)
+                        Text("AI 深度复盘中")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .bojiControlGlass(in: Capsule())
+
+                    Spacer(minLength: 0)
                 }
-            }
+                .padding(.top, 4)
 
-            Rectangle().fill(BojiColor.outline.opacity(0.6)).frame(height: 0.5)
+                Spacer(minLength: 52)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.system(size: 17, weight: .bold)).foregroundStyle(BojiColor.textPrimary)
-                BojiStepTicker(steps: ["整理今天的训练与饮食", "对照近七天的节奏", "核算营养缺口与恢复状态", "生成复盘与明日行动"], interval: 4.5, tint: BojiColor.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("通常 20–60 秒。可以先离开，写好后会通知你。")
-                    .font(.system(size: 13)).foregroundStyle(BojiColor.textTertiary)
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title)
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        BojiStepTicker(steps: steps, interval: 4.5, tint: BojiColor.textSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || scenePhase != .active)) { context in
+                        let t = context.date.timeIntervalSinceReferenceDate
+                        let shimmer = CGFloat((t / 1.7).truncatingRemainder(dividingBy: 1))
+                        VStack(alignment: .leading, spacing: 8) {
+                            skeleton(width: 0.88, height: 10, shimmer: shimmer)
+                            skeleton(width: 0.64, height: 8, shimmer: shimmer)
+                            skeleton(width: 0.78, height: 8, shimmer: shimmer)
+                        }
+                    }
+
+                    Text("通常 20–60 秒。可以先离开，写好后会通知你。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(BojiColor.textTertiary)
+                }
+                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .bojiNativeGlassCard(radius: 22, lightTint: 0.56, darkTint: 0.36)
             }
+            .padding(16)
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 27, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 27, style: .continuous).strokeBorder(BojiColor.outline.opacity(0.55), lineWidth: 0.5))
+        .frame(maxWidth: .infinity, minHeight: 276, alignment: .leading)
+        .clipShape(shape)
+        .overlay(
+            shape.strokeBorder(
+                colorScheme == .dark ? Color.white.opacity(0.10) : BojiColor.outline.opacity(0.6),
+                lineWidth: 0.6
+            )
+            .allowsHitTesting(false)
+        )
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
     }
@@ -234,7 +263,7 @@ struct BojiReportComposingStage: View {
     private func skeleton(width: CGFloat, height: CGFloat, shimmer: CGFloat) -> some View {
         GeometryReader { geo in
             RoundedRectangle(cornerRadius: height / 2, style: .continuous)
-                .fill(BojiColor.subtleSurface)
+                .fill(BojiColor.logoBowl.opacity(colorScheme == .dark ? 0.22 : 0.26))
                 .overlay {
                     LinearGradient(colors: [.clear, Color.white.opacity(0.55), .clear], startPoint: .leading, endPoint: .trailing)
                         .frame(width: geo.size.width * 0.35)

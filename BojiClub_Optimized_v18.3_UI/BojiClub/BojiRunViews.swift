@@ -169,6 +169,7 @@ private struct PendingRunLaunch {
 
 struct BojiRunLaunchSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var store: AppStore
@@ -196,8 +197,6 @@ struct BojiRunLaunchSheet: View {
     @State private var showingTCXImporter = false
     @State private var isStartingRun = false
     @State private var pendingLaunch: PendingRunLaunch?
-    /// BUILD182 #16：目标滚轮当前停在哪一项、背景地图镜头。
-    @State private var goalWheelKey: String?
     @State private var launchMapPositionStorage: Any?
     @available(iOS 17.0, *)
     private var launchMapPosition: Binding<MapCameraPosition> {
@@ -226,19 +225,26 @@ struct BojiRunLaunchSheet: View {
 
     var body: some View {
         NavigationStack {
-            // BUILD182 #16：重做——实时地图铺满全屏（跑步机是深色跑带），下面一块浮动玻璃面板：
-            // 模式 → 横向滚轮选目标（选中项放大）→ 上次这一类跑步 → 三个辅助开关胶囊 → 圆形 GO 键。
-            // 原来是「我的」页那种一张张白卡片 + 每个开关一段说明。补录 / 导入仍在右上角菜单。
-            ZStack(alignment: .bottom) {
-                launchBackdrop
-                    .ignoresSafeArea()
-                launchPanel
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
+            Group {
+                if selectedMode == .outdoor {
+                    // 户外跑：原生 Apple Map 实时底图 + 原生导航栏 + 底部简洁浮动准备卡
+                    ZStack(alignment: .bottom) {
+                        launchBackdrop
+                            .ignoresSafeArea()
+                        launchPanel
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 10)
+                    }
+                    .navigationTitle("")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbarBackground(.hidden, for: .navigationBar)
+                } else {
+                    // 室内跑步机：标准 iOS 原生 grouped Form，与其它器械准备页风格 100% 统一
+                    treadmillNativeForm
+                        .navigationTitle("跑步机")
+                        .navigationBarTitleDisplayMode(.inline)
+                }
             }
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
             .onDisappear {
                 guard let launch = pendingLaunch else { return }
                 pendingLaunch = nil
@@ -259,25 +265,14 @@ struct BojiRunLaunchSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(BojiColor.textPrimary)
-                            .frame(width: 34, height: 34)
-                            .b180Control(Circle())
+                    Button("取消") {
+                        BojiHaptics.tick()
+                        dismiss()
                     }
-                    .accessibilityLabel("关闭")
                 }
-                ToolbarItem(placement: .principal) {
-                    if selectedMode == .outdoor {
+                if selectedMode == .outdoor {
+                    ToolbarItem(placement: .principal) {
                         gpsSignalPill(signal: runEngine.gpsSignal)
-                    } else {
-                        Text("跑步机")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .frame(height: 28)
-                            .background(.black.opacity(0.55), in: Capsule())
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -285,16 +280,14 @@ struct BojiRunLaunchSheet: View {
                 }
             }
             .onAppear {
-                goalWheelKey = selectedGoalKey
                 // #4：入口指定了模式就直接用；计划里的「跑步机」动作也自动进跑步机模式。
                 let requested = initialMode ?? BojiRunMode.requestedLaunchMode
                     ?? (existingExerciseName.map { $0.contains("跑步机") || $0.contains("跑台") } == true ? .treadmill : nil)
                 BojiRunMode.requestedLaunchMode = nil
                 if let requested { selectedMode = requested; lockedMode = requested }
                 airpods.startHeadPreview(allowSimulatorFallback: false)
-                // 只有「耳机接上了 + 这台耳机支持头部姿态」才把跑姿辅助置为可用，
-                // 不再用 linkState != .unsupported 猜（起流前那个值还没定论）
-                airpodsAssist = airpods.isHeadphoneRouteActive && airpods.isHardwareAvailable
+                // 只有「支持头部姿态的耳机接入」才默认开启跑姿辅助，普通蓝牙/有线耳机不误开。
+                airpodsAssist = airpods.isHeadphoneRouteActive && airpods.isHardwareAvailable && !airpods.hasConfirmedNonMotionHeadphone
                 if selectedMode == .outdoor {
                     runEngine.prewarmLocation()
                 }
@@ -339,121 +332,175 @@ struct BojiRunLaunchSheet: View {
         }
     }
 
-    // MARK: BUILD182 #16：地图全屏 + 浮动玻璃面板
+    // MARK: 原生跑步机准备表单（与室内有氧准备页统一 iOS 原生 grouped Form）
+
+    private var treadmillNativeForm: some View {
+        Form {
+            if lockedMode == nil {
+                Section("跑步模式") {
+                    modeSegmentCard
+                        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                }
+            }
+
+            Section {
+                Picker(selection: $selectedGoalKey) {
+                    ForEach(Self.goalChips, id: \.0) { key, label in
+                        Text(label).tag(key)
+                    }
+                } label: {
+                    Label("跑步目标", systemImage: "target")
+                }
+                .bojiOnChange(of: selectedGoalKey) { _, _ in
+                    BojiHaptics.selection()
+                }
+
+                if selectedGoalKey == "custom_dist" {
+                    Stepper(value: $customDistanceKM, in: 0.5...42.2, step: 0.5) {
+                        HStack {
+                            Text("目标距离")
+                            Spacer()
+                            Text("\(customDistanceKM.formatted(.number.precision(.fractionLength(1)))) km")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                } else if selectedGoalKey == "custom_pace" {
+                    Stepper(value: $customPaceSec, in: 180...600, step: 10) {
+                        HStack {
+                            Text("目标配速")
+                            Spacer()
+                            Text("\(BojiRunMath.paceLabel(secondsPerKM: customPaceSec)) /km")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+
+                if let last = lastRunLine {
+                    Label(last, systemImage: "clock.arrow.circlepath")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("目标设置")
+            } footer: {
+                Text("跑完后可按跑步机面板公里数快速校准。")
+            }
+
+            Section("辅助与传感器") {
+                Toggle(isOn: $voiceCoach) {
+                    Label("语音公里播报", systemImage: "speaker.wave.2")
+                }
+                .tint(BojiColor.emerald)
+
+                Toggle(isOn: $airpodsAssist) {
+                    Label("AirPods 步频与跑姿监测", systemImage: "airpodspro")
+                }
+                .tint(BojiColor.emerald)
+                .disabled(!airpods.isHardwareAvailable || airpods.linkState == .unauthorized)
+
+                if airpods.linkState == .unauthorized {
+                    Button("前往系统设置开启运动与健身权限") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .font(.footnote)
+                }
+
+                HStack {
+                    Label("Apple Watch 心率", systemImage: "applewatch")
+                    Spacer()
+                    Text(BojiSenseStatusKit.watchText(watchSync))
+                        .font(.footnote)
+                        .foregroundStyle(BojiSenseStatusKit.watchUsable(watchSync) ? BojiColor.emerald : .secondary)
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                Divider()
+                Button {
+                    startRun()
+                } label: {
+                    Label("开始跑步机", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .large, fillsWidth: true))
+                .disabled(isStartingRun)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
+            }
+            .background(.bar)
+        }
+    }
+
+    // MARK: 户外地图全屏 + 简洁原生准备面板
 
     private static let goalChips: [(String, String)] = [
-        ("free", "自由"), ("3k", "3K"), ("5k", "5K"), ("10k", "10K"),
-        ("30m", "30 分"), ("custom_dist", "自定距离"), ("custom_pace", "配速")
+        ("free", "自由跑"), ("3k", "3 公里"), ("5k", "5 公里"), ("10k", "10 公里"),
+        ("30m", "30 分钟"), ("custom_dist", "自定义距离"), ("custom_pace", "配速目标")
     ]
 
     @ViewBuilder
     private var launchBackdrop: some View {
-        if selectedMode == .outdoor {
-            ZStack {
-                Group {
-                    if #available(iOS 17.0, *) {
-                        Map(position: launchMapPosition) {
-                            UserAnnotation()
-                        }
-                        .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .excludingAll))
-                    } else {
-                        BojiRouteMap16()
+        ZStack {
+            Group {
+                if #available(iOS 17.0, *) {
+                    Map(position: launchMapPosition) {
+                        UserAnnotation()
                     }
-                }
-                .allowsHitTesting(false)
-                LinearGradient(colors: [Color.black.opacity(0.25), .clear, .clear, Color.black.opacity(0.35)],
-                               startPoint: .top, endPoint: .bottom)
-                    .allowsHitTesting(false)
-                if runEngine.gpsSignal == .denied || runEngine.gpsSignal == .unknown {
-                    VStack(spacing: 10) {
-                        Image(systemName: runEngine.gpsSignal == .denied ? "location.slash.fill" : "location.north.circle.fill")
-                            .font(.system(size: 28))
-                            .foregroundStyle(.white)
-                        Button("开启定位权限") { runEngine.requestLocationPermission() }
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(BojiColor.invertedInk)
-                            .padding(.horizontal, 16)
-                            .frame(height: 36)
-                            .bojiProminentGlass(in: Capsule(), interactive: true)
-                    }
-                    .padding(.bottom, 260)
+                    .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .excludingAll))
+                } else {
+                    BojiRouteMap16()
                 }
             }
-        } else {
-            // 跑步机：深色背景 + 一条往后滚的跑带。
-            ZStack {
-                Color(red: 0.07, green: 0.08, blue: 0.10)
-                VStack(spacing: 18) {
-                    ForEach(0..<14, id: \.self) { i in
-                        Capsule()
-                            .fill(Color.white.opacity(0.05 + Double(i) * 0.004))
-                            .frame(width: 140 + CGFloat(i) * 16, height: 3)
-                    }
+            .allowsHitTesting(false)
+            LinearGradient(colors: [Color.black.opacity(0.22), .clear, .clear, Color.black.opacity(0.32)],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+            if runEngine.gpsSignal == .denied || runEngine.gpsSignal == .unknown {
+                VStack(spacing: 10) {
+                    Image(systemName: runEngine.gpsSignal == .denied ? "location.slash.fill" : "location.north.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.white)
+                    Button("开启定位权限") { runEngine.requestLocationPermission() }
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(BojiColor.invertedInk)
+                        .padding(.horizontal, 16)
+                        .frame(height: 36)
+                        .bojiProminentGlass(in: Capsule(), interactive: true)
                 }
-                .rotation3DEffect(.degrees(58), axis: (x: 1, y: 0, z: 0), perspective: 0.7)
-                .offset(y: -150)
-                Image(systemName: "figure.run.treadmill")
-                    .font(.system(size: 54, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.8))
-                    .offset(y: -250)
+                .padding(.bottom, 260)
             }
         }
     }
 
     private var launchPanel: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let locating = selectedMode == .outdoor && (runEngine.gpsSignal == .searching || runEngine.gpsSignal == .unknown)
+        return VStack(alignment: .leading, spacing: 14) {
             if lockedMode == nil { modeSegmentCard }
 
-            // 目标滚轮：停在中间的那项放大加粗，其它渐隐；滚动换一项就轻震一下。
-            Group {
-                if #available(iOS 17.0, *) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 6) {
-                            ForEach(Self.goalChips, id: \.0) { key, label in
-                                let on = (goalWheelKey ?? selectedGoalKey) == key
-                                Button {
-                                    withAnimation(.smooth(duration: 0.3)) { goalWheelKey = key }
-                                } label: {
-                                    Text(label)
-                                        .font(.system(size: on ? 30 : 17, weight: on ? .bold : .semibold, design: .rounded).monospacedDigit())
-                                        .foregroundStyle(on ? BojiColor.textPrimary : BojiColor.textTertiary)
-                                        .padding(.horizontal, 10)
-                                        .frame(height: 46)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .id(key)
-                                .accessibilityAddTraits(on ? .isSelected : [])
-                            }
-                        }
-                        .scrollTargetLayout()
+            HStack {
+                Label("目标", systemImage: "target")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                Spacer()
+                Picker("跑步目标", selection: $selectedGoalKey) {
+                    ForEach(Self.goalChips, id: \.0) { key, label in
+                        Text(label).tag(key)
                     }
-                    .contentMargins(.horizontal, 120, for: .scrollContent)
-                    .scrollTargetBehavior(.viewAligned)
-                    .scrollPosition(id: $goalWheelKey, anchor: .center)
-                    .frame(height: 50)
-                    .mask(LinearGradient(colors: [.clear, .black, .black, .clear], startPoint: .leading, endPoint: .trailing))
-                } else {
-                    Picker("跑步目标", selection: Binding(
-                        get: { goalWheelKey ?? selectedGoalKey }, set: { goalWheelKey = $0 }
-                    )) {
-                        ForEach(Self.goalChips, id: \.0) { key, label in
-                            Text(label).tag(key)
-                        }
-                    }.pickerStyle(.menu)
+                }
+                .pickerStyle(.menu)
+                .bojiOnChange(of: selectedGoalKey) { _, _ in
+                    BojiHaptics.selection()
                 }
             }
-            .bojiOnChange(of: goalWheelKey) { _, key in
-                guard let key, key != selectedGoalKey else { return }
-                BojiHaptics.selection()
-                selectedGoalKey = key
-            }
-
-            Text(resolvedGoal.title)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(BojiColor.textSecondary)
-                .frame(maxWidth: .infinity)
-                .padding(.top, -10)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(BojiColor.inputSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             if selectedGoalKey == "custom_dist" {
                 Stepper(value: $customDistanceKM, in: 0.5...42.2, step: 0.5) {
@@ -476,22 +523,33 @@ struct BojiRunLaunchSheet: View {
 
             HStack(spacing: 8) {
                 launchAssistChip("语音播报", symbol: "speaker.wave.2.fill", isOn: $voiceCoach, available: true)
-                if selectedMode == .outdoor {
-                    launchAssistChip("自动暂停", symbol: "pause.circle.fill", isOn: $autoPause, available: true)
-                }
+                launchAssistChip("自动暂停", symbol: "pause.circle.fill", isOn: $autoPause, available: true)
                 launchAssistChip("耳机跑姿", symbol: "airpodspro", isOn: $airpodsAssist,
                                  available: airpods.isHardwareAvailable && airpods.linkState != .unauthorized)
             }
+            .clubGlassGroup(spacing: 8)
 
-            HStack {
-                Spacer()
-                goButton
-                Spacer()
+            Button {
+                startRun()
+            } label: {
+                HStack(spacing: 8) {
+                    if locating {
+                        ProgressView()
+                            .tint(BojiColor.invertedInk)
+                            .scaleEffect(0.85)
+                    } else {
+                        Image(systemName: "play.fill")
+                    }
+                    Text(locating ? "开始户外跑步（定位中）" : "开始户外跑步")
+                }
+                .frame(maxWidth: .infinity)
             }
-            .padding(.top, 2)
+            .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .large, fillsWidth: true))
+            .disabled(isStartingRun)
+            .accessibilityLabel("开始户外跑步")
         }
         .padding(18)
-        .b180Card(RoundedRectangle(cornerRadius: 30, style: .continuous), interactive: false)
+        .bojiNativeGlassCard(radius: 27, lightTint: 0.62, darkTint: 0.42)
     }
 
     /// 上次同一模式的跑步：「上次 5.02 km · 5'31" /km · 3 天前」。
@@ -523,47 +581,12 @@ struct BojiRunLaunchSheet: View {
             }
             .foregroundStyle(available ? BojiColor.textPrimary : BojiColor.textTertiary)
             .padding(.horizontal, 11)
-            .frame(height: 32)
-            .background(Color.primary.opacity(isOn.wrappedValue && available ? 0.10 : 0.04), in: Capsule())
+            .frame(height: 34)
+            .bojiControlGlass(in: Capsule(), interactive: true)
         }
         .buttonStyle(.bojiTap)
         .accessibilityLabel(title)
         .accessibilityValue(available ? (isOn.wrappedValue ? "已开启" : "已关闭") : "不可用")
-    }
-
-    /// 96pt 圆形 GO 键；户外 GPS 还没就绪时外圈转动显示「定位中」（仍可以直接开跑）。
-    private var goButton: some View {
-        let locating = selectedMode == .outdoor && (runEngine.gpsSignal == .searching || runEngine.gpsSignal == .unknown)
-        return Button {
-            startRun()
-        } label: {
-            ZStack {
-                Color.clear
-                    .bojiProminentGlass(in: Circle(), interactive: true)
-                if locating {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: scenePhase != .active || reduceMotion)) { context in
-                        let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
-                        Circle()
-                            .trim(from: 0, to: 0.25)
-                            .stroke(BojiColor.emerald, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .rotationEffect(.degrees(t * 360))
-                            .padding(-6)
-                    }
-                }
-                VStack(spacing: 0) {
-                    Text("GO")
-                        .font(.system(size: 28, weight: .heavy))
-                    if locating {
-                        Text("定位中").font(.system(size: 11, weight: .semibold))
-                    }
-                }
-                .foregroundStyle(BojiColor.invertedInk)
-            }
-            .frame(width: 96, height: 96)
-        }
-        .buttonStyle(.bojiTap)
-        .disabled(isStartingRun)
-        .accessibilityLabel(selectedMode == .outdoor ? "开始户外跑步" : "开始跑步机")
     }
 
     private var modeSegmentCard: some View {
@@ -696,9 +719,9 @@ struct BojiRunLaunchSheet: View {
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
-                                    .foregroundStyle(selected ? BojiColor.actionBlue : BojiColor.textPrimary)
-                                    .background(selected ? BojiColor.actionBlue.opacity(0.13) : BojiColor.inputSurface, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(selected ? BojiColor.actionBlue.opacity(0.32) : Color.clear, lineWidth: 0.8))
+                                    .foregroundStyle(selected ? BojiColor.timerAccent : BojiColor.textPrimary)
+                                    .background(selected ? BojiColor.timerAccentSoft.opacity(0.18) : BojiColor.inputSurface, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(selected ? BojiColor.timerAccent.opacity(0.45) : Color.clear, lineWidth: 1))
                             }
                             .buttonStyle(.bojiTap)
                         }
@@ -800,9 +823,12 @@ struct BojiRunLaunchSheet: View {
 
     private var airpodsLinkSubtitle: String {
         switch airpods.linkState {
-        case .unsupported: return "此耳机不支持头部姿态"
+        case .unsupported: return "此设备不支持头部姿态"
         case .unauthorized: return "需要运动权限"
-        case .waitingForDevice: return airpods.isHeadphoneRouteActive ? "已连接，未开始监测" : "等待连接 AirPods"
+        case .waitingForDevice:
+            if airpods.isMotionHeadphoneConnected { return "已连接，支持跑姿追踪" }
+            if airpods.isHeadphoneRouteActive && airpods.hasConfirmedNonMotionHeadphone { return "普通耳机不支持跑姿监测" }
+            return airpods.isHeadphoneRouteActive ? "耳机已连接，检测传感器中" : "等待连接 AirPods"
         case .streaming: return "已连接 AirPods"
         }
     }
@@ -1284,7 +1310,7 @@ struct BojiRunCockpitView: View {
                     runEngine.addManualLap()
                 }
             }
-            BojiSlideActionTrack(title: "滑动结束并保存", symbol: "stop.fill", accent: BojiColor.actionBlue, tone: .solid) {
+            BojiSlideActionTrack(title: "滑动结束并保存", symbol: "stop.fill", accent: BojiColor.timerAccent, tone: .solid) {
                 runEngine.finishRun()
             }
             }
@@ -1634,9 +1660,9 @@ struct BojiRunCockpitView: View {
                 .font(.caption2.weight(.semibold))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .foregroundStyle(selectedPage == index ? BojiColor.actionBlue : BojiColor.textSecondary)
-                .background(selectedPage == index ? BojiColor.actionBlue.opacity(0.13) : BojiColor.subtleSurface, in: Capsule())
-                .overlay(Capsule().strokeBorder(selectedPage == index ? BojiColor.actionBlue.opacity(0.32) : Color.clear, lineWidth: 0.8))
+                .foregroundStyle(selectedPage == index ? BojiColor.timerAccent : BojiColor.textSecondary)
+                .background(selectedPage == index ? BojiColor.timerAccentSoft.opacity(0.18) : BojiColor.subtleSurface, in: Capsule())
+                .overlay(Capsule().strokeBorder(selectedPage == index ? BojiColor.timerAccent.opacity(0.45) : Color.clear, lineWidth: 1))
         }
         .buttonStyle(.bojiTap)
     }
@@ -1754,6 +1780,7 @@ struct BojiRunSummaryView: View {
     var onDone: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var health: HealthDataService
 
@@ -1922,7 +1949,7 @@ struct BojiRunSummaryView: View {
                 } else {
                     Text("去评级")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(BojiColor.actionBlue)
+                        .foregroundStyle(BojiColor.timerAccent)
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -2697,6 +2724,7 @@ struct BojiRunWorkoutRowCard: View {
 
 struct BojiManualRunEntrySheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var store: AppStore
 
     let targetDate: Date
@@ -3017,6 +3045,98 @@ struct BojiCardioDraft: Codable, Equatable {
     var heartRateSamples: [Int]
     var watchEnergyBaseline: Double?
     var updatedAt: Date
+    var customTitle: String? = nil
+
+    var displayTitle: String {
+        let trimmed = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? machine.title : trimmed
+    }
+}
+
+/// BUILD213 #4：手表发起的室内有氧在手机有氧页上调的坡度 / 速度，以及按它们算出的爬升、距离。
+/// 手表结束后整场结果回到手机时并进同一条记录：时长、暂停、消耗以手表为准，Apple 健康只由手表写一次。
+struct BojiWatchCardioOverlay: Codable, Equatable {
+    var sessionID: UUID
+    var draftID: UUID
+    var machine: BojiCardioMachineKind
+    var elapsedSeconds: Int
+    var distanceKM: Double
+    var elevationGainMeters: Double
+    var segments: [CardioIntervalSegment]
+    var currentSegmentStart: Int
+    var speedKMH: Double
+    var inclinePercent: Double
+    var maxHeartRate: Int?
+    var heartRateSeries: [Int]?
+    var finished: Bool
+    var updatedAt: Date
+
+    /// 含正在进行的那一段在内的全部分段。
+    var closedSegments: [CardioIntervalSegment] {
+        var all = segments
+        if elapsedSeconds > currentSegmentStart {
+            all.append(CardioIntervalSegment(startSecond: currentSegmentStart, endSecond: elapsedSeconds,
+                                             speedKMH: speedKMH, inclinePercent: inclinePercent))
+        }
+        return all
+    }
+
+    /// 把手机这边的分段、爬升、距离并进手表的结果。重复调用结果不变。
+    func applied(to detail: CardioSessionDetail) -> CardioSessionDetail {
+        guard detail.machine == machine else { return detail }
+        var merged = detail
+        let parts = closedSegments
+        if !parts.isEmpty {
+            let total = Double(max(1, parts.reduce(0) { $0 + max(1, $1.endSecond - $1.startSecond) }))
+            merged.avgSpeedKMH = parts.reduce(0.0) { $0 + $1.speedKMH * Double(max(1, $1.endSecond - $1.startSecond)) } / total
+            merged.avgInclinePercent = parts.reduce(0.0) { $0 + $1.inclinePercent * Double(max(1, $1.endSecond - $1.startSecond)) } / total
+            merged.segments = parts
+        }
+        if distanceKM > 0 { merged.distanceKM = distanceKM }
+        merged.elevationGainMeters = elevationGainMeters
+        merged.floors = machine.usesElevationPrimary ? Int((elevationGainMeters / 3.0).rounded()) : 0
+        if let maxHeartRate { merged.maxHeartRate = max(merged.maxHeartRate ?? 0, maxHeartRate) }
+        if merged.heartRateSeries == nil { merged.heartRateSeries = heartRateSeries }
+        return merged
+    }
+}
+
+/// BUILD213 #4：手表主导有氧的手机侧数据，存在本机（最多 8 条、48 小时）。手机 App 中途被关掉再打开也能接着算。
+enum BojiWatchCardioOverlayStore {
+    private static let key = "boji.watchCardioOverlay.v1"
+
+    private static func load() -> [String: BojiWatchCardioOverlay] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let map = try? JSONDecoder().decode([String: BojiWatchCardioOverlay].self, from: data) else { return [:] }
+        return map
+    }
+
+    private static func write(_ map: [String: BojiWatchCardioOverlay]) {
+        if let data = try? JSONEncoder().encode(map) { UserDefaults.standard.set(data, forKey: key) }
+    }
+
+    static func save(_ overlay: BojiWatchCardioOverlay) {
+        let now = Date()
+        var map = load().filter { now.timeIntervalSince($0.value.updatedAt) < 48 * 3600 }
+        map[overlay.sessionID.uuidString] = overlay
+        while map.count > 8, let oldest = map.min(by: { $0.value.updatedAt < $1.value.updatedAt })?.key {
+            map.removeValue(forKey: oldest)
+        }
+        write(map)
+    }
+
+    static func overlay(for id: UUID?) -> BojiWatchCardioOverlay? {
+        guard let id else { return nil }
+        let map = load()
+        if let hit = map[id.uuidString] { return hit }
+        return map.values.first { $0.draftID == id }
+    }
+
+    static func remove(_ id: UUID) {
+        var map = load()
+        map = map.filter { $0.key != id.uuidString && $0.value.draftID != id }
+        write(map)
+    }
 }
 
 @MainActor
@@ -3035,8 +3155,14 @@ final class BojiCardioEngine: ObservableObject {
     @Published private(set) var pendingDraft: BojiCardioDraft?
 
     @Published var machine: BojiCardioMachineKind = .treadmill
+    @Published var customTitle: String? = nil
     @Published var date: Date = Date()
     @Published var targetExerciseID: UUID?
+
+    var displayTitle: String {
+        let trimmed = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? machine.title : trimmed
+    }
     @Published var targetMinutes: Int = 0
     @Published var speedKMH: Double = 8.0
     @Published var inclinePercent: Double = 1.0
@@ -3121,7 +3247,8 @@ final class BojiCardioEngine: ObservableObject {
     }
 
     func persistDraft(force: Bool = false) {
-        guard isSessionActive, let startedAt, let accountID = accountID ?? boundStore?.editingAccountID else { return }
+        // BUILD213 #4：手表主导时计时在手表上，不写手机有氧草稿（否则下次打开会提示「继续手机计时」）。
+        guard isSessionActive, !isWatchLed, let startedAt, let accountID = accountID ?? boundStore?.editingAccountID else { return }
         let now = Date()
         if !force, now.timeIntervalSince(lastDraftPersistAt) < 8 { return }
         lastDraftPersistAt = now
@@ -3149,7 +3276,8 @@ final class BojiCardioEngine: ObservableObject {
             currentSegmentStart: currentSegmentStart,
             heartRateSamples: Array(heartRateSamples.suffix(1800)),
             watchEnergyBaseline: watchEnergyBaseline,
-            updatedAt: now
+            updatedAt: now,
+            customTitle: customTitle
         )
         let url = draftURL(for: accountID)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -3204,6 +3332,11 @@ final class BojiCardioEngine: ObservableObject {
     }
 
     var liveHeartRate: Int? {
+        if isWatchLed {
+            let coordinator = WatchLiveWorkoutCoordinator.shared
+            if coordinator.isTelemetryFresh, (31...240).contains(coordinator.heartRateBPM) { return coordinator.heartRateBPM }
+            return watchTelemetryDelayed ? lastValidHeartRate : nil
+        }
         guard watchHeartRateEnabled else { return nil }
         if let watchSync = boundWatchSync, watchTelemetryFresh, (31...240).contains(watchSync.liveHeartRateBPM) {
             return watchSync.liveHeartRateBPM
@@ -3225,6 +3358,7 @@ final class BojiCardioEngine: ObservableObject {
     }
 
     var displayCalories: Double {
+        if isWatchLed { return WatchLiveWorkoutCoordinator.shared.activeEnergyKcal }
         guard let measured = watchMeasuredCalories else { return totalCalories }
         if elapsedSeconds < 150 {
             let blend = Double(elapsedSeconds - 120) / 30.0
@@ -3234,12 +3368,17 @@ final class BojiCardioEngine: ObservableObject {
     }
 
     var caloriesLabel: String {
-        if watchMeasuredCalories != nil { return "千卡  手表" }
+        if isWatchLed || watchMeasuredCalories != nil { return "千卡  手表" }
         if liveHeartRate != nil { return "千卡  心率校准" }
         return "千卡  净消耗"
     }
 
     var heartRateStatusText: String? {
+        if isWatchLed {
+            return WatchLiveWorkoutCoordinator.shared.isTelemetryFresh
+                ? "由 Apple Watch 计时和测心率，坡度、速度在这里调"
+                : "正在等待 Apple Watch 的数据…"
+        }
         guard watchHeartRateEnabled else { return nil }
         if let watchSync = boundWatchSync {
             if watchSync.watchHeartRateAuthorized == false {
@@ -3259,7 +3398,7 @@ final class BojiCardioEngine: ObservableObject {
     private var currentWatchBlock: BojiWatchActiveBlock {
         BojiWatchActiveBlock(
             id: targetExerciseID ?? watchBlockID,
-            name: machine.title,
+            name: displayTitle,
             outdoor: false,
             startedAt: startedAt ?? Date(),
             paused: isPaused
@@ -3270,6 +3409,7 @@ final class BojiCardioEngine: ObservableObject {
 
     func startSession(
         machine: BojiCardioMachineKind,
+        customTitle: String? = nil,
         date: Date,
         targetExerciseID: UUID?,
         targetMinutes: Int,
@@ -3290,6 +3430,7 @@ final class BojiCardioEngine: ObservableObject {
         self.onFinishedCallback = onFinished
 
         self.machine = machine
+        self.customTitle = customTitle
         self.date = date
         self.targetExerciseID = targetExerciseID
         self.targetMinutes = targetMinutes
@@ -3340,6 +3481,7 @@ final class BojiCardioEngine: ObservableObject {
         self.onFinishedCallback = nil
 
         self.machine = draft.machine
+        self.customTitle = draft.customTitle
         self.date = ClubDates.date(fromKey: draft.dateKey) ?? Date()
         self.targetExerciseID = draft.targetExerciseID
         self.targetMinutes = draft.targetMinutes
@@ -3434,6 +3576,14 @@ final class BojiCardioEngine: ObservableObject {
 
     func togglePause() {
         guard isSessionActive else { return }
+        if isWatchLed {
+            // 转给手表执行；界面先跟着变，手表的遥测随后确认。
+            let pause = !isPaused
+            if pause { tick() }
+            WatchLiveWorkoutCoordinator.shared.requestPause(pause)
+            phase = pause ? .paused : .running
+            return
+        }
         let now = Date()
         if isPaused {
             if let began = pauseBeganAt { pausedAccumulated += max(0, now.timeIntervalSince(began)) }
@@ -3453,7 +3603,7 @@ final class BojiCardioEngine: ObservableObject {
 
     func adjustParameters(newSpeed: Double, newIncline: Double) {
         let clampedSpeed = machine.supportsSpeed ? max(machine.minSpeedKMH, min(machine.maxSpeedKMH, (newSpeed * 10).rounded() / 10)) : speedKMH
-        let clampedIncline = machine.supportsIncline || machine == .jumpRope || machine == .swimming
+        let clampedIncline = machine.supportsIncline || machine.usesIntensityPicker
             ? max(machine.minInclineOrLevel, min(machine.maxInclineOrLevel, (newIncline * 10).rounded() / 10))
             : inclinePercent
         if elapsedSeconds > currentSegmentStart {
@@ -3463,9 +3613,11 @@ final class BojiCardioEngine: ObservableObject {
         speedKMH = clampedSpeed
         inclinePercent = clampedIncline
         persistDraft(force: true)
+        if isWatchLed { saveWatchLedOverlay(finished: false) }
     }
 
     func abandonSession() {
+        if isWatchLed { abandonWatchLed(); return }
         stopTimerOnly()
         TrainingActivityService.shared.endExclusive()
         UIApplication.shared.isIdleTimerDisabled = false
@@ -3478,6 +3630,7 @@ final class BojiCardioEngine: ObservableObject {
 
     func finishSession() {
         guard isSessionActive else { return }
+        if isWatchLed { endWatchLedFromPhone(); return }
         if !isPaused { tick() }
         let measuredCalories = watchMeasuredCalories
         let samples = heartRateSamples
@@ -3522,7 +3675,8 @@ final class BojiCardioEngine: ObservableObject {
             segments: segments,
             maxHeartRate: samples.max(),
             heartRateSeries: Self.heartRateSeries(samples),
-            caloriesMeasuredByWatch: measuredCalories != nil ? true : nil
+            caloriesMeasuredByWatch: measuredCalories != nil ? true : nil,
+            customTitle: customTitle
         )
         clearDraft()
         phase = .idle
@@ -3540,6 +3694,186 @@ final class BojiCardioEngine: ObservableObject {
         } else {
             isPresentingCockpit = false
         }
+    }
+
+    // MARK: BUILD213 #4：手表发起的室内有氧（手表主导）
+
+    /// 手表发起的这一场在手机上的场次 id。非 nil 时有氧页处于「手表主导」模式：
+    /// 时间、暂停、心率、消耗来自手表，手机不另起计时；坡度 / 速度照常在手机上调，爬升和距离按手机发起时同一套公式算；
+    /// 暂停和结束转给手表执行；结束后手机不另存一条，等手表的整场结果回来并进去。
+    @Published private(set) var watchLedSessionID: UUID?
+    private var watchLedDraftID: UUID?
+    private var lastOverlaySaveAt: Date = .distantPast
+    /// 在手机上已经结束 / 舍弃过的手表场次：结果到达前实时状态还在，不能再被接回来。
+    private var closedWatchLedIDs: Set<UUID> = []
+
+    var isWatchLed: Bool { watchLedSessionID != nil }
+
+    func ledByWatch(sessionID: UUID?) -> Bool {
+        guard let sessionID, let current = watchLedSessionID else { return false }
+        return current == sessionID || watchLedDraftID == sessionID
+    }
+
+    /// 手表开始了室内有氧：打开和手机发起时同一个有氧页面，切到手表主导。已经接上的不再重复打开（用户收起后不会被反复弹出）。
+    func attachWatchLed(sessionID: UUID, draftID: UUID, machine: BojiCardioMachineKind, startedAt: Date, date: Date,
+                        store: AppStore, watchSync: BojiWatchSyncService?, health: HealthDataService?, present: Bool) {
+        guard !ledByWatch(sessionID: sessionID), !ledByWatch(sessionID: draftID),
+              !closedWatchLedIDs.contains(sessionID), !closedWatchLedIDs.contains(draftID),
+              !isSessionActive else { return }
+        boundStore = store
+        if let watchSync { boundWatchSync = watchSync }
+        if let health { boundHealth = health }
+        accountID = store.editingAccountID
+        onFinishedCallback = nil
+        // 手机 App 中途被关掉再打开：接着上次算到的分段、爬升、距离继续。
+        let resume = BojiWatchCardioOverlayStore.overlay(for: sessionID).flatMap { $0.finished == false && $0.machine == machine ? $0 : nil }
+        self.machine = machine
+        self.customTitle = nil
+        self.date = date
+        targetExerciseID = nil
+        targetMinutes = 0
+        speedKMH = resume?.speedKMH ?? machine.defaultSpeedKMH
+        inclinePercent = resume?.inclinePercent ?? machine.defaultInclinePercent
+        selectedCourse = BojiCardioCoursePreset.presets[0]
+        watchHeartRateEnabled = true
+        watchBlockID = UUID()
+        self.startedAt = startedAt
+        elapsedSeconds = resume?.elapsedSeconds ?? 0
+        totalElevationMeters = resume?.elevationGainMeters ?? 0
+        totalDistanceKM = resume?.distanceKM ?? 0
+        totalCalories = 0
+        segments = resume?.segments ?? []
+        currentSegmentStart = resume?.currentSegmentStart ?? 0
+        targetReachedNotified = false
+        pausedAccumulated = 0
+        pauseBeganAt = nil
+        heartRateSamples = []
+        watchEnergyBaseline = nil
+        watchSilentHint = false
+        lastValidHeartRate = nil
+        lastHeartRateAt = nil
+        finishedSessionID = nil
+        didFinishOnce = false
+        watchLedSessionID = sessionID
+        watchLedDraftID = draftID
+        lastOverlaySaveAt = .distantPast
+        phase = WatchLiveWorkoutCoordinator.shared.isPaused ? .paused : .running
+        cockpitMinimized = !present
+        isPresentingCockpit = present
+        if present { UIApplication.shared.isIdleTimerDisabled = keepScreenAwake }
+        startTickTimer()
+        tick()
+    }
+
+    private func tickWatchLed(_ now: Date) {
+        guard let id = watchLedSessionID else { return }
+        let coordinator = WatchLiveWorkoutCoordinator.shared
+        guard coordinator.isWatchLive(sessionID: id) || coordinator.isWatchLive(sessionID: watchLedDraftID) else {
+            // 手表那边已经结束（或在手表上舍弃了）。
+            concludeWatchLed(finalElapsed: coordinator.endedElapsed(sessionID: id) ?? coordinator.endedElapsed(sessionID: watchLedDraftID))
+            return
+        }
+        let paused = coordinator.isPaused
+        if paused != isPaused { phase = paused ? .paused : .running }
+        let bpm = coordinator.heartRateBPM
+        if coordinator.isTelemetryFresh, (31...240).contains(bpm) {
+            lastValidHeartRate = bpm
+            lastHeartRateAt = coordinator.telemetryUpdatedAt ?? now
+            if !paused {
+                heartRateSamples.append(bpm)
+                if heartRateSamples.count > 6 * 3600 { heartRateSamples.removeFirst(heartRateSamples.count - 6 * 3600) }
+            }
+        }
+        guard !paused else { return }
+        advanceWatchLed(to: coordinator.currentElapsed(at: now))
+        if now.timeIntervalSince(lastOverlaySaveAt) >= 10 { saveWatchLedOverlay(finished: false) }
+    }
+
+    /// 用时以手表为准；按当前坡度 / 速度把爬升和距离补到这个用时（和手机发起时 tick 里同一套公式）。
+    private func advanceWatchLed(to target: Int) {
+        let delta = target - elapsedSeconds
+        guard delta > 0 else { return }
+        let steps = min(delta, 6 * 3600)
+        let elevation = BojiCardioPhysics.elevationMetersPerSecond(machine: machine, speedKMH: speedKMH, inclinePercent: inclinePercent)
+        let distance = BojiCardioPhysics.distanceKMPerSecond(machine: machine, speedKMH: speedKMH)
+        let previous = elapsedSeconds
+        elapsedSeconds += steps
+        totalElevationMeters += elevation * Double(steps)
+        totalDistanceKM += distance * Double(steps)
+        if targetMinutes > 0, !targetReachedNotified, elapsedSeconds >= targetMinutes * 60, previous < targetMinutes * 60 {
+            targetReachedNotified = true
+            BojiHaptics.success()
+        }
+    }
+
+    private func saveWatchLedOverlay(finished: Bool) {
+        guard let id = watchLedSessionID else { return }
+        lastOverlaySaveAt = Date()
+        let samples = heartRateSamples
+        BojiWatchCardioOverlayStore.save(BojiWatchCardioOverlay(
+            sessionID: id, draftID: watchLedDraftID ?? id, machine: machine,
+            elapsedSeconds: elapsedSeconds, distanceKM: totalDistanceKM, elevationGainMeters: totalElevationMeters,
+            segments: segments, currentSegmentStart: currentSegmentStart,
+            speedKMH: speedKMH, inclinePercent: inclinePercent,
+            maxHeartRate: samples.max(), heartRateSeries: Self.heartRateSeries(samples),
+            finished: finished, updatedAt: Date()))
+    }
+
+    /// 结果已经先到、已经入账时，把手机这边的数据补进那条记录（还没到的，结果到达时会自己并进去）。
+    private func applySavedOverlay(_ id: UUID) {
+        guard let store = boundStore, let overlay = BojiWatchCardioOverlayStore.overlay(for: id) else { return }
+        store.applyWatchCardioOverlay(overlay, on: date)
+    }
+
+    /// 手表这一场已经结束：交出手机上调的坡度 / 速度和算出的爬升、距离，关掉有氧页。手表上舍弃的那一场不保留。
+    private func concludeWatchLed(finalElapsed: Int?) {
+        guard let id = watchLedSessionID else { return }
+        let draftID = watchLedDraftID
+        closedWatchLedIDs.insert(id)
+        if let draftID { closedWatchLedIDs.insert(draftID) }
+        let discarded = boundWatchSync?.isWatchSessionDiscarded(id, startedAt: startedAt) == true
+            || boundWatchSync?.isWatchSessionDiscarded(draftID, startedAt: startedAt) == true
+        if discarded {
+            BojiWatchCardioOverlayStore.remove(id)
+        } else {
+            if let finalElapsed { advanceWatchLed(to: finalElapsed) }
+            saveWatchLedOverlay(finished: true)
+            applySavedOverlay(id)
+        }
+        closeWatchLed()
+    }
+
+    /// 在手机上滑动结束：让手表结束并保存，手机这边的数据留给结果合并。
+    private func endWatchLedFromPhone() {
+        tick()
+        guard let id = watchLedSessionID else { return }
+        closedWatchLedIDs.insert(id)
+        if let draftID = watchLedDraftID { closedWatchLedIDs.insert(draftID) }
+        WatchLiveWorkoutCoordinator.shared.requestEnd()
+        BojiHaptics.success()
+        saveWatchLedOverlay(finished: true)
+        applySavedOverlay(id)
+        closeWatchLed()
+    }
+
+    /// 在手机上放弃：手表也一起舍弃（不写入健康），手机上的占位记录删掉。
+    private func abandonWatchLed() {
+        guard let id = watchLedSessionID else { return }
+        let day = date
+        closedWatchLedIDs.insert(id)
+        if let draftID = watchLedDraftID { closedWatchLedIDs.insert(draftID) }
+        BojiWatchCardioOverlayStore.remove(id)
+        (boundWatchSync ?? BojiAppModel.shared.watchSync).notifyWatchDiscarded(sessionID: id, date: day)
+        if let store = boundStore, store.log(for: day).workoutSessions?.contains(where: { $0.id == id }) == true {
+            _ = store.deleteWorkoutSession(id, on: day)
+        }
+        closeWatchLed()
+    }
+
+    private func closeWatchLed() {
+        stopTimerOnly()
+        UIApplication.shared.isIdleTimerDisabled = false
+        resetInMemoryState()
     }
 
     func closeAfterFinish(_ id: UUID) {
@@ -3573,6 +3907,7 @@ final class BojiCardioEngine: ObservableObject {
         phase = .idle
         isPresentingCockpit = false
         cockpitMinimized = false
+        customTitle = nil
         startedAt = nil
         elapsedSeconds = 0
         totalElevationMeters = 0
@@ -3587,6 +3922,8 @@ final class BojiCardioEngine: ObservableObject {
         lastHeartRateAt = nil
         finishedSessionID = nil
         onFinishedCallback = nil
+        watchLedSessionID = nil
+        watchLedDraftID = nil
     }
 
     private func activeSeconds(at now: Date) -> Int {
@@ -3597,6 +3934,7 @@ final class BojiCardioEngine: ObservableObject {
 
     func tick() {
         guard isSessionActive else { return }
+        if isWatchLed { tickWatchLed(Date()); return }
         let now = Date()
         if watchHeartRateEnabled, let watchSync = boundWatchSync {
             if watchTelemetryFresh, (31...240).contains(watchSync.liveHeartRateBPM) {
@@ -3650,13 +3988,14 @@ final class BojiCardioEngine: ObservableObject {
     }
 
     private func pushCardioActivity() {
-        guard isSessionActive else { return }
+        // BUILD213 #4：手表主导时锁屏 / 灵动岛由手表实时状态中枢负责。
+        guard isSessionActive, !isWatchLed else { return }
         TrainingActivityService.shared.syncCardio(
-            machine: machine.title,
+            machine: displayTitle,
             startedAt: startedAt ?? Date(),
             dateKey: ClubDates.key(date),
             elapsedSeconds: elapsedSeconds,
-            distanceKM: machine.usesElevationPrimary ? nil : totalDistanceKM,
+            distanceKM: machine.tracksDistance && !machine.usesElevationPrimary ? totalDistanceKM : nil,
             calories: Int(displayCalories.rounded()),
             heartRateBPM: liveHeartRate,
             isPaused: isPaused
@@ -3741,6 +4080,7 @@ private struct BojiCardioQuickTuneSheet: View {
     var onCommit: (Double) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var draft: Double
     @State private var inputText: String
     @FocusState private var textFocused: Bool
@@ -3806,7 +4146,7 @@ private struct BojiCardioQuickTuneSheet: View {
                         ),
                         in: range
                     )
-                    .tint(BojiColor.inkPrimary)
+                    .tint(BojiColor.timerAccent)
                     HStack {
                         Text("\(formatted(range.lowerBound)) \(unit)")
                         Spacer()
@@ -3833,10 +4173,14 @@ private struct BojiCardioQuickTuneSheet: View {
                                 } label: {
                                     Text(formatted(p))
                                         .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
-                                        .foregroundStyle(on ? BojiColor.invertedInk : BojiColor.textPrimary)
+                                        .foregroundStyle(on ? BojiColor.timerAccent : BojiColor.textPrimary)
                                         .frame(maxWidth: .infinity)
                                         .frame(height: 40)
-                                        .background(on ? BojiColor.inkPrimary : BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .background(on ? BojiColor.timerAccentSoft.opacity(0.18) : BojiColor.subtleSurface, in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(on ? BojiColor.timerAccent.opacity(0.45) : Color.clear, lineWidth: 1)
+                                        )
                                 }
                                 .buttonStyle(.bojiTap)
                             }
@@ -3870,14 +4214,17 @@ struct BojiCardioSessionSheet: View {
     let initialMachine: BojiCardioMachineKind
     let date: Date
     var targetExerciseID: UUID? = nil
+    var exerciseTitle: String? = nil
     var onFinished: ((UUID) -> Void)? = nil
 
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var watchSync: BojiWatchSyncService
     @EnvironmentObject private var health: HealthDataService
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var machine: BojiCardioMachineKind
+    @State private var customTitle: String?
     @State private var targetMinutes: Int = 0
     @State private var speedKMH: Double
     @State private var inclinePercent: Double
@@ -3892,14 +4239,22 @@ struct BojiCardioSessionSheet: View {
         var id: String { rawValue }
     }
 
-    init(initialMachine: BojiCardioMachineKind, date: Date, targetExerciseID: UUID? = nil, onFinished: ((UUID) -> Void)? = nil) {
+    init(initialMachine: BojiCardioMachineKind, date: Date, targetExerciseID: UUID? = nil, exerciseTitle: String? = nil, initialTargetMinutes: Int = 0, onFinished: ((UUID) -> Void)? = nil) {
         self.initialMachine = initialMachine
         self.date = date
         self.targetExerciseID = targetExerciseID
+        self.exerciseTitle = exerciseTitle
         self.onFinished = onFinished
         _machine = State(initialValue: initialMachine)
+        _customTitle = State(initialValue: exerciseTitle)
+        _targetMinutes = State(initialValue: max(0, min(180, initialTargetMinutes)))
         _speedKMH = State(initialValue: initialMachine.defaultSpeedKMH)
         _inclinePercent = State(initialValue: initialMachine.defaultInclinePercent)
+    }
+
+    private var displayTitle: String {
+        let trimmed = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? machine.title : trimmed
     }
 
     private var userWeightKG: Double {
@@ -3923,9 +4278,56 @@ struct BojiCardioSessionSheet: View {
     }
 
     var body: some View {
-        ZStack {
-            BojiColor.pageBackground.ignoresSafeArea()
-            preparationStage
+        NavigationStack {
+            preparationForm
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") {
+                            BojiHaptics.tick()
+                            dismiss()
+                        }
+                    }
+
+                    ToolbarItem(placement: .principal) {
+                        Menu {
+                            ForEach(BojiCardioMachineKind.indoorMenu) { item in
+                                Button {
+                                    BojiHaptics.selection()
+                                    machine = item
+                                    customTitle = (item == initialMachine) ? exerciseTitle : nil
+                                    speedKMH = item.defaultSpeedKMH
+                                    inclinePercent = item.defaultInclinePercent
+                                } label: {
+                                    if item == machine {
+                                        Label(item.title, systemImage: "checkmark")
+                                    } else {
+                                        Label(item.title, systemImage: item.symbol)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(displayTitle)
+                                    .font(.headline)
+                                    .foregroundStyle(BojiColor.textPrimary)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button {
+                            BojiHaptics.tick()
+                            showInfoAlert = true
+                        } label: {
+                            Image(systemName: "info.circle")
+                        }
+                        .accessibilityLabel("热量与爬升估算说明")
+                    }
+                }
         }
         .onAppear {
             watchHeartRateEnabled = canUseWatchHR
@@ -3966,245 +4368,200 @@ struct BojiCardioSessionSheet: View {
         }
     }
 
-    private var preparationStage: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button {
-                    BojiHaptics.tick()
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 42, height: 42)
-                        .background(Color.primary.opacity(0.10), in: Circle())
-                }
-                .buttonStyle(.bojiTap)
-
-                Spacer()
-
-                Menu {
-                    ForEach(BojiCardioMachineKind.allCases) { item in
-                        Button {
-                            BojiHaptics.selection()
-                            machine = item
-                            speedKMH = item.defaultSpeedKMH
-                            inclinePercent = item.defaultInclinePercent
-                        } label: {
-                            Label(item.title, systemImage: item.symbol)
+    /// 标准 iOS 原生 grouped Form（Picker / Stepper / Slider / Toggle + 吸底主按钮），与全 App 原生控件风格完全统一。
+    private var preparationForm: some View {
+        Form {
+            // 1. 目标时长
+            Section("目标时长") {
+                Stepper(
+                    value: Binding(
+                        get: { targetMinutes },
+                        set: { next in
+                            let clamped = max(0, min(180, next))
+                            if clamped != targetMinutes {
+                                BojiHaptics.selection()
+                                targetMinutes = clamped
+                            }
                         }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(machine.title)
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(.primary)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.primary.opacity(0.65))
+                    ),
+                    in: 0...180,
+                    step: 5
+                ) {
+                    HStack {
+                        Label("计划时长", systemImage: "target")
+                        Spacer()
+                        Text(targetMinutes == 0 ? "不限时长" : "\(targetMinutes) 分钟")
+                            .font(.body.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                 }
 
-                Spacer()
-
-                Button {
-                    BojiHaptics.tick()
-                    showInfoAlert = true
-                } label: {
-                    Image(systemName: "info")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 42, height: 42)
-                        .background(Color.primary.opacity(0.10), in: Circle())
+                Picker("快捷时长", selection: Binding<Int?>(
+                    get: { [0, 20, 30, 45, 60].contains(targetMinutes) ? targetMinutes : nil },
+                    set: { next in
+                        guard let next else { return }
+                        BojiHaptics.selection()
+                        targetMinutes = next
+                    }
+                )) {
+                    Text("自由").tag(Optional(0))
+                    Text("20分").tag(Optional(20))
+                    Text("30分").tag(Optional(30))
+                    Text("45分").tag(Optional(45))
+                    Text("60分").tag(Optional(60))
                 }
-                .buttonStyle(.bojiTap)
+                .pickerStyle(.segmented)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 12)
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    // 1. 目标时长（快捷胶囊 + 步进）
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("目标时长")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary.opacity(0.55))
-                            .padding(.horizontal, 6)
-
-                        VStack(spacing: 12) {
-                            HStack(spacing: 12) {
-                                Image(systemName: "target")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 24)
-                                Text(targetMinutes == 0 ? "自由时长" : "\(targetMinutes) 分钟")
-                                    .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                BojiRepeatStepButton {
-                                    targetMinutes = max(0, targetMinutes - 5)
-                                } label: { roundStepIcon("minus") }
-                                BojiRepeatStepButton {
-                                    targetMinutes = min(180, targetMinutes == 0 ? 20 : targetMinutes + 5)
-                                } label: { roundStepIcon("plus") }
-                            }
-                            HStack(spacing: 6) {
-                                ForEach([0, 15, 20, 30, 45, 60], id: \.self) { m in
-                                    let on = targetMinutes == m
-                                    Button {
-                                        BojiHaptics.selection()
-                                        targetMinutes = m
-                                    } label: {
-                                        Text(m == 0 ? "不设" : "\(m)分")
-                                            .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
-                                            .foregroundStyle(on ? BojiColor.invertedInk : BojiColor.textSecondary)
-                                            .frame(maxWidth: .infinity)
-                                            .frame(height: 30)
-                                            .background(on ? BojiColor.inkPrimary : BojiColor.subtleSurface, in: Capsule())
-                                    }
-                                    .buttonStyle(.bojiTap)
-                                }
-                            }
-                        }
-                        .padding(16)
-                        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            // 2. 机器参数 / 训练强度
+            if machine.supportsSpeed || machine.supportsIncline || machine.usesIntensityPicker {
+                Section {
+                    if machine.supportsSpeed {
+                        nativeParameterRow(
+                            icon: "gauge.with.needle",
+                            title: "速度",
+                            valueText: machine == .cycling ? "\(Int(speedKMH.rounded())) km/h" : String(format: "%.1f km/h", speedKMH),
+                            value: $speedKMH,
+                            range: machine.minSpeedKMH...machine.maxSpeedKMH,
+                            fineStep: machine.speedFineStep,
+                            buttonStep: machine.speedStep,
+                            presets: machine.speedPresets,
+                            isInteger: machine == .cycling,
+                            onTapValue: { tuningTarget = .speed }
+                        )
                     }
 
-                    // 2. 机器参数（支持滑块 + 快捷档位 + 点击直输 + 长按加速）
-                    if machine.supportsSpeed || machine.supportsIncline || machine == .jumpRope || machine == .swimming {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("机器参数")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary.opacity(0.55))
-                                .padding(.horizontal, 6)
-
-                            VStack(spacing: 0) {
-                                if machine.supportsSpeed {
-                                    prepParameterBlock(
-                                        icon: "gauge.with.needle",
-                                        title: "速度",
-                                        valueText: machine == .cycling ? "\(Int(speedKMH.rounded())) km/h" : String(format: "%.1f km/h", speedKMH),
-                                        value: $speedKMH,
-                                        range: machine.minSpeedKMH...machine.maxSpeedKMH,
-                                        fineStep: machine.speedFineStep,
-                                        buttonStep: machine.speedStep,
-                                        presets: machine.speedPresets,
-                                        isInteger: machine == .cycling,
-                                        onTapValue: { tuningTarget = .speed }
-                                    )
-                                    Divider().overlay(Color.primary.opacity(0.08)).padding(.leading, 16)
-                                }
-
-                                if machine.supportsIncline {
-                                    let isPct = machine.secondaryUnit == "%"
-                                    prepParameterBlock(
-                                        icon: "arrow.up.right",
-                                        title: machine.secondaryControlLabel.replacingOccurrences(of: " %", with: ""),
-                                        valueText: isPct ? String(format: "%.1f %%", inclinePercent) : "\(Int(inclinePercent.rounded())) \(machine.secondaryUnit)",
-                                        value: $inclinePercent,
-                                        range: machine.minInclineOrLevel...machine.maxInclineOrLevel,
-                                        fineStep: machine.inclineFineStep,
-                                        buttonStep: machine.inclineStep,
-                                        presets: machine.inclinePresets,
-                                        isInteger: !isPct,
-                                        onTapValue: { tuningTarget = .incline }
-                                    )
-                                    if machine == .inclineWalker || machine == .treadmill {
-                                        Divider().overlay(Color.primary.opacity(0.08)).padding(.leading, 16)
-                                    }
-                                }
-
-                                if machine == .jumpRope || machine == .swimming {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: machine == .swimming ? "figure.pool.swim" : "flame")
-                                            .font(.system(size: 17, weight: .semibold))
-                                            .foregroundStyle(.primary)
-                                            .frame(width: 24)
-                                        Text(machine == .swimming ? "游泳强度" : "跳绳强度")
-                                            .font(.body.weight(.semibold))
-                                        Spacer()
-                                        ForEach([(1.0, "轻度"), (2.0, "标准"), (3.0, "高强度")], id: \.0) { item in
-                                            let on = Int(inclinePercent.rounded()) == Int(item.0)
-                                            Button {
-                                                BojiHaptics.selection()
-                                                inclinePercent = item.0
-                                            } label: {
-                                                Text(item.1)
-                                                    .font(.caption.weight(.semibold))
-                                                    .foregroundStyle(on ? Color.white : BojiColor.textPrimary)
-                                                    .padding(.horizontal, 12)
-                                                    .frame(height: 32)
-                                                    .background(on ? BojiColor.actionBlue : BojiColor.subtleSurface, in: Capsule())
-                                            }
-                                            .buttonStyle(.bojiTap)
-                                        }
-                                    }
-                                    .padding(16)
-                                }
-                            }
-                            .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-
-                            Text("点击数值可精确输入，拖动滑块或点快捷档快速到位，运动中可随时调。")
-                                .font(.caption)
-                                .foregroundStyle(.primary.opacity(0.45))
-                                .padding(.horizontal, 6)
-                        }
+                    if machine.supportsIncline {
+                        let isPct = machine.secondaryUnit == "%"
+                        nativeParameterRow(
+                            icon: "arrow.up.right",
+                            title: machine.secondaryControlLabel.replacingOccurrences(of: " %", with: ""),
+                            valueText: isPct ? String(format: "%.1f %%", inclinePercent) : "\(Int(inclinePercent.rounded())) \(machine.secondaryUnit)",
+                            value: $inclinePercent,
+                            range: machine.minInclineOrLevel...machine.maxInclineOrLevel,
+                            fineStep: machine.inclineFineStep,
+                            buttonStep: machine.inclineStep,
+                            presets: machine.inclinePresets,
+                            isInteger: !isPct,
+                            onTapValue: { tuningTarget = .incline }
+                        )
                     }
 
-                    // 3. 设备与 Apple Watch 心率联动状态
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("设备与心率")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary.opacity(0.55))
-                            .padding(.horizontal, 6)
-
-                        VStack(spacing: 0) {
-                            ClubListToggleRow(symbol: "sun.max", title: "屏幕常亮", isOn: $keepScreenAwake)
-                            Divider().overlay(Color.primary.opacity(0.08)).padding(.leading, 56)
-                            ClubListToggleRow(symbol: "moon", title: "运动中深色界面", isOn: $liveAlwaysDark)
-                            Divider().overlay(Color.primary.opacity(0.08)).padding(.leading, 56)
-                            ClubListToggleRow(
-                                symbol: "applewatch",
-                                title: "Apple Watch 实时心率",
-                                isOn: Binding(
-                                    get: { canUseWatchHR && watchHeartRateEnabled },
-                                    set: { newVal in
-                                        guard canUseWatchHR else { watchHeartRateEnabled = false; return }
-                                        watchHeartRateEnabled = newVal
-                                    }
-                                )
+                    if machine.usesIntensityPicker {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label(
+                                machine == .swimming ? "游泳强度" : (machine == .jumpRope ? "跳绳强度" : "运动强度"),
+                                systemImage: machine == .swimming ? "figure.pool.swim" : (machine == .general ? "figure.mixed.cardio" : "flame")
                             )
-                            .disabled(!canUseWatchHR)
-                            .opacity(canUseWatchHR ? 1 : 0.45)
+                            Picker("强度", selection: Binding(
+                                get: { Int(inclinePercent.rounded()) },
+                                set: { next in
+                                    BojiHaptics.selection()
+                                    inclinePercent = Double(next)
+                                }
+                            )) {
+                                Text("轻度").tag(1)
+                                Text("标准").tag(2)
+                                Text("高强度").tag(3)
+                            }
+                            .pickerStyle(.segmented)
                         }
-                        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-
-                        let status = watchStatusBanner
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(status.ok ? BojiColor.emerald : BojiSemantic.warning)
-                                .frame(width: 6, height: 6)
-                            Text(status.text)
-                                .font(.caption)
-                                .foregroundStyle(.primary.opacity(0.55))
-                        }
-                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                    }
+                } header: {
+                    Text(machine.supportsSpeed || machine.supportsIncline ? "机器参数" : "训练强度")
+                } footer: {
+                    if machine.supportsSpeed || machine.supportsIncline {
+                        Text("轻点数值可精确输入；开始训练后仍可随时调节速度与坡度。")
                     }
                 }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 24)
             }
 
-            BojiSlideActionTrack(title: "滑动开始", symbol: "play.fill", accent: BojiColor.emerald, tone: .adaptive) {
-                launchEngineAndDismiss()
+            // 3. 设备与 Apple Watch 心率联动（严格使用 iOS 原生绿开关）
+            Section {
+                Toggle(isOn: $keepScreenAwake) {
+                    Label("屏幕常亮", systemImage: "sun.max")
+                }
+
+                Toggle(isOn: $liveAlwaysDark) {
+                    Label("运动中深色界面", systemImage: "moon")
+                }
+
+                Toggle(
+                    isOn: Binding(
+                        get: { canUseWatchHR && watchHeartRateEnabled },
+                        set: { newVal in
+                            guard canUseWatchHR else { watchHeartRateEnabled = false; return }
+                            watchHeartRateEnabled = newVal
+                        }
+                    )
+                ) {
+                    Label("Apple Watch 实时心率", systemImage: "applewatch")
+                }
+                .disabled(!canUseWatchHR)
+            } header: {
+                Text("设备与心率")
+            } footer: {
+                let status = watchStatusBanner
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(status.ok ? BojiColor.emerald : BojiSemantic.warning)
+                        .frame(width: 6, height: 6)
+                    Text(status.text)
+                }
             }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 18)
+        }
+        .safeAreaInset(edge: .bottom) {
+            Button {
+                BojiHaptics.success()
+                launchEngineAndDismiss()
+            } label: {
+                Label("开始\(displayTitle)", systemImage: "play.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(BojiColor.invertedInk)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .bojiProminentGlass(in: Capsule(), interactive: true)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.bojiTap)
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 10)
+            .background {
+                ZStack {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: .black.opacity(0.68), location: 0.36),
+                                    .init(color: .black, location: 0.72),
+                                    .init(color: .black, location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.appBackground.opacity(0.0), location: 0.0),
+                            .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.58 : 0.52), location: 0.42),
+                            .init(color: Color.appBackground.opacity(0.94), location: 0.86),
+                            .init(color: Color.appBackground, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+            }
         }
     }
 
-    private func prepParameterBlock(
+    private func nativeParameterRow(
         icon: String,
         title: String,
         valueText: String,
@@ -4216,38 +4573,39 @@ struct BojiCardioSessionSheet: View {
         isInteger: Bool,
         onTapValue: @escaping () -> Void
     ) -> some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 24)
-                Text(title)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Spacer()
-                BojiRepeatStepButton {
-                    let next = max(range.lowerBound, ((value.wrappedValue - buttonStep) * 10).rounded() / 10)
-                    value.wrappedValue = next
-                } label: { roundStepIcon("minus") }
-
+                Label(title, systemImage: icon)
+                Spacer(minLength: 6)
                 Button {
                     BojiHaptics.tick()
                     onTapValue()
                 } label: {
                     Text(valueText)
-                        .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.primary)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(BojiColor.timerAccent)
                         .padding(.horizontal, 10)
-                        .frame(minWidth: 88, minHeight: 32)
-                        .background(BojiColor.subtleSurface, in: Capsule())
+                        .padding(.vertical, 4)
+                        .background(BojiColor.timerAccentSoft.opacity(0.14), in: Capsule())
                 }
-                .buttonStyle(.bojiTap)
+                .buttonStyle(.borderless)
 
-                BojiRepeatStepButton {
-                    let next = min(range.upperBound, ((value.wrappedValue + buttonStep) * 10).rounded() / 10)
-                    value.wrappedValue = next
-                } label: { roundStepIcon("plus") }
+                Stepper(
+                    title,
+                    value: Binding(
+                        get: { value.wrappedValue },
+                        set: { next in
+                            let snapped = max(range.lowerBound, min(range.upperBound, (next * 10).rounded() / 10))
+                            if abs(snapped - value.wrappedValue) > 0.001 {
+                                BojiHaptics.selection()
+                                value.wrappedValue = snapped
+                            }
+                        }
+                    ),
+                    in: range,
+                    step: buttonStep
+                )
+                .labelsHidden()
             }
 
             Slider(
@@ -4260,7 +4618,7 @@ struct BojiCardioSessionSheet: View {
                 ),
                 in: range
             )
-            .tint(BojiColor.inkPrimary)
+            .tint(BojiColor.timerAccent)
 
             if !presets.isEmpty {
                 HStack(spacing: 6) {
@@ -4271,30 +4629,27 @@ struct BojiCardioSessionSheet: View {
                             value.wrappedValue = p
                         } label: {
                             Text(isInteger ? "\(Int(p.rounded()))" : String(format: p.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%.1f", p))
-                                .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(on ? BojiColor.invertedInk : BojiColor.textSecondary)
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(on ? BojiColor.timerAccent : BojiColor.textSecondary)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 28)
-                                .background(on ? BojiColor.inkPrimary : BojiColor.subtleSurface, in: Capsule())
+                                .background(on ? BojiColor.timerAccentSoft.opacity(0.18) : BojiColor.subtleSurface, in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(on ? BojiColor.timerAccent.opacity(0.45) : Color.clear, lineWidth: 1)
+                                )
                         }
-                        .buttonStyle(.bojiTap)
+                        .buttonStyle(.borderless)
                     }
                 }
             }
         }
-        .padding(16)
-    }
-
-    private func roundStepIcon(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 13, weight: .bold))
-            .foregroundStyle(BojiColor.textPrimary)
-            .frame(width: 32, height: 32)
-            .background(BojiColor.textPrimary.opacity(0.12), in: Circle())
+        .padding(.vertical, 4)
     }
 
     private func launchEngineAndDismiss() {
         let m = machine
+        let title = customTitle
         let d = date
         let exID = targetExerciseID
         let mins = targetMinutes
@@ -4312,6 +4667,7 @@ struct BojiCardioSessionSheet: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             BojiCardioEngine.shared.startSession(
                 machine: m,
+                customTitle: title,
                 date: d,
                 targetExerciseID: exID,
                 targetMinutes: mins,
@@ -4329,13 +4685,15 @@ struct BojiCardioSessionSheet: View {
     }
 }
 
-// MARK: - 顶层托管的室内有氧进行中仪表盘（BojiFlowPresenter）
+// MARK: - 顶层托管的室内有氧进行中仪表盘（iOS 26 原生液态玻璃与力量训练页同源体系）
 
 struct BojiCardioCockpitRootView: View {
     @ObservedObject private var engine = BojiCardioEngine.shared
     @Environment(\.colorScheme) private var systemColorScheme
     @AppStorage("workout.live.alwaysDark") private var liveAlwaysDark = false
     @State private var confirmCancel = false
+    @State private var confirmFinish = false
+    @State private var showMusicSheet = false
     @State private var fineMode = false
     @State private var tuningTarget: LiveTuneField?
 
@@ -4345,7 +4703,6 @@ struct BojiCardioCockpitRootView: View {
     }
 
     private var effectiveScheme: ColorScheme { liveAlwaysDark ? .dark : systemColorScheme }
-    private var goldNumber: Color { effectiveScheme == .dark ? Color(red: 0.98, green: 0.78, blue: 0.18) : Color(red: 0.80, green: 0.50, blue: 0.02) }
 
     var body: some View {
         ZStack {
@@ -4362,38 +4719,74 @@ struct BojiCardioCockpitRootView: View {
                 dashboardBody
             }
         }
-        .statusBarHidden(true)
         .confirmationDialog("放弃本次有氧训练？", isPresented: $confirmCancel, titleVisibility: .visible) {
             Button("放弃并退出", role: .destructive) {
                 engine.abandonSession()
             }
             Button("继续训练", role: .cancel) { }
+        } message: {
+            if engine.isWatchLed { Text("Apple Watch 也会一起舍弃这一场，不写入健康。") }
+        }
+        .confirmationDialog("结束本次有氧训练？", isPresented: $confirmFinish, titleVisibility: .visible) {
+            Button("完成并保存") {
+                BojiHaptics.success()
+                engine.finishSession()
+            }
+            Button("放弃本次训练", role: .destructive) {
+                engine.abandonSession()
+            }
+            Button("继续训练", role: .cancel) { }
+        } message: {
+            Text("当前已进行 \(BojiCardioMath.clockLabel(seconds: engine.elapsedSeconds))，完成后将写入今日记录与日报。")
+        }
+        .sheet(isPresented: $showMusicSheet) {
+            NavigationStack {
+                WorkoutMusicPage219(sessionID: nil)
+                    .background(Color.appBackground.ignoresSafeArea())
+                    .navigationTitle("训练音乐")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") {
+                                BojiHaptics.tick()
+                                showMusicSheet = false
+                            }
+                            .fontWeight(.semibold)
+                        }
+                    }
+            }
+            .preferredColorScheme(liveAlwaysDark ? .dark : nil)
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $tuningTarget) { field in
-            switch field {
-            case .speed:
-                BojiCardioQuickTuneSheet(
-                    title: "速度",
-                    unit: "km/h",
-                    range: engine.machine.minSpeedKMH...engine.machine.maxSpeedKMH,
-                    fineStep: engine.machine.speedFineStep,
-                    presets: engine.machine.speedPresets,
-                    isInteger: engine.machine == .cycling,
-                    value: Binding(get: { engine.speedKMH }, set: { engine.adjustParameters(newSpeed: $0, newIncline: engine.inclinePercent) }),
-                    onCommit: { engine.adjustParameters(newSpeed: $0, newIncline: engine.inclinePercent) }
-                )
-            case .incline:
-                BojiCardioQuickTuneSheet(
-                    title: engine.machine.secondaryControlLabel.replacingOccurrences(of: " %", with: ""),
-                    unit: engine.machine.secondaryUnit,
-                    range: engine.machine.minInclineOrLevel...engine.machine.maxInclineOrLevel,
-                    fineStep: engine.machine.inclineFineStep,
-                    presets: engine.machine.inclinePresets,
-                    isInteger: engine.machine.secondaryUnit != "%",
-                    value: Binding(get: { engine.inclinePercent }, set: { engine.adjustParameters(newSpeed: engine.speedKMH, newIncline: $0) }),
-                    onCommit: { engine.adjustParameters(newSpeed: engine.speedKMH, newIncline: $0) }
-                )
+            Group {
+                switch field {
+                case .speed:
+                    BojiCardioQuickTuneSheet(
+                        title: "速度",
+                        unit: "km/h",
+                        range: engine.machine.minSpeedKMH...engine.machine.maxSpeedKMH,
+                        fineStep: engine.machine.speedFineStep,
+                        presets: engine.machine.speedPresets,
+                        isInteger: engine.machine == .cycling,
+                        value: Binding(get: { engine.speedKMH }, set: { engine.adjustParameters(newSpeed: $0, newIncline: engine.inclinePercent) }),
+                        onCommit: { engine.adjustParameters(newSpeed: $0, newIncline: engine.inclinePercent) }
+                    )
+                case .incline:
+                    BojiCardioQuickTuneSheet(
+                        title: engine.machine.secondaryControlLabel.replacingOccurrences(of: " %", with: ""),
+                        unit: engine.machine.secondaryUnit,
+                        range: engine.machine.minInclineOrLevel...engine.machine.maxInclineOrLevel,
+                        fineStep: engine.machine.inclineFineStep,
+                        presets: engine.machine.inclinePresets,
+                        isInteger: engine.machine.secondaryUnit != "%",
+                        value: Binding(get: { engine.inclinePercent }, set: { engine.adjustParameters(newSpeed: engine.speedKMH, newIncline: $0) }),
+                        onCommit: { engine.adjustParameters(newSpeed: engine.speedKMH, newIncline: $0) }
+                    )
+                }
             }
+            .preferredColorScheme(liveAlwaysDark ? .dark : nil)
         }
         .fullScreenCover(item: Binding(
             get: { engine.finishedSessionID.map { IdentifiableUUID(id: $0) } },
@@ -4411,219 +4804,351 @@ struct BojiCardioCockpitRootView: View {
     }
 
     private var dashboardBody: some View {
-        VStack(spacing: 0) {
-            // 顶部栏：收起按钮 + 器械名 + 计时 + 菜单 + 暂停
-            HStack(spacing: 10) {
-                Button {
-                    BojiHaptics.tick()
-                    engine.minimizeCockpit()
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(BojiColor.textPrimary)
-                        .frame(width: 34, height: 34)
-                        .background(BojiColor.textPrimary.opacity(0.12), in: Circle())
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                topLiquidGlassBar
+
+                if engine.targetMinutes > 0 {
+                    let targetSecs = engine.targetMinutes * 60
+                    let ratio = min(1.0, Double(engine.elapsedSeconds) / Double(max(1, targetSecs)))
+                    ProgressView(value: ratio)
+                        .tint(BojiColor.timerAccent)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 10)
                 }
-                .buttonStyle(.bojiTap)
-                .accessibilityLabel("收起到后台继续计时")
 
-                Text(engine.machine.title)
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(BojiColor.textPrimary)
-                    .lineLimit(1)
-
-                Spacer()
-
-                Text(BojiCardioMath.clockLabel(seconds: engine.elapsedSeconds))
-                    .font(.system(size: 22, weight: .heavy, design: .rounded).monospacedDigit())
-                    .foregroundStyle(goldNumber)
-
-                Spacer()
-
-                Menu {
-                    Toggle("屏幕常亮", isOn: $engine.keepScreenAwake)
-                    Toggle("精细调节模式（0.1 / 0.5）", isOn: $fineMode)
-                    Button("放弃本次训练", role: .destructive) {
-                        confirmCancel = true
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 20) {
+                        heroMetricsSection
+                        secondaryTelemetryCard
+                        if engine.machine.supportsSpeed || engine.machine.supportsIncline {
+                            liveMachineControlsSection
+                        }
+                        Color.clear.frame(height: 112).accessibilityHidden(true)
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(BojiColor.textPrimary)
-                        .frame(width: 34, height: 34)
-                        .background(BojiColor.textPrimary.opacity(0.12), in: Circle())
-                }
-
-                Button {
-                    BojiHaptics.selection()
-                    engine.togglePause()
-                } label: {
-                    Text(engine.isPaused ? "继续" : "暂停")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 15)
-                        .frame(height: 34)
-                        .background(engine.isPaused ? BojiColor.emerald : Color(red: 0.08, green: 0.52, blue: 1.0), in: Capsule())
-                }
-                .buttonStyle(.bojiTap)
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-
-            if engine.targetMinutes > 0 {
-                let targetSecs = engine.targetMinutes * 60
-                let ratio = min(1.0, Double(engine.elapsedSeconds) / Double(max(1, targetSecs)))
-                ProgressView(value: ratio)
-                    .tint(goldNumber)
                     .padding(.horizontal, 18)
-                    .padding(.top, 12)
-            }
-
-            Spacer(minLength: 16)
-
-            // 核心超大指标区
-            VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .lastTextBaseline, spacing: 8) {
-                        if engine.machine.usesElevationPrimary {
-                            Text("\(Int(engine.totalElevationMeters.rounded()))")
-                                .font(.system(size: 82, weight: .black, design: .rounded).monospacedDigit())
-                                .foregroundStyle(goldNumber)
-                            Text("米")
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(BojiColor.textPrimary)
-                        } else if engine.machine == .jumpRope {
-                            Text("\(Int(engine.displayCalories.rounded()))")
-                                .font(.system(size: 82, weight: .black, design: .rounded).monospacedDigit())
-                                .foregroundStyle(goldNumber)
-                            Text("千卡")
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(BojiColor.textPrimary)
-                        } else {
-                            Text(String(format: "%.2f", engine.totalDistanceKM))
-                                .font(.system(size: 74, weight: .black, design: .rounded).monospacedDigit())
-                                .foregroundStyle(goldNumber)
-                            Text("km")
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(BojiColor.textPrimary)
-                        }
-                    }
-                    Text(engine.machine.usesElevationPrimary ? "累计爬升" : (engine.machine == .jumpRope ? "累计净消耗" : "累计距离"))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(BojiColor.textPrimary.opacity(0.6))
-                }
-
-                HStack(alignment: .top, spacing: 12) {
-                    if engine.machine.usesElevationPrimary {
-                        liveMetricColumn(value: "\(engine.currentClimbRateMH)", unit: "m/h", label: "爬升")
-                    } else if engine.machine != .jumpRope {
-                        liveMetricColumn(
-                            value: BojiCardioMath.paceLabel(durationSeconds: engine.elapsedSeconds, distanceKM: engine.totalDistanceKM),
-                            unit: "",
-                            label: "配速"
-                        )
-                    } else {
-                        liveMetricColumn(value: "\(engine.elapsedSeconds / 60)", unit: "分", label: "时长")
-                    }
-
-                    liveMetricColumn(value: "\(Int(engine.displayCalories.rounded()))", unit: "", label: engine.caloriesLabel)
-                    liveMetricColumn(value: engine.liveHeartRate.map { "\($0)" } ?? "--", unit: engine.liveHeartRate != nil ? "bpm" : "", label: "心率")
-                }
-
-                if let statusText = engine.heartRateStatusText {
-                    Label(statusText, systemImage: engine.liveHeartRate != nil ? "applewatch.radiowaves.left.and.right" : "applewatch.slash")
-                        .font(.caption)
-                        .foregroundStyle(BojiColor.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 20)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24)
 
-            Spacer(minLength: 18)
-
-            // 运动中单手快捷调节区（点击数字弹滑块/直输 + 快捷预设条 + 长按加速步进）
-            if engine.machine.supportsSpeed || engine.machine.supportsIncline {
-                VStack(spacing: 10) {
-                    HStack {
-                        Text("点数字精确输入  长按加减快速连续调整")
-                            .font(.caption2)
-                            .foregroundStyle(BojiColor.textPrimary.opacity(0.45))
-                        Spacer()
-                        Button {
-                            BojiHaptics.selection()
-                            fineMode.toggle()
-                        } label: {
-                            Text(fineMode ? "精细 ±0.1" : "常规步进")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(fineMode ? BojiColor.invertedInk : BojiColor.textPrimary.opacity(0.8))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(fineMode ? BojiColor.inkPrimary : BojiColor.textPrimary.opacity(0.10), in: Capsule())
-                        }
-                        .buttonStyle(.bojiTap)
-                    }
-                    .padding(.horizontal, 22)
-
-                    HStack(spacing: 14) {
-                        if engine.machine.supportsIncline {
-                            liveControlColumn(
-                                icon: "arrow.up.right",
-                                label: engine.machine.secondaryControlLabel,
-                                valueText: engine.machine.secondaryUnit == "%"
-                                    ? (engine.inclinePercent.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(engine.inclinePercent))" : String(format: "%.1f", engine.inclinePercent))
-                                    : "\(Int(engine.inclinePercent.rounded()))",
-                                presets: Array(engine.machine.inclinePresets.prefix(4)),
-                                isInteger: engine.machine.secondaryUnit != "%",
-                                current: engine.inclinePercent,
-                                onTapValue: { tuningTarget = .incline },
-                                onSelectPreset: { engine.adjustParameters(newSpeed: engine.speedKMH, newIncline: $0) },
-                                onMinus: {
-                                    let step = fineMode ? engine.machine.inclineFineStep : engine.machine.inclineStep
-                                    engine.adjustParameters(newSpeed: engine.speedKMH, newIncline: engine.inclinePercent - step)
-                                },
-                                onPlus: {
-                                    let step = fineMode ? engine.machine.inclineFineStep : engine.machine.inclineStep
-                                    engine.adjustParameters(newSpeed: engine.speedKMH, newIncline: engine.inclinePercent + step)
-                                }
-                            )
-                        }
-
-                        if engine.machine.supportsSpeed {
-                            liveControlColumn(
-                                icon: "gauge.with.needle",
-                                label: "速度 km/h",
-                                valueText: engine.machine == .cycling ? "\(Int(engine.speedKMH.rounded()))" : String(format: "%.1f", engine.speedKMH),
-                                presets: Array(engine.machine.speedPresets.prefix(4)),
-                                isInteger: engine.machine == .cycling,
-                                current: engine.speedKMH,
-                                onTapValue: { tuningTarget = .speed },
-                                onSelectPreset: { engine.adjustParameters(newSpeed: $0, newIncline: engine.inclinePercent) },
-                                onMinus: {
-                                    let step = fineMode ? engine.machine.speedFineStep : engine.machine.speedStep
-                                    engine.adjustParameters(newSpeed: engine.speedKMH - step, newIncline: engine.inclinePercent)
-                                },
-                                onPlus: {
-                                    let step = fineMode ? engine.machine.speedFineStep : engine.machine.speedStep
-                                    engine.adjustParameters(newSpeed: engine.speedKMH + step, newIncline: engine.inclinePercent)
-                                }
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                }
-                .padding(.bottom, 22)
-            }
-
-            BojiSlideActionTrack(title: "滑动结束", symbol: "stop.fill", accent: BojiColor.actionBlue, tone: .solid) {
-                engine.finishSession()
-            }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 20)
+            bottomFloatingDock
         }
     }
 
-    private func liveControlColumn(
+    private var topLiquidGlassBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                BojiHaptics.tick()
+                engine.minimizeCockpit()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .frame(width: 38, height: 38)
+                    .bojiLiquidGlass(in: Circle(), interactive: true)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.bojiTap)
+            .accessibilityLabel("收起到后台继续计时")
+
+            Spacer(minLength: 4)
+
+            VStack(spacing: 2) {
+                Text(BojiCardioMath.clockLabel(seconds: engine.elapsedSeconds))
+                    .font(.system(size: 23, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(BojiColor.timerAccent)
+                    .contentTransition(.numericText())
+                    .lineLimit(1)
+                    .fixedSize()
+                HStack(spacing: 5) {
+                    if engine.isWatchLed {
+                        Image(systemName: "applewatch")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(BojiColor.timerAccent)
+                            .accessibilityLabel("由 Apple Watch 计时")
+                    }
+                    Text(engine.isPaused ? "\(engine.displayTitle)（已暂停）" : engine.displayTitle)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(engine.isPaused ? BojiColor.timerAccent : BojiColor.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Menu {
+                Toggle("屏幕常亮", isOn: $engine.keepScreenAwake)
+                Toggle("精细步进（0.1 / 0.5）", isOn: $fineMode)
+                Toggle("运动中深色界面", isOn: $liveAlwaysDark)
+                Divider()
+                Button("放弃本次训练", role: .destructive) {
+                    confirmCancel = true
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .frame(width: 38, height: 38)
+                    .bojiLiquidGlass(in: Circle(), interactive: true)
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("更多训练选项")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    private var heroMetricsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .lastTextBaseline, spacing: 8) {
+                if engine.machine.usesElevationPrimary {
+                    Text("\(Int(engine.totalElevationMeters.rounded()))")
+                        .font(.system(size: 80, weight: .black, design: .rounded).monospacedDigit())
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .contentTransition(.numericText())
+                    Text("米")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundStyle(BojiColor.textSecondary)
+                } else if engine.machine.usesCaloriesPrimary {
+                    Text("\(Int(engine.displayCalories.rounded()))")
+                        .font(.system(size: 80, weight: .black, design: .rounded).monospacedDigit())
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .contentTransition(.numericText())
+                    Text("千卡")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundStyle(BojiColor.textSecondary)
+                } else {
+                    Text(String(format: "%.2f", engine.totalDistanceKM))
+                        .font(.system(size: 74, weight: .black, design: .rounded).monospacedDigit())
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .contentTransition(.numericText())
+                    Text("km")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundStyle(BojiColor.textSecondary)
+                }
+            }
+            Text(engine.machine.usesElevationPrimary
+                 ? "累计爬升"
+                 : (engine.machine.usesCaloriesPrimary
+                    ? (engine.isWatchLed || engine.watchMeasuredCalories != nil
+                       ? "手表实测消耗"
+                       : (engine.liveHeartRate != nil ? "心率校准消耗" : "累计净消耗"))
+                    : "累计距离"))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(BojiColor.textSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
+        .padding(.top, 6)
+    }
+
+    private var secondaryTelemetryCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                if engine.machine.usesElevationPrimary {
+                    liveMetricColumn(value: "\(engine.currentClimbRateMH)", unit: "m/h", label: "实时爬升")
+                    liveMetricColumn(value: "\(Int(engine.displayCalories.rounded()))", unit: "kcal", label: engine.caloriesLabel)
+                } else if !engine.machine.usesCaloriesPrimary {
+                    liveMetricColumn(
+                        value: BojiCardioMath.paceLabel(durationSeconds: engine.elapsedSeconds, distanceKM: engine.totalDistanceKM),
+                        unit: "",
+                        label: "配速"
+                    )
+                    liveMetricColumn(value: "\(Int(engine.displayCalories.rounded()))", unit: "kcal", label: engine.caloriesLabel)
+                } else {
+                    liveMetricColumn(value: "\(engine.elapsedSeconds / 60)", unit: "分", label: "累计时长")
+                    liveMetricColumn(value: engine.machine.intensityLabel(for: engine.inclinePercent), unit: "", label: "当前强度")
+                }
+
+                liveMetricColumn(
+                    value: engine.liveHeartRate.map { "\($0)" } ?? "--",
+                    unit: engine.liveHeartRate != nil ? "bpm" : "",
+                    label: "实时心率",
+                    accent: engine.liveHeartRate != nil ? BojiColor.heartPulse : BojiColor.textPrimary
+                )
+            }
+
+            if let statusText = engine.heartRateStatusText {
+                Divider()
+                    .overlay(BojiColor.outline)
+                Label(statusText, systemImage: engine.liveHeartRate != nil ? "applewatch.radiowaves.left.and.right" : "applewatch.slash")
+                    .font(.caption)
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
+    }
+
+    private var liveMachineControlsSection: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("轻点数值精确输入，长按加减连续调节")
+                    .font(.caption)
+                    .foregroundStyle(BojiColor.textTertiary)
+                Spacer()
+                Button {
+                    BojiHaptics.selection()
+                    fineMode.toggle()
+                } label: {
+                    Text(fineMode ? "精细 ±0.1" : "常规步进")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(fineMode ? BojiColor.timerAccent : BojiColor.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            fineMode ? BojiColor.timerAccentSoft.opacity(0.18) : BojiColor.subtleSurface,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(fineMode ? BojiColor.timerAccent.opacity(0.45) : Color.clear, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.bojiTap)
+            }
+            .padding(.horizontal, 4)
+
+            HStack(spacing: 12) {
+                if engine.machine.supportsIncline {
+                    liveControlCard(
+                        icon: "arrow.up.right",
+                        label: engine.machine.secondaryControlLabel,
+                        valueText: engine.machine.secondaryUnit == "%"
+                            ? (engine.inclinePercent.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(engine.inclinePercent))" : String(format: "%.1f", engine.inclinePercent))
+                            : "\(Int(engine.inclinePercent.rounded()))",
+                        presets: Array(engine.machine.inclinePresets.prefix(4)),
+                        isInteger: engine.machine.secondaryUnit != "%",
+                        current: engine.inclinePercent,
+                        onTapValue: { tuningTarget = .incline },
+                        onSelectPreset: { engine.adjustParameters(newSpeed: engine.speedKMH, newIncline: $0) },
+                        onMinus: {
+                            let step = fineMode ? engine.machine.inclineFineStep : engine.machine.inclineStep
+                            engine.adjustParameters(newSpeed: engine.speedKMH, newIncline: engine.inclinePercent - step)
+                        },
+                        onPlus: {
+                            let step = fineMode ? engine.machine.inclineFineStep : engine.machine.inclineStep
+                            engine.adjustParameters(newSpeed: engine.speedKMH, newIncline: engine.inclinePercent + step)
+                        }
+                    )
+                }
+
+                if engine.machine.supportsSpeed {
+                    liveControlCard(
+                        icon: "gauge.with.needle",
+                        label: "速度 km/h",
+                        valueText: engine.machine == .cycling ? "\(Int(engine.speedKMH.rounded()))" : String(format: "%.1f", engine.speedKMH),
+                        presets: Array(engine.machine.speedPresets.prefix(4)),
+                        isInteger: engine.machine == .cycling,
+                        current: engine.speedKMH,
+                        onTapValue: { tuningTarget = .speed },
+                        onSelectPreset: { engine.adjustParameters(newSpeed: $0, newIncline: engine.inclinePercent) },
+                        onMinus: {
+                            let step = fineMode ? engine.machine.speedFineStep : engine.machine.speedStep
+                            engine.adjustParameters(newSpeed: engine.speedKMH - step, newIncline: engine.inclinePercent)
+                        },
+                        onPlus: {
+                            let step = fineMode ? engine.machine.speedFineStep : engine.machine.speedStep
+                            engine.adjustParameters(newSpeed: engine.speedKMH + step, newIncline: engine.inclinePercent)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private var bottomFloatingDock: some View {
+        let fadeBase: Color = liveAlwaysDark ? Color.black : Color.appBackground
+        return HStack(spacing: 8) {
+            WorkoutMiniMusicCapsule219 {
+                BojiHaptics.tick()
+                showMusicSheet = true
+            }
+
+            Button {
+                BojiHaptics.selection()
+                engine.togglePause()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: engine.isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 13, weight: .bold))
+                    Text(engine.isPaused ? "继续" : "暂停")
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(engine.isPaused ? BojiColor.timerAccent : BojiColor.textPrimary)
+                .padding(.horizontal, 16)
+                .frame(height: 50)
+                .bojiLiquidGlass(in: Capsule(), interactive: true)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.bojiTap)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel(engine.isPaused ? "继续有氧训练" : "暂停有氧训练")
+
+            Button {
+                BojiHaptics.selection()
+                confirmFinish = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 12, weight: .bold))
+                    Text("结束")
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(BojiColor.invertedInk)
+                .padding(.horizontal, 16)
+                .frame(height: 50)
+                .bojiProminentGlass(in: Capsule(), interactive: true)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.bojiTap)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("结束本次有氧训练")
+        }
+        .clubGlassGroup(spacing: 8)
+        .padding(.horizontal, 14)
+        .padding(.top, 22)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
+        .background {
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .black.opacity(0.65), location: 0.34),
+                                .init(color: .black, location: 0.68),
+                                .init(color: .black, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                LinearGradient(
+                    stops: [
+                        .init(color: fadeBase.opacity(0.0), location: 0.0),
+                        .init(color: fadeBase.opacity(effectiveScheme == .dark ? 0.58 : 0.48), location: 0.38),
+                        .init(color: fadeBase.opacity(effectiveScheme == .dark ? 0.88 : 0.84), location: 0.78),
+                        .init(color: fadeBase.opacity(0.96), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func liveControlCard(
         icon: String,
         label: String,
         valueText: String,
@@ -4635,28 +5160,30 @@ struct BojiCardioCockpitRootView: View {
         onMinus: @escaping () -> Void,
         onPlus: @escaping () -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Label(label, systemImage: icon)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(BojiColor.textPrimary.opacity(0.6))
+                .foregroundStyle(BojiColor.textSecondary)
+                .lineLimit(1)
 
             Button {
                 BojiHaptics.tick()
                 onTapValue()
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(valueText)
-                        .font(.system(size: 42, weight: .black, design: .rounded).monospacedDigit())
+                        .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(BojiColor.textPrimary)
+                        .contentTransition(.numericText())
                     Image(systemName: "slider.horizontal.3")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(BojiColor.textPrimary.opacity(0.35))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BojiColor.timerAccent)
                 }
             }
             .buttonStyle(.plain)
 
             if !presets.isEmpty {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     ForEach(presets, id: \.self) { p in
                         let on = abs(current - p) < 0.05
                         Button {
@@ -4665,10 +5192,19 @@ struct BojiCardioCockpitRootView: View {
                         } label: {
                             Text(isInteger ? "\(Int(p.rounded()))" : String(format: p.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%.1f", p))
                                 .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(on ? BojiColor.invertedInk : BojiColor.textPrimary.opacity(0.75))
+                                .foregroundStyle(on ? BojiColor.timerAccent : BojiColor.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.72)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 24)
-                                .background(on ? BojiColor.inkPrimary : BojiColor.textPrimary.opacity(0.08), in: Capsule())
+                                .frame(height: 26)
+                                .background(
+                                    on ? BojiColor.timerAccentSoft.opacity(0.18) : BojiColor.subtleSurface,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(on ? BojiColor.timerAccent.opacity(0.45) : Color.clear, lineWidth: 1)
+                                )
                         }
                         .buttonStyle(.bojiTap)
                     }
@@ -4677,24 +5213,29 @@ struct BojiCardioCockpitRootView: View {
 
             pillAdjustControl(onMinus: onMinus, onPlus: onPlus)
         }
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
     }
 
-    private func liveMetricColumn(value: String, unit: String, label: String) -> some View {
+    private func liveMetricColumn(value: String, unit: String, label: String, accent: Color = BojiColor.textPrimary) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .lastTextBaseline, spacing: 3) {
                 Text(value)
-                    .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(BojiColor.textPrimary)
+                    .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 if !unit.isEmpty {
                     Text(unit)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(BojiColor.textPrimary.opacity(0.75))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(BojiColor.textSecondary)
                 }
             }
             Text(label)
                 .font(.caption)
-                .foregroundStyle(BojiColor.textPrimary.opacity(0.5))
+                .foregroundStyle(BojiColor.textTertiary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -4703,24 +5244,25 @@ struct BojiCardioCockpitRootView: View {
         HStack(spacing: 0) {
             BojiRepeatStepButton(action: onMinus) {
                 Image(systemName: "minus")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(BojiColor.textPrimary)
-                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .contentShape(Rectangle())
             }
 
             Rectangle()
-                .fill(BojiColor.textPrimary.opacity(0.14))
-                .frame(width: 1, height: 24)
+                .fill(BojiColor.outline)
+                .frame(width: 0.8, height: 22)
 
             BojiRepeatStepButton(action: onPlus) {
                 Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(BojiColor.textPrimary)
-                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .contentShape(Rectangle())
             }
         }
-        .background(BojiColor.textPrimary.opacity(0.10), in: Capsule())
-        .overlay(Capsule().stroke(BojiColor.textPrimary.opacity(0.16), lineWidth: 0.9))
+        .bojiLiquidGlass(in: Capsule(), interactive: true)
     }
 }
 

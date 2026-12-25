@@ -321,7 +321,7 @@ struct B180ClubAIQuickCard: View {
             return B180ClubAIStatus.dailyUnread(store: store, ai: ai) ? "已写好，还没看" : "已写好"
         }
         if !ai.routingConsentGranted { return "云端 AI 已关闭，日报已暂停" }
-        return automation.settings.dailyEnabled ? "今晚 \(BojiReportDiscovery.hourText(automation.settings.dailyHour)) 写好" : "自动日报已关闭"
+        return automation.settings.dailyEnabled ? "\(automation.settings.timeText215) 写好" : "自动日报已关闭"
     }
 
     private var weeklyStatus: String {
@@ -525,7 +525,7 @@ struct B180ClubAIQuickCard: View {
                     if unread {
                         Circle().fill(Color.red).frame(width: 7, height: 7)
                     } else if !ready && ai.routingConsentGranted && automation.settings.dailyEnabled {
-                        Text(BojiReportDiscovery.hourText(automation.settings.dailyHour))
+                        Text(automation.settings.timeText215)
                             .font(.system(size: 11, weight: .semibold).monospacedDigit())
                             .foregroundStyle(BojiColor.emerald)
                             .padding(.horizontal, 6)

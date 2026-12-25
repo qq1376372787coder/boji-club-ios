@@ -3,7 +3,7 @@ import WatchKit
 import Charts
 
 /// BUILD199：训练中采用和 Apple「体能训练」一样的结构——左右滑动分页，每页一屏放完、不用上下滚：
-///   右滑 → 控制页（结束 / 暂停 / 下一动作 / 全部动作 / 防误触 / 自动识别，两列大按钮）
+///   右滑 → 控制页（结束 / 暂停 / 下一动作 / 全部动作 / 防误触，两列大按钮；自动识别开关在主页右上角）
 ///   默认 → 主页（只放当前最该做的一件事：记这一组 / 组间休息 / 核对识别 / 有氧实时数据）
 ///   左滑 → 指标页（用时、消耗、心率、进度），再左滑 → 正在播放
 /// 主页的重量、次数轻点选中后转表冠调，不再用两排很小的 −/+ 按钮。休息、待确认、暂停都只换主页内容，左右滑永远可用。
@@ -29,6 +29,11 @@ struct WatchSessionView: View {
     @State private var crownValue: Double = 0
     @State private var crownApplied = 0
     @FocusState private var crownFocused: Bool
+    /// BUILD213 #1：确认框里选了「结束并保存 / 舍弃」之后，等确认框收起再执行。
+    @State private var endTask: Task<Void, Never>?
+    /// BUILD213 #3：主页识别开关的轻提示（1.5 秒）。
+    @State private var hint: String?
+    @State private var hintTask: Task<Void, Never>?
 
     private var phoneMonitor: Bool { manager.wristWorkout == nil && manager.plan?.activeBlock != nil }
     private var resting: Bool { manager.restRemainingSeconds > 0 || manager.isRestPaused }
@@ -47,12 +52,16 @@ struct WatchSessionView: View {
             .confirmationDialog(phoneMonitor ? "停止手表监测？" : "结束本次训练？",
                                 isPresented: $confirmEnd, titleVisibility: .visible) {
                 Button(phoneMonitor ? "停止手表监测" : "结束并保存") {
-                    if manager.finishWorkoutSession() { returnToWorkout() }
+                    afterEndDialog {
+                        if manager.finishWorkoutSession() { returnToWorkout() }
+                    }
                 }
                 if canDiscard {
                     Button("舍弃本次训练", role: .destructive) {
-                        manager.discardCurrentWorkout()
-                        returnToWorkout()
+                        afterEndDialog {
+                            manager.discardCurrentWorkout()
+                            returnToWorkout()
+                        }
                     }
                 }
                 Button("取消", role: .cancel) {}
@@ -177,7 +186,7 @@ struct WatchSessionView: View {
                 if let last = manager.lastWorkout {
                     NavigationLink(value: Route.summary) {
                         row("上次训练", "checkmark.circle.fill", .green,
-                            manager.canRetryLastWorkout ? "\(last.title) · 待同步" : "\(last.title) · \(clock(last.elapsedSeconds))")
+                            manager.canRetryLastWorkout ? "\(last.title) 待同步" : "\(last.title) \(clock(last.elapsedSeconds))")
                     }
                 } else if manager.planFinished {
                     NavigationLink(value: Route.summary) { row("训练总结", "checkmark.circle", .green) }
@@ -232,7 +241,7 @@ struct WatchSessionView: View {
                 }
                 Button { startCountdown(.template(template)) } label: {
                     row(template.name, "dumbbell.fill", .orange,
-                        (["\(template.exercises.count) 个动作"] + Array(muscles.prefix(3))).joined(separator: " · "))
+                        (["\(template.exercises.count) 个动作"] + Array(muscles.prefix(3))).joined(separator: " "))
                 }
             }
         }
@@ -304,7 +313,8 @@ struct WatchSessionView: View {
         } else {
             TabView(selection: $page) {
                 controls.tag(Page.controls)
-                primary.tag(Page.primary)
+                // BUILD213 #5：底部给分页小圆点留位置，按钮不再被小圆点盖住。
+                primary.padding(.bottom, 10).tag(Page.primary)
                 if !isCardioSession {
                     metrics.tag(Page.metrics)
                 }
@@ -312,6 +322,7 @@ struct WatchSessionView: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .automatic))
             .overlay(alignment: .top) { noticeBanner }
+            .overlay(alignment: .top) { hintBanner }
             .animation(.easeInOut(duration: 0.2), value: manager.wristNotice)
             .sheet(isPresented: $showingExercises) { exerciseList }
         }
@@ -319,6 +330,55 @@ struct WatchSessionView: View {
 
     private func returnToWorkout() {
         page = .primary
+    }
+
+    /// BUILD213 #1：打开结束确认。正在保存或已经选过一次时不再打开，避免连点弹两次。
+    private func askToEnd() {
+        guard !manager.isFinalizing, endTask == nil else { return }
+        confirmEnd = true
+    }
+
+    /// BUILD213 #1：确认框里的选择要等确认框完全收起再执行。
+    /// 原来按钮里直接结束训练，界面立刻从训练页换成「正在保存」，确认框的收起还没走完，
+    /// watchOS 会按「确认框还开着」再弹一次，第二次点什么都没用。
+    private func afterEndDialog(_ work: @escaping () -> Void) {
+        confirmEnd = false
+        guard endTask == nil else { return }
+        endTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            endTask = nil
+            guard !Task.isCancelled else { return }
+            work()
+        }
+    }
+
+    /// BUILD213 #3：顶部轻提示，1.5 秒后自动消失。
+    private func flashHint(_ text: String) {
+        hintTask?.cancel()
+        withAnimation(.easeOut(duration: 0.15)) { hint = text }
+        hintTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.2)) { hint = nil }
+        }
+    }
+
+    @ViewBuilder private var hintBanner: some View {
+        if manager.wristNotice == nil, manager.sessionErrorMessage == nil, let hint {
+            Text(hint)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(white: 0.2).opacity(0.96)))
+                .padding(.horizontal, 2)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+        }
     }
 
     // MARK: 控制页
@@ -336,7 +396,7 @@ struct WatchSessionView: View {
                         .foregroundStyle(manager.isSessionPaused ? .yellow : .green)
                 }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 10) {
-                    controlTile(phoneMonitor ? "停止监测" : "结束", "xmark", .red) { confirmEnd = true }
+                    controlTile(phoneMonitor ? "停止监测" : "结束", "xmark", .red) { askToEnd() }
                     if !phoneMonitor {
                         if manager.isSessionPaused {
                             controlTile("继续", "play.fill", .green) {
@@ -359,13 +419,7 @@ struct WatchSessionView: View {
                     if !manager.isSessionPaused {
                         controlTile("防误触", "drop.fill", .cyan) { WKInterfaceDevice.current().enableWaterLock() }
                     }
-                    if !manager.isCardioOnlySession {
-                        controlTile(manager.isAutoDetectEnabled ? "识别 开" : "识别 关",
-                                    manager.isAutoDetectEnabled ? "wand.and.stars" : "wand.and.stars.inverse",
-                                    manager.isAutoDetectEnabled ? .purple : .gray) {
-                            manager.toggleAutoDetect()
-                        }
-                    }
+                    // BUILD213 #3：自动识别开关移到力量主页右上角（心率旁边的小圆按钮），控制页不再放。
                     if !manager.isSessionActive && !manager.startingWorkout && !manager.isSessionPaused {
                         controlTile("开启监测", "heart.fill", .pink) { manager.enableWorkoutSensors() }
                     }
@@ -431,7 +485,7 @@ struct WatchSessionView: View {
 
     private var pausedPrimary: some View {
         VStack(spacing: 6) {
-            Text("已暂停 · \(manager.currentExercise?.name ?? manager.activeSessionTitle)")
+            Text("已暂停  \(manager.currentExercise?.name ?? manager.activeSessionTitle)")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.yellow)
                 .lineLimit(1)
@@ -448,7 +502,7 @@ struct WatchSessionView: View {
                 Label("继续训练", systemImage: "play.fill")
             }
             .buttonStyle(WatchFilledButtonStyle(tint: .green))
-            Button { confirmEnd = true } label: {
+            Button { askToEnd() } label: {
                 Label("结束", systemImage: "xmark")
             }
             .buttonStyle(WatchFilledButtonStyle(tint: .red, prominent: false))
@@ -464,8 +518,12 @@ struct WatchSessionView: View {
         let weight = (right ? sides?.rightWeight : sides?.leftWeight) ?? exercise.targetWeight
         let reps = (right ? sides?.rightReps : sides?.leftReps) ?? exercise.targetReps
         let kind = setKind(manager.nextTarget?.kind ?? "working")
-        let detected = manager.liveDetectedReps > 0 ? " · 识别 \(manager.liveDetectedReps) 次" : ""
-        let subtitle = complete ? "已完成 \(exercise.targetSets) 组" : "\(kind) · \(setTitle(exercise))\(detected)"
+        let detected = manager.liveDetectedReps > 0 ? "  识别 \(manager.liveDetectedReps) 次" : ""
+        let subtitle = complete ? "已完成 \(exercise.targetSets) 组" : "\(kind)  \(setTitle(exercise))\(detected)"
+        let split = sides?.isSplit == true && !complete
+        // BUILD213 #3：左右分侧时右上角已有「左侧 / 右侧」，心率挪到副标题行。
+        let heartSuffix = split && manager.heartRateBPM > 0 ? "  ♥ \(manager.heartRateBPM)" : ""
+        let showsDetectToggle = !complete && exercise.durationSeconds == nil && !manager.isCardioOnlySession
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 4) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -473,17 +531,20 @@ struct WatchSessionView: View {
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                    Text(subtitle)
+                    Text(subtitle + heartSuffix)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
                 Spacer(minLength: 2)
-                if let sides, sides.isSplit, !complete {
+                if let sides, split {
                     sideSwitch(sides)
                 } else if manager.heartRateBPM > 0 {
                     heartBadge
+                }
+                if showsDetectToggle {
+                    detectToggle
                 }
             }
             if complete {
@@ -519,12 +580,13 @@ struct WatchSessionView: View {
                 doseCells(exercise, weight: weight, reps: reps, needsWeight: manager.needsWeightEntry)
                 Spacer(minLength: 0)
                 if manager.needsWeightEntry {
-                    // 不填重量不能保存：转表冠填重量；真没有负重就点这个，明确记成 0。
+                    // BUILD216 #1：手表与手机统一允许记 0 重量。未调重量时给橙色「无负重 (0) 完成 / 自重完成」，
+                    // 轻点即确认 0 并完成本组；转表冠填入 > 0 或主动归零后直接变绿色「完成本组」。
                     Button {
                         manager.confirmWeightEntry()
                         manager.triggerManualSetCompletion()
                     } label: {
-                        Label("无负重完成", systemImage: "checkmark")
+                        Label(exercise.zeroWeightActionTitle, systemImage: "checkmark")
                     }
                     .buttonStyle(WatchFilledButtonStyle(tint: .orange))
                 } else {
@@ -544,7 +606,7 @@ struct WatchSessionView: View {
         return HStack(spacing: 6) {
             if showsWeight {
                 valueCell(needsWeight ? "—" : exercise.formattedWeightValue(fromKilograms: weight),
-                          unit: needsWeight ? "转表冠填重量" : exercise.resolvedWeightUnitLabel,
+                          unit: needsWeight ? "转表冠调重" : exercise.resolvedWeightUnitLabel,
                           field: .weight, warn: needsWeight)
             } else {
                 staticCell("自重", unit: "无需重量")
@@ -628,6 +690,35 @@ struct WatchSessionView: View {
         .accessibilityLabel("当前\(right ? "右侧" : "左侧")，轻点切换")
     }
 
+    /// BUILD213 #3：力量主页右上角的自动识别开关。看起来 26pt，可点区域 32pt。
+    private var detectToggle: some View {
+        let on = manager.isAutoDetectEnabled
+        let tint: Color = on ? .purple : .gray
+        return Button {
+            manager.toggleAutoDetect()
+            flashHint(on ? "已关闭自动识别，记组请点完成本组" : "已开启自动识别")
+        } label: {
+            Image(systemName: on ? "wand.and.stars" : "wand.and.stars.inverse")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(tint.opacity(0.24)))
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, -4)
+        .accessibilityLabel(on ? "自动识别已开启" : "自动识别已关闭")
+        .accessibilityHint("轻点切换")
+    }
+
+    /// BUILD213 #2：选中重量格，提示转表冠。
+    private func focusWeight() {
+        crownField = .weight
+        crownFocused = true
+        WKInterfaceDevice.current().play(.click)
+    }
+
     private var heartBadge: some View {
         HStack(spacing: 2) {
             Image(systemName: "heart.fill")
@@ -662,7 +753,7 @@ struct WatchSessionView: View {
 
     @ViewBuilder private var finishedAction: some View {
         if exercises.allSatisfy({ $0.completedSets >= $0.targetSets }) {
-            Button { confirmEnd = true } label: {
+            Button { askToEnd() } label: {
                 Label("结束训练", systemImage: "flag.checkered")
             }
             .buttonStyle(WatchFilledButtonStyle(tint: .green))
@@ -685,7 +776,7 @@ struct WatchSessionView: View {
     private func confirmationPrimary(_ item: WatchWorkoutManager.PendingSetConfirmation) -> some View {
         let needsWeight = manager.pendingNeedsWeightEntry
         let subtitle = item.usedDetectedReps ? (item.isTentativeReps ? "请核对识别次数" : "识别到一组") : "请核对计划次数"
-        let queued = manager.queuedConfirmationCount > 0 ? " · 另有 \(manager.queuedConfirmationCount) 组" : ""
+        let queued = manager.queuedConfirmationCount > 0 ? "，另有 \(manager.queuedConfirmationCount) 组" : ""
         return VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.exercise.name)
@@ -711,7 +802,7 @@ struct WatchSessionView: View {
                     if needsWeight { manager.confirmPendingWeightEntry() }
                     manager.confirmPendingSet()
                 } label: {
-                    Label(needsWeight ? "无负重确认" : "确认本组", systemImage: "checkmark")
+                    Label(needsWeight ? item.exercise.zeroWeightConfirmTitle : "确认本组", systemImage: "checkmark")
                 }
                 .buttonStyle(WatchFilledButtonStyle(tint: needsWeight ? .orange : .green))
             }
@@ -726,38 +817,50 @@ struct WatchSessionView: View {
         let remaining = manager.restRemainingSeconds
         let total = max(1, manager.restTotalSeconds, remaining)
         let color: Color = manager.isRestPaused ? .yellow : (manager.readyForNextSetHint ? .green : .cyan)
-        let title = manager.isRestPaused ? "休息已暂停 · 轻点继续" : (manager.readyForNextSetHint ? "心率已回落，可以开始" : "组间休息 · 轻点暂停")
+        let title = manager.isRestPaused ? "休息已暂停，轻点继续" : (manager.readyForNextSetHint ? "心率已回落，可以开始" : "组间休息，轻点暂停")
         let next = manager.currentExercise.flatMap { $0.completedSets < $0.targetSets ? $0 : nil }
+        let ringWidth: CGFloat = 6
         return VStack(spacing: 5) {
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            ZStack {
-                Circle().stroke(color.opacity(0.22), lineWidth: 7)
-                Circle()
-                    .trim(from: 0, to: CGFloat(Double(remaining) / Double(total)))
-                    .stroke(color, style: StrokeStyle(lineWidth: 7, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.linear(duration: 0.9), value: remaining)
-                VStack(spacing: 0) {
-                    Text(clock(remaining))
-                        .font(.system(size: 30, weight: .semibold, design: .rounded).monospacedDigit())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                    if manager.heartRateBPM > 0 { heartBadge }
-                }
-                .padding(.horizontal, 10)
+            // BUILD213 #5：心率放到标题行右边（和训练页同一个位置），环里只放倒计时。
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 2)
+                if manager.heartRateBPM > 0 { heartBadge }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Circle())
-            .onTapGesture { manager.toggleRestPause() }
+            // BUILD213 #5：原来线沿边界居中画（7pt 有一半画到外面），尺寸又撑满剩余空间，上下文字和按钮都贴着它。
+            // 现在直径取可用宽高里较小的那个再减 4pt，线往里画，不超出自己的范围。
+            GeometryReader { geo in
+                let diameter = max(44, min(geo.size.width, geo.size.height) - 4)
+                ZStack {
+                    Circle().strokeBorder(color.opacity(0.22), lineWidth: ringWidth)
+                    Circle()
+                        .inset(by: ringWidth / 2)
+                        .trim(from: 0, to: CGFloat(Double(remaining) / Double(total)))
+                        .stroke(color, style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(.linear(duration: 0.9), value: remaining)
+                    Text(clock(remaining))
+                        .font(.system(size: max(18, diameter * 0.27), weight: .semibold, design: .rounded).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .padding(.horizontal, ringWidth + 8)
+                }
+                .frame(width: diameter, height: diameter)
+                .contentShape(Circle())
+                .onTapGesture { manager.toggleRestPause() }
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+            }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("剩余休息 \(remaining) 秒")
             .accessibilityHint(manager.isRestPaused ? "轻点继续休息" : "轻点暂停休息")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { manager.toggleRestPause() }
             if let next {
-                Text("下一组 \(next.name) · \(dose(next))")
+                Text("下一组 \(next.name)  \(dose(next))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -862,7 +965,7 @@ struct WatchSessionView: View {
             ProgressView(value: Double(min(done, total)), total: Double(max(1, total)))
                 .tint(.green)
                 .padding(.vertical, 3)
-            Text("动作 \(manager.completedExerciseCount)/\(exercises.count) · 共 \(manager.totalCompletedReps) 次")
+            Text("动作 \(manager.completedExerciseCount)/\(exercises.count)  共 \(manager.totalCompletedReps) 次")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -887,7 +990,7 @@ struct WatchSessionView: View {
                     } label: {
                         row(item.name, done ? "checkmark.circle.fill" : (selected ? "play.fill" : "circle"),
                             done ? .green : (selected ? .cyan : .secondary),
-                            "\(item.completedSets)/\(item.targetSets) 组" + (selected ? " · 当前" : ""))
+                            "\(item.completedSets)/\(item.targetSets) 组" + (selected ? "（当前）" : ""))
                     }
                 }
             }
@@ -1074,28 +1177,190 @@ struct WatchSessionView: View {
         countdown = nil
     }
 
+    // MARK: 息屏（BUILD213 #6）
+
+    /// 息屏时按当前状态只放最该看的内容：一个大数字、一行说明、底部一行小字，力量训练再加一条细进度条。
+    /// 纯黑底、不用实心色块、只用调暗的强调色、不加动画；用时和休息倒计时用系统计时文字，息屏也按秒走。
     private var alwaysOn: some View {
-        VStack(spacing: 4) {
-            if manager.isSessionPaused { Text("已暂停") }
-            else if let item = manager.pendingConfirm { Text("待确认 · \(item.reps) 次") }
-            else if resting { Text(manager.isRestPaused ? "休息已暂停" : "组间休息") }
-            Text(clock(resting && !manager.isSessionPaused ? manager.restRemainingSeconds : manager.elapsedSeconds))
-                .font(.system(size: 40, weight: .semibold, design: .rounded).monospacedDigit())
+        VStack(alignment: .leading, spacing: 3) {
+            Text(aodStatus)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(aodAccent.opacity(0.75))
                 .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            ViewThatFits(in: .vertical) {
-                VStack {
-                    Text(manager.currentExercise?.name ?? manager.activeSessionTitle).fixedSize(horizontal: false, vertical: true)
-                    if manager.heartRateBPM > 0 { heartBadge }
-                }
-                Text(manager.activeSessionTitle).fixedSize(horizontal: false, vertical: true)
-                EmptyView()
-            }.font(.footnote).foregroundStyle(.secondary)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+            aodBig
+                .font(.system(size: aodBigSize, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(Color.white.opacity(0.88))
+                .lineLimit(1)
+                .minimumScaleFactor(0.45)
+            if let detail = aodDetail {
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+            }
+            Spacer(minLength: 0)
+            aodFooter
+            if showsAODProgress { aodProgress }
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .onTapGesture { revealed = true }
+    }
+
+    private enum AODState { case paused, pending, resting, cardio, working, idle }
+
+    private var aodState: AODState {
+        if manager.isSessionPaused && !phoneMonitor { return .paused }
+        if manager.pendingConfirm != nil { return .pending }
+        if resting { return .resting }
+        if isCardioSession { return .cardio }
+        if let exercise = manager.currentExercise, exercise.completedSets < exercise.targetSets,
+           manager.plan?.detailsPending != true { return .working }
+        return .idle
+    }
+
+    private var aodAccent: Color {
+        switch aodState {
+        case .paused: return .yellow
+        case .pending: return .green
+        case .resting: return manager.readyForNextSetHint ? .green : .cyan
+        case .cardio: return .green
+        case .working, .idle: return .orange
+        }
+    }
+
+    private var aodStatus: String {
+        switch aodState {
+        case .paused: return "已暂停"
+        case .pending: return "识别到一组"
+        case .resting: return manager.isRestPaused ? "休息已暂停" : "组间休息"
+        case .cardio: return manager.currentExercise?.name ?? manager.activeSessionTitle
+        case .working: return "当前这一组"
+        case .idle: return manager.activeSessionTitle
+        }
+    }
+
+    private var aodBigSize: CGFloat {
+        switch aodState {
+        case .paused, .pending, .working: return 30
+        default: return 40
+        }
+    }
+
+    /// 当前这一组的重量和次数（和主页同一套取值：分侧动作取当前这一侧）。
+    private func aodDose(_ exercise: BojiWatchExerciseItem) -> String {
+        if let seconds = exercise.durationSeconds { return "\(seconds) 秒" }
+        let right = manager.editingRightSide
+        let weight = (right ? manager.sides?.rightWeight : manager.sides?.leftWeight) ?? exercise.targetWeight
+        let reps = (right ? manager.sides?.rightReps : manager.sides?.leftReps) ?? exercise.targetReps
+        if exercise.isBodyweight == true { return "自重 × \(reps)" }
+        if manager.needsWeightEntry { return "— × \(reps)" }
+        guard weight > 0 else { return "\(reps) 次" }
+        return "\(exercise.formattedWeightValue(fromKilograms: weight)) \(exercise.resolvedWeightUnitLabel) × \(reps)"
+    }
+
+    @ViewBuilder private var aodBig: some View {
+        switch aodState {
+        case .paused:
+            Text("已暂停")
+        case .pending:
+            Text("识别 \(manager.pendingConfirm?.reps ?? 0) 次")
+        case .resting:
+            if let deadline = manager.restDeadlineDate, deadline > Date() {
+                Text(timerInterval: Date()...deadline, countsDown: true)
+            } else {
+                Text(clock(manager.restRemainingSeconds))
+            }
+        case .working:
+            if let exercise = manager.currentExercise { Text(aodDose(exercise)) } else { aodElapsed }
+        case .cardio, .idle:
+            aodElapsed
+        }
+    }
+
+    @ViewBuilder private var aodElapsed: some View {
+        if let anchor = manager.elapsedAnchorDate {
+            Text(anchor, style: .timer)
+        } else {
+            Text(clock(manager.elapsedSeconds))
+        }
+    }
+
+    private var aodDetail: String? {
+        switch aodState {
+        case .paused:
+            return "已用时 \(clock(manager.elapsedSeconds))"
+        case .pending:
+            return manager.pendingConfirm.map { "抬腕确认  \($0.exercise.name)" }
+        case .resting:
+            if let next = manager.currentExercise, next.completedSets < next.targetSets {
+                return "下一组 \(aodDose(next))"
+            }
+            return nil
+        case .working:
+            return manager.currentExercise.map { "\($0.name)  \(setTitle($0))" }
+        case .cardio:
+            let kcal = Int(manager.activeEnergyKcal)
+            let km = manager.distanceKM
+            if km > 0 { return "\(kcal) 千卡  \(km.formatted(.number.precision(.fractionLength(2)))) 公里" }
+            return "\(kcal) 千卡"
+        case .idle:
+            return manager.currentExercise?.name
+        }
+    }
+
+    @ViewBuilder private var aodFooter: some View {
+        let bpm = manager.heartRateBPM
+        let extra: String? = {
+            switch aodState {
+            case .working: return manager.liveDetectedReps > 0 ? "已识别 \(manager.liveDetectedReps) 次" : nil
+            case .resting: return manager.readyForNextSetHint ? "心率已回落" : nil
+            default: return nil
+            }
+        }()
+        if bpm > 0 || extra != nil {
+            HStack(spacing: 4) {
+                if bpm > 0 {
+                    Image(systemName: "heart.fill").foregroundStyle(Color.pink.opacity(0.7))
+                    Text("\(bpm)").monospacedDigit()
+                }
+                if let extra {
+                    if bpm > 0 { Text("/") }
+                    Text(extra).foregroundStyle(aodState == .resting ? Color.green.opacity(0.8) : Color.secondary)
+                }
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+        }
+    }
+
+    private var showsAODProgress: Bool {
+        !isCardioSession && !exercises.isEmpty && exercises.contains { !$0.isCardio }
+    }
+
+    /// 整场进度：一个动作一段的细分段条（不用圆环）。
+    private var aodProgress: some View {
+        let items = Array(exercises.prefix(12))
+        return HStack(spacing: 2) {
+            ForEach(items) { item in
+                let fraction = item.targetSets > 0 ? min(1, Double(item.completedSets) / Double(item.targetSets)) : 0
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.18))
+                        Capsule().fill(Color.green.opacity(0.65))
+                            .frame(width: geo.size.width * fraction)
+                    }
+                }
+                .frame(height: 3)
+            }
+        }
+        .padding(.top, 3)
+        .accessibilityHidden(true)
     }
 
     private var tryOut: some View {

@@ -13,9 +13,9 @@ extension BojiTrainingPeriodSummary.ExercisePerformance: Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-/// 只在以 sheet 呈现时出现的「完成 / 关闭」。同一个页面改成 push 以后，系统返回键就够了，右上角不再多一个按钮。
+/// 只在以 sheet 呈现时出现的左上角「关闭 / 取消」。同一个页面改成 push 以后，系统返回键就够了，顶栏不再多一个按钮。
 struct SheetOnlyDismissButton: View {
-    var title: String = "完成"
+    var title: String = "关闭"
     @Environment(\.clubPushed132) private var pushed
     @Environment(\.dismiss) private var dismiss
 
@@ -25,7 +25,7 @@ struct SheetOnlyDismissButton: View {
                 BojiHaptics.tick()
                 dismiss()
             }
-            .fontWeight(.semibold)
+            .fontWeight(title == "完成" ? .semibold : .regular)
         }
     }
 }

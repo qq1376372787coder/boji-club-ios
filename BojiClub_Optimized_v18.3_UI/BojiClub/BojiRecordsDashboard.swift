@@ -11,26 +11,24 @@ final class BojiMealThumbCache {
     private let cache = NSCache<NSString, UIImage>()
     private init() {
         cache.countLimit = 80
+        cache.totalCostLimit = 24 * 1024 * 1024
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.cache.removeAllObjects()
+        }
     }
     func cached(for key: String) -> UIImage? {
         cache.object(forKey: key as NSString)
     }
     func store(_ image: UIImage, for key: String) {
-        cache.setObject(image, forKey: key as NSString)
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        cache.setObject(image, forKey: key as NSString, cost: cost)
     }
     static func downsample(fileURL: URL, maxPixelSize: CGFloat) -> UIImage? {
-        let options: [CFString: Any] = [
-            kCGImageSourceShouldCache: false
-        ]
-        guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, options as CFDictionary) else { return nil }
-        let thumbOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(64, Int(maxPixelSize))
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else { return nil }
-        return UIImage(cgImage: cg)
+        BojiImagePipeline.shared.thumbnailSync(at: fileURL, maxPixelSize: maxPixelSize)
     }
 }
 
@@ -118,6 +116,8 @@ final class BojiRecordsLayoutStore: ObservableObject {
     static let defaultDiet195: [CardMeta] = [
         .init(id: "diet_plate", title: "营养素", icon: "square.split.2x1"),
         .init(id: "diet_calories", title: "热量", icon: "flame"),
+        .init(id: "diet_water218", title: "今日饮水", icon: "drop.fill"),
+        .init(id: "diet_plan218", title: "饮食计划", icon: "timer"),
         .init(id: "diet_timeline", title: "饮食记录", icon: "clock")
     ]
     static let defaultDiet191: [CardMeta] = [
@@ -129,6 +129,8 @@ final class BojiRecordsLayoutStore: ObservableObject {
         .init(id: "diet_protein", title: "蛋白质", icon: "circle.fill"),
         .init(id: "diet_carbs", title: "碳水", icon: "circle.fill"),
         .init(id: "diet_fat", title: "脂肪", icon: "circle.fill"),
+        .init(id: "diet_water218", title: "今日饮水", icon: "drop.fill"),
+        .init(id: "diet_plan218", title: "饮食计划", icon: "timer"),
         .init(id: "diet_timeline", title: "今天的时间轴", icon: "clock")
     ]
 
@@ -199,20 +201,46 @@ final class BojiRecordsLayoutStore: ObservableObject {
             ud.set(true, forKey: dietMigrationKey)
             ud.set(Array(hidden), forKey: prefix + "hidden")
         }
+        // BUILD219：旧的合并卡 diet_rhythm218 拆分为两张独立半宽卡（饮水 + 饮食计划），迁移显隐状态（只做一次）。
+        let dietSplitKey = prefix + "b219.dietSplit.migrated"
+        if !ud.bool(forKey: dietSplitKey) {
+            if hidden.contains("diet_rhythm218") {
+                hidden.formUnion(Self.dietHalfTileIDs)
+            }
+            hidden.remove("diet_rhythm218")
+            ud.set(true, forKey: dietSplitKey)
+            ud.set(Array(hidden), forKey: prefix + "hidden")
+        }
         self.hiddenIDs = hidden
     }
 
     /// BUILD185 #16：老用户保存的饮食顺序里没有四张新卡——插到「营养目标」后面，而不是追加到最后。
+    /// BUILD219：旧版合并卡 `diet_rhythm218` 原位拆分为独立可拖动的 `diet_water218` + `diet_plan218`。
     static func reconcileDiet(saved: [String]?, defaults: [String]) -> [String] {
         guard let saved, !saved.isEmpty else { return defaults }
+        var expanded: [String] = []
+        for id in saved {
+            if id == "diet_rhythm218" {
+                for splitID in dietHalfTileIDs where !expanded.contains(splitID) {
+                    expanded.append(splitID)
+                }
+            } else if !expanded.contains(id) {
+                expanded.append(id)
+            }
+        }
         if defaults.contains("diet_plate") {
             // BUILD195：老顺序里的营养目标 / 蛋白质 / 碳水 / 脂肪都不在了；餐盘第一次出现时放到最前面。
-            var list = saved.filter { defaults.contains($0) }
+            var list = expanded.filter { defaults.contains($0) }
             if !list.contains("diet_plate") { list.insert("diet_plate", at: 0) }
+            let missingRhythm = dietHalfTileIDs.filter { defaults.contains($0) && !list.contains($0) }
+            if !missingRhythm.isEmpty {
+                let anchor = list.firstIndex(of: "diet_timeline") ?? list.count
+                list.insert(contentsOf: missingRhythm, at: anchor)
+            }
             for id in defaults where !list.contains(id) { list.append(id) }
             return list
         }
-        var list = saved.filter { defaults.contains($0) }
+        var list = expanded.filter { defaults.contains($0) }
         let missingTiles = dietMacroTileIDs.filter { !list.contains($0) }
         if !missingTiles.isEmpty {
             let at = list.firstIndex(of: "diet_macros").map { $0 + 1 } ?? list.count
@@ -224,10 +252,14 @@ final class BojiRecordsLayoutStore: ObservableObject {
 
     /// BUILD191 #3：热量卡改成整行主卡，蛋白质 / 碳水 / 脂肪是下一行三等分的小卡。
     static let dietThirdTileIDs: [String] = ["diet_protein", "diet_carbs", "diet_fat"]
+    /// BUILD219：今日饮水 & 饮食计划为两张独立半宽卡（相邻时自动并排，分开拖到别处时自动铺满整行）。
+    static let dietHalfTileIDs: [String] = ["diet_water218", "diet_plan218"]
 
-    /// 饮食页每张卡的宽度：热量整行，三大营养素三分之一，其余整行。
+    /// 饮食页每张卡的宽度：三大营养素三分之一，饮水/饮食计划半宽，其余整行。
     static func dietSpan(_ id: String) -> Int {
-        dietThirdTileIDs.contains(id) ? B183BentoLayout.third : B183BentoLayout.full
+        if dietThirdTileIDs.contains(id) { return B183BentoLayout.third }
+        if dietHalfTileIDs.contains(id) { return B183BentoLayout.half }
+        return B183BentoLayout.full
     }
 
     /// BUILD191 #3：老用户存的顺序是按「四张半宽卡」排的（例如 热量、蛋白质 / 碳水、脂肪 两行），
@@ -594,7 +626,7 @@ private struct BojiRecordsLayoutEditorSheet: View {
             .navigationTitle("自定义记录卡片")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
             }
@@ -621,7 +653,9 @@ struct BojiRecordsDashboard: View {
     @EnvironmentObject private var ai: AIService
     @EnvironmentObject private var membership: MembershipService
     @EnvironmentObject private var health: HealthDataService
-    @EnvironmentObject private var automation: ClubAutomationService
+    // 性能优化：仅在饮食提醒文案里读取 automation.settings，改走无订阅引用，
+    // 避免后台自动日报轮询 status/probe 频繁刷新整张 9,800 行记录仪表盘。
+    private var automation: ClubAutomationService { BojiAppModel.shared.automation }
     @Environment(\.bojiTheme) private var theme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     /// BUILD170：记录页里直接打开某天的日报 / 周报。
@@ -650,13 +684,14 @@ struct BojiRecordsDashboard: View {
     private var dietReportNudge: String? {
         guard isToday, timeScope == .day, ai.routingConsentGranted, automation.settings.dailyEnabled else { return nil }
         let hour = ClubDates.calendar.component(.hour, from: Date())
-        let at = String(format: "%02d:00", automation.settings.dailyHour)
-        if dinnerLogged { return "今天的三餐记全了，今晚 \(at) 的日报会更准。" }
-        if hour >= 17 { return "还没记晚餐——记上，今晚 \(at) 的日报才算得准。" }
+        let at = automation.settings.timeText215
+        if dinnerLogged { return "今天的三餐记全了，\(at) 的日报会更准。" }
+        if hour >= 17 { return "还没记晚餐——记上，\(at) 的日报才算得准。" }
         return nil
     }
 
     @State private var selectedDate: Date = Date()
+    @State private var today218 = ClubDates.key(Date())
     /// BUILD195 #8：饮食页往下滑时，底部胶囊缩成相机圆钮。
     @State private var mealCapsuleCompact195 = false
     @State private var timeScope: BojiTimeScope = .day
@@ -692,12 +727,18 @@ struct BojiRecordsDashboard: View {
     @State private var showDietMacrosDetail = false
     @State private var showDietMealsDetail = false
     @State private var showDietJournalBook = false
+    @State private var showWaterSheet218 = false
     @State private var showBodyCircumferenceDetail = false
     // BUILD196 #1：体脂率 / 腰围各自独立的半屏快速录入入口；体重仍走 showQuickWeight。
     @State private var quickEntryMetric: BodyMetric?
     // BUILD196 #1：详情/趋势页从哪个指标进入，决定分段控件默认选中哪个 tab。
     @State private var circumferenceFocus: BodyMetric = .bodyFat
     @State private var showDatePickerSheet = false
+    /// BUILD214 #5：「补记」入口（补记训练 / 补记身体数据）。
+    @State private var backfillRoute: BojiBackfillRoute?
+    @State private var bodyBackfillRoute: BojiBackfillRoute?
+    @AppStorage(BojiExternalWorkouts.hiddenKindsKey) private var hiddenHealthKinds = ""
+    @AppStorage(BojiExternalWorkouts.hiddenIDsKey) private var hiddenHealthIDs = ""
     /// BUILD168 P1-2：日历条选中圆点的位置，单独做动画，不带动整页。
     @State private var recordsSelectionMarker: Date?
     @Namespace private var recordsCalendarNS
@@ -712,6 +753,7 @@ struct BojiRecordsDashboard: View {
     // 120Hz 滚动帧率优化缓存（避免每次滑动在视图 body 内重复扫描 28 天/14 天字典）
     @State private var cachedTrainingSummary: BojiTrainingPeriodSummary?
     @State private var cachedDietSummary: BojiDietPeriodSummary?
+    @State private var cachedDietSchedule: DietSchedule218?
     @State private var cachedBodySummary: BojiBodyPeriodSummary?
     @State private var cachedLoad7Summary: BojiTrainingPeriodSummary?
     @State private var cachedLoad28Summary: BojiTrainingPeriodSummary?
@@ -741,9 +783,12 @@ struct BojiRecordsDashboard: View {
     @State private var pagerBox = BojiRecordsPagerBox()
     /// BUILD187 #5：替身页只在它旁边那一页停稳后才建（停稳后空闲时建，滑过去时已经在了）。
     @State private var warmSlot: BojiLoopSlot<String>?
-    /// 进入记录页先只建当前页，空闲后再把另外两页建好。
+    /// 进入记录页先只建当前页，260ms 后预热其余真页，650ms 空闲后再懒建替身页。
     @State private var pagesWarm = false
+    @State private var ghostsWarm = false
     @State private var warmTask: Task<Void, Never>?
+    @State private var summaryRefreshTask: Task<Void, Never>?
+    @State private var inFlightSummaryKey = ""
     /// BUILD184 #1：循环分页实际停在哪个位置（含首尾替身页）；`pagedCategory` 只跟着真页走。
     @State private var pagedSlot: BojiLoopSlot<String>?
     @State private var recordsLoopTask: Task<Void, Never>?
@@ -763,28 +808,118 @@ struct BojiRecordsDashboard: View {
     /// 身体数据（体重/体脂/围度）改动时让缓存键失效，否则在「记录-身体」页改完体重，卡片仍读旧缓存。
     private var bodyDataFingerprint: String { store.derived.bodyFingerprint }
 
+    private struct SummaryComputeWork: @unchecked Sendable {
+        let state: SavedState
+        let healthDays: [String: HealthDay]
+        let range: BojiTimeScope.DateRange
+        let range7: BojiTimeScope.DateRange
+        let range28: BojiTimeScope.DateRange
+        let anchorDay: Date
+    }
+    private struct SummaryComputeResult: @unchecked Sendable {
+        let training: BojiTrainingPeriodSummary
+        let diet: BojiDietPeriodSummary
+        let dietSchedule: DietSchedule218
+        let load7: BojiTrainingPeriodSummary
+        let load28: BojiTrainingPeriodSummary
+        let stepsComparison: (Double, Double)
+        let distanceComparison: (Double, Double)
+        let flightsComparison: (Double, Double)
+        let frequentMeals: [Meal]
+    }
+
+    private static func computeRolling7Day(state: SavedState, healthDays: [String: HealthDay], anchor: Date, _ extractor: (HealthDay?) -> Double?) -> (Double, Double) {
+        let cal = ClubDates.calendar
+        var recentSum = 0.0; var recentCount = 0
+        var priorSum = 0.0; var priorCount = 0
+        for offset in 0..<7 {
+            if let d = cal.date(byAdding: .day, value: -offset, to: anchor) {
+                let k = ClubDates.key(d)
+                if let val = extractor(healthDays[k] ?? state.days[k]?.health), val > 0 {
+                    recentSum += val; recentCount += 1
+                }
+            }
+            if let dPrior = cal.date(byAdding: .day, value: -(offset + 7), to: anchor) {
+                let k = ClubDates.key(dPrior)
+                if let val = extractor(healthDays[k] ?? state.days[k]?.health), val > 0 {
+                    priorSum += val; priorCount += 1
+                }
+            }
+        }
+        return (recentCount > 0 ? recentSum / Double(recentCount) : 0, priorCount > 0 ? priorSum / Double(priorCount) : 0)
+    }
+
+    private static func computeFrequentMeals(from days: [String: DayLog]) -> [Meal] {
+        var counts: [String: (count: Int, meal: Meal)] = [:]
+        for day in days.values {
+            for meal in day.meals {
+                let k = meal.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !k.isEmpty else { continue }
+                let cur = counts[k]
+                counts[k] = ((cur?.count ?? 0) + 1, cur?.meal ?? meal)
+            }
+        }
+        return counts.values
+            .sorted { $0.count == $1.count ? $0.meal.calories > $1.meal.calories : $0.count > $1.count }
+            .prefix(5)
+            .map(\.meal)
+    }
+
     private func refreshCachedSummaries() {
         let key = summaryCacheKey
-        guard key != cachedSummaryKey else { return }
-        cachedSummaryKey = key
+        guard key != cachedSummaryKey && key != inFlightSummaryKey else { return }
+        inFlightSummaryKey = key
         let range = activeRange
-        cachedTrainingSummary = BojiTrainingPeriodSummary.compute(state: store.state, range: range)
-        cachedDietSummary = BojiDietPeriodSummary.compute(state: store.state, range: range)
-        cachedBodySummary = BojiBodyPeriodSummary.compute(state: store.state, healthDays: health.days, range: range)
-
         let cal = ClubDates.calendar
         let anchorDay = cal.startOfDay(for: selectedDate)
         let start7 = cal.date(byAdding: .day, value: -6, to: anchorDay) ?? anchorDay
         let start28 = cal.date(byAdding: .day, value: -27, to: anchorDay) ?? anchorDay
         let range7 = BojiTimeScope.custom.resolve(anchor: anchorDay, customStart: start7, customEnd: anchorDay)
         let range28 = BojiTimeScope.custom.resolve(anchor: anchorDay, customStart: start28, customEnd: anchorDay)
-        cachedLoad7Summary = BojiTrainingPeriodSummary.compute(state: store.state, range: range7)
-        cachedLoad28Summary = BojiTrainingPeriodSummary.compute(state: store.state, range: range28)
 
-        cachedStepsComparison = computeRolling7DayComparison { $0?.steps?.value }
-        cachedDistanceComparison = computeRolling7DayComparison { $0?.distanceKM?.value }
-        cachedFlightsComparison = computeRolling7DayComparison { $0?.flightsClimbed?.value }
-        cachedFrequentMealsList = computeFrequentMeals()
+        // BUILD219 性能优化：重型多日训练/饮食/健康汇总改到后台线程计算，
+        // 切入记录页、切换日期或同步落库瞬间不再在主线程阻塞 6 次全历史扫描。
+        let work = SummaryComputeWork(
+            state: store.state,
+            healthDays: health.days,
+            range: range,
+            range7: range7,
+            range28: range28,
+            anchorDay: anchorDay
+        )
+        summaryRefreshTask?.cancel()
+        summaryRefreshTask = Task { @MainActor in
+            let result = await Task.detached(priority: .userInitiated) {
+                SummaryComputeResult(
+                    training: BojiTrainingPeriodSummary.compute(state: work.state, range: work.range),
+                    diet: BojiDietPeriodSummary.compute(state: work.state, range: work.range),
+                    dietSchedule: DietSchedule218(work.state.days),
+                    load7: BojiTrainingPeriodSummary.compute(state: work.state, range: work.range7),
+                    load28: BojiTrainingPeriodSummary.compute(state: work.state, range: work.range28),
+                    stepsComparison: Self.computeRolling7Day(state: work.state, healthDays: work.healthDays, anchor: work.anchorDay) { $0?.steps?.value },
+                    distanceComparison: Self.computeRolling7Day(state: work.state, healthDays: work.healthDays, anchor: work.anchorDay) { $0?.distanceKM?.value },
+                    flightsComparison: Self.computeRolling7Day(state: work.state, healthDays: work.healthDays, anchor: work.anchorDay) { $0?.flightsClimbed?.value },
+                    frequentMeals: Self.computeFrequentMeals(from: work.state.days)
+                )
+            }.value
+            guard !Task.isCancelled, inFlightSummaryKey == key else { return }
+            var plain = Transaction(); plain.disablesAnimations = true
+            withTransaction(plain) {
+                cachedSummaryKey = key
+                inFlightSummaryKey = ""
+                cachedTrainingSummary = result.training
+                cachedDietSummary = result.diet
+                cachedDietSchedule = result.dietSchedule
+                cachedLoad7Summary = result.load7
+                cachedLoad28Summary = result.load28
+                cachedStepsComparison = result.stepsComparison
+                cachedDistanceComparison = result.distanceComparison
+                cachedFlightsComparison = result.flightsComparison
+                cachedFrequentMealsList = result.frequentMeals
+                // BodyWeightResolver 共享主线程缓存，留到主线程下一轮计算避免数据竞争。
+                cachedBodySummary = BojiBodyPeriodSummary.compute(state: store.state, healthDays: health.days, range: range)
+            }
+        }
     }
 
     private var activeRange: BojiTimeScope.DateRange {
@@ -835,7 +970,7 @@ struct BojiRecordsDashboard: View {
     private var trainingLog: DayLog { dayLog.trainingLog }
     private var healthSummary: HealthDay? { health.summary(for: selectedDate) ?? dayLog.health }
     private var target: NutritionTarget { store.reportNutritionTarget(on: selectedDate) ?? NutritionTarget.estimate(store.state.profile) }
-    private var isToday: Bool { ClubDates.calendar.isDateInToday(selectedDate) }
+    private var isToday: Bool { today218 == dateKey && ClubDates.calendar.isDateInToday(selectedDate) }
     private var activeRangeContainsToday: Bool {
         let calendar = ClubDates.calendar
         let today = calendar.startOfDay(for: Date())
@@ -854,16 +989,8 @@ struct BojiRecordsDashboard: View {
     }
 
     var body: some View {
-        // BUILD183 #5：训练 / 饮食 / 身体三页改成横向分页，左右滑动切换；每页是自己的竖向 ScrollView（滚动位置互不影响）。
-        // 头部「训练 饮食 身体 …… 今天 ▾」固定在顶部、三页共用，短横线跟着滑动进度连续移动。
-        VStack(spacing: 0) {
-            pinnedTopHeader
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
-                .bojiDuoReadableWidth(820)
-                // 时间面板浮在卡片上面（不推动下面的内容），头部要画在分页之上。
-                .zIndex(2)
+        // BUILD219：顶栏改为 ZStack 悬浮渐隐毛玻璃叠加在分页之上，三页卡片上滑时自然穿过顶部毛玻璃，不再被实心栏一刀切半。
+        ZStack(alignment: .top) {
             Group {
                 if #available(iOS 17.0, *) {
                     ScrollView(.horizontal) {
@@ -947,16 +1074,31 @@ struct BojiRecordsDashboard: View {
                 // v18：iOS 26 上这条已经放进系统 Tab 栏附件位（BojiStudioV3 的 BojiTrainingCapsuleHost），这里就不再叠一层。
                 if BojiRedesign194.enabled, category == "饮食", !mealBarInAccessory {
                     BojiMealCapsule195(compact: mealCapsuleCompact195,
+                                       date: selectedDate,
                                        onText: { onRecordMeal("文字") },
                                        onCamera: { onRecordMeal("照片") },
                                        // BUILD197：松手后把转写文本一起带出去，外层据此弹半屏确认卡（不再打开 .large 长页面）。
-                                       onVoice: { text in onRecordMeal(text.isEmpty ? "语音" : "语音:" + text) })
+                                       onVoice: { text in onRecordMeal(text.isEmpty ? "语音" : "语音:" + text) },
+                                       onOpenWater: { showWaterSheet218 = true })
                         .frame(maxWidth: .infinity, alignment: mealCapsuleCompact195 ? .trailing : .center)
                         .padding(.horizontal, 18)
                         .padding(.bottom, 10)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+
+            pinnedTopHeader
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 16)
+                .bojiDuoReadableWidth(820)
+                .frame(maxWidth: .infinity)
+                .background {
+                    BojiProgressiveTopFade()
+                        .padding(.bottom, -10)
+                }
+                // 时间面板浮在卡片上面（不推动下面的内容），头部要画在分页之上。
+                .zIndex(2)
         }
         .onAppear {
             onSelectedDateChange?(selectedDate)
@@ -969,16 +1111,31 @@ struct BojiRecordsDashboard: View {
                 BojiRecordsRevealSession.shared.markPageRevealed(category)
             }
             pagerProgress.value = CGFloat(Self.categories.firstIndex(of: category) ?? 0)
-            // 首帧渲染当前页后立即热身另外两页，避免用户快速左右滑动时临时建树引起高度抖动。
-            if !pagesWarm {
+            // 分两阶段延迟预热：首帧零阻塞；260ms 后预热其余真页（不耽误快速横滑），650ms 空闲后再懒建最重的替身页。
+            if !pagesWarm || !ghostsWarm {
                 warmTask?.cancel()
                 warmTask = Task { @MainActor in
-                    await Task.yield()
-                    guard !Task.isCancelled else { return }
-                    var plain = Transaction(); plain.disablesAnimations = true
-                    withTransaction(plain) { pagesWarm = true }
+                    if !pagesWarm {
+                        try? await Task.sleep(for: .milliseconds(260))
+                        guard !Task.isCancelled else { return }
+                        var plain = Transaction(); plain.disablesAnimations = true
+                        withTransaction(plain) { pagesWarm = true }
+                    }
+                    if !ghostsWarm {
+                        try? await Task.sleep(for: .milliseconds(900))
+                        guard !Task.isCancelled else { return }
+                        var plain = Transaction(); plain.disablesAnimations = true
+                        withTransaction(plain) { ghostsWarm = true }
+                    }
                 }
             }
+        }
+        .onDisappear {
+            warmTask?.cancel()
+            warmTask = nil
+            summaryRefreshTask?.cancel()
+            summaryRefreshTask = nil
+            inFlightSummaryKey = ""
         }
         .bojiOnChange(of: selectedDate) { _, newDate in
             onSelectedDateChange?(newDate)
@@ -1030,6 +1187,24 @@ struct BojiRecordsDashboard: View {
         .sheet(isPresented: $showHealthGuide179) {
             BojiHealthAccessGuideSheet(metricName: "活动能量")
         }
+        .sheet(isPresented: $showWaterSheet218) {
+            if let owner = store.editingAccountID {
+                NavigationStack {
+                    WaterDay218(owner: owner, date: selectedDate)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { showWaterSheet218 = false }
+                            }
+                        }
+                }
+                .environmentObject(store)
+                .environment(\.clubEmbeddedNavigation132, false)
+                .environment(\.clubPushed132, false)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+        }
         .onAppear { refreshCachedSummaries() }
         .bojiOnChange(of: summaryCacheKey) { _, _ in refreshCachedSummaries() }
         // BUILD182 #4：右上角的日期胶囊 / 日周月菜单 / 布局按钮都收进页面里的「分类 + 日期」一行，导航栏整条隐藏。
@@ -1039,7 +1214,7 @@ struct BojiRecordsDashboard: View {
                 let missing = health.summary(for: selectedDate)?.hasData != true
                 await health.refresh(selectedDate, force: missing)
                 if let h = health.summary(for: selectedDate) {
-                    _ = store.saveHealth(h, on: selectedDate)
+                    _ = store.saveHealthIfChanged(h, on: selectedDate)
                 }
                 // BUILD180：身体页新卡片的数据跟着日期一起拉（任何一张新卡被隐藏也不影响其它卡）。
                 await b180BodyStore.load(health: health, date: selectedDate)
@@ -1048,6 +1223,8 @@ struct BojiRecordsDashboard: View {
         .sheet(item: $editingMeal) { request in
             MealNutritionEditor(date: request.date, meal: request.meal)
         }
+        .bojiPush(item: $backfillRoute) { route in BojiBackfillWorkoutView(date: route.date) }
+        .bojiPush(item: $bodyBackfillRoute) { route in BojiBodyBackfillView(endDate: route.date) }
         // BUILD196 #11：日报 / 周报、各项明细都是浏览页，改为 push（返回一步到位，不再一层层下滑关闭）。
         // 都挂在页面根上（不放进懒加载的卡片里，否则 navigationDestination 会被忽略）。
         .bojiDestination(item: $metricDetail) { route in
@@ -1082,7 +1259,7 @@ struct BojiRecordsDashboard: View {
             BodyMetricQuickEntrySheet(metric: metric, date: selectedDate)
         }
         .navigationDestination(isPresented: $showHealthConnections) {
-            HealthConnectionsView(date: selectedDate)
+            HealthConnectionsView(date: selectedDate, embeddedInNavigation: true)
                 .clubPushDestination132()
                 .toolbar(.hidden, for: .tabBar)
         }
@@ -1258,6 +1435,13 @@ struct BojiRecordsDashboard: View {
         .sheet(isPresented: $showLayoutEditor) {
             BojiRecordsLayoutEditorSheet(category: category, layoutStore: layoutStore)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            today218 = ClubDates.key(Date())
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            let key = ClubDates.key(Date())
+            if today218 != key { today218 = key }
+        }
         .bojiOnChange(of: dateKey) { _, _ in
             selectedSession = dayLog.activeWorkoutSessionID
         }
@@ -1324,12 +1508,13 @@ struct BojiRecordsDashboard: View {
         if #unavailable(iOS 18.0) { recordsTopResetToken += 1; scheduleWarm(slot.resolved) }
     }
 
-    /// BUILD187 #5：这一格要不要真的建出来。
-    /// 真页：当前页总是建；另外两页进入记录页 0.35 秒后建好。替身页：只有它挨着的那一页停稳时才建。
+    /// BUILD187 #5 + BUILD219 性能优化：
+    /// 首帧只建当前可见真页；260ms 后预热其余真页（防快速横滑闪底色）；650ms 空闲后再懒建相邻替身页。
     private func shouldBuild(_ slot: BojiLoopSlot<String>) -> Bool {
         let slots = BojiLoopPaging.slots(Self.categories)
         let current = warmSlot ?? .real(category)
-        if !slot.isGhost { return pagesWarm || slot.page == current.page }
+        if !slot.isGhost { return pagesWarm || slot.page == current.page || slot == pagedSlot }
+        guard ghostsWarm || slot == pagedSlot else { return false }
         guard let index = slots.firstIndex(of: slot), let center = slots.firstIndex(of: current.resolved) else { return false }
         return abs(index - center) <= 1
     }
@@ -1338,10 +1523,11 @@ struct BojiRecordsDashboard: View {
     private func scheduleWarm(_ slot: BojiLoopSlot<String>) {
         warmTask?.cancel()
         warmTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(420))
+            try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
             warmSlot = slot.resolved
             if !pagesWarm { pagesWarm = true }
+            if !ghostsWarm { ghostsWarm = true }
         }
     }
 
@@ -1350,12 +1536,16 @@ struct BojiRecordsDashboard: View {
         let isCurrentReal = !slot.isGhost && pagedSlot == slot
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Color.clear.frame(height: 0).id("records-top-\(item)")
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    Color.clear.frame(height: 52).id("records-top-\(item)").accessibilityHidden(true)
 
                     switch item {
                     case "训练":
                         trainingDashboard
+                        // BUILD216：Apple 健康里其他 App / 手表自带「体能训练」记的运动，支持一键或自动计入当日运动。
+                        if timeScope == .day {
+                            BojiExternalWorkoutRows(date: selectedDate, asCard: true)
+                        }
                     case "饮食":
                         dietDashboard
                     default:
@@ -1381,7 +1571,6 @@ struct BojiRecordsDashboard: View {
                 }
                 .bojiDuoReadableWidth(820)
                 .padding(.horizontal, 16)
-                .padding(.top, 6)
                 .padding(.bottom, item == "饮食" && BojiRedesign194.enabled ? 96 : 36)
             }
             .modifier(BojiScrollDirectionReader195(enabled: item == "饮食" && isCurrentReal) { down in
@@ -1585,6 +1774,8 @@ struct BojiRecordsDashboard: View {
                     Text(ClubDates.label(selectedDate, format: "yyyy年M月d日 EEE"))
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(BojiColor.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
 
                     Button {
                         BojiHaptics.tick()
@@ -1637,6 +1828,43 @@ struct BojiRecordsDashboard: View {
                         .background(BojiColor.actionBlue.opacity(0.10), in: Capsule())
                     }
                     .buttonStyle(.bojiTap)
+
+                    // BUILD214 #5：手动补记以前的训练和身体数据，统一放在这里。
+                    Menu {
+                        if !isToday {
+                            Button {
+                                let saved = store.log(for: selectedDate).trainingLog.workoutSavedAt != nil
+                                backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: saved)
+                            } label: {
+                                Label("补记\(ClubDates.label(selectedDate))的训练", systemImage: "dumbbell")
+                            }
+                        }
+                        Button { bodyBackfillRoute = BojiBackfillRoute(date: selectedDate) } label: {
+                            Label("补记身体数据", systemImage: "scalemass")
+                        }
+                        if !hiddenHealthKinds.isEmpty || !hiddenHealthIDs.isEmpty {
+                            Section {
+                                Button {
+                                    hiddenHealthKinds = ""
+                                    hiddenHealthIDs = ""
+                                    BojiToastCenter.shared.show("已恢复显示 Apple 健康里的运动")
+                                } label: {
+                                    Label("恢复显示隐藏的健康运动", systemImage: "eye")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "plus")
+                            Text("补记")
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(BojiColor.textPrimary.opacity(0.08), in: Capsule())
+                    }
+                    .accessibilityLabel("补记训练或身体数据")
                 }
 
                 // 7 日内嵌浅灰槽位日历条。
@@ -2725,17 +2953,30 @@ struct BojiRecordsDashboard: View {
         let mergedDietPair = dietMergeActive && allDietVisible.contains("diet_plate") && allDietVisible.contains("diet_calories")
         let dietLead = allDietVisible.first { $0 == "diet_plate" || $0 == "diet_calories" }
         let dietTrail: String? = mergedDietPair ? (dietLead == "diet_plate" ? "diet_calories" : "diet_plate") : nil
-        let visible = allDietVisible.filter { $0 != dietTrail }
+        // BUILD219：日视图里「今日饮水」和「饮食计划」是两张独立半宽卡，可自由拖拽上下挪动；
+        // 周 / 月视图下如两者均可见，则聚合为一张整宽趋势卡避免重复。
+        let mergedRhythmTrend = timeScope != .day && allDietVisible.contains("diet_water218") && allDietVisible.contains("diet_plan218")
+        let rhythmLead = allDietVisible.first { $0 == "diet_water218" || $0 == "diet_plan218" }
+        let rhythmTrail: String? = mergedRhythmTrend ? (rhythmLead == "diet_water218" ? "diet_plan218" : "diet_water218") : nil
+        let visible = allDietVisible.filter { $0 != dietTrail && $0 != rhythmTrail }
         if visible.isEmpty {
             hiddenAllCardsPlaceholder(section: .diet)
         } else {
             B183ReorderableBento(ids: visible, spacing: 10,
-                                 // BUILD191 #3：热量整行主卡，蛋白质 / 碳水 / 脂肪下一行三等分（原来四张都是半宽，热量卡被挤长）。
-                                 span: { BojiRecordsLayoutStore.dietSpan($0) },
+                                 // BUILD191 #3 + BUILD219：热量整行，三大营养素三分之一，今日饮水/饮食计划日视图独立半宽（周月聚合整宽）。
+                                 span: { id in
+                                     if timeScope != .day && BojiRecordsLayoutStore.dietHalfTileIDs.contains(id) {
+                                         return B183BentoLayout.full
+                                     }
+                                     return BojiRecordsLayoutStore.dietSpan(id)
+                                 },
                                  onCommit: { order in
                                      var restored = order
                                      if let dietTrail, let lead = dietLead, let at = restored.firstIndex(of: lead) {
                                          restored.insert(dietTrail, at: at + 1)
+                                     }
+                                     if let rhythmTrail, let lead = rhythmLead, let at = restored.firstIndex(of: lead) {
+                                         restored.insert(rhythmTrail, at: at + 1)
                                      }
                                      layoutStore.setVisibleOrder(restored, in: .diet)
                                  }) { cardID in
@@ -2885,11 +3126,11 @@ struct BojiRecordsDashboard: View {
                 let calActual = timeScope == .day ? dayLog.calories : Double(dietSummary.avgCalories)
                 dietMacroProgressCard(
                     title: "热量",
-                    icon: "fork.knife",
+                    icon: "flame.fill",
                     actual: Int(calActual.rounded()),
                     goal: Int(target.targetCaloriesMid.rounded()),
                     unit: "kcal",
-                    tint: Color(red: 0.22, green: 0.72, blue: 0.38),
+                    tint: Color.orange,
                     style: .continuousBar,
                     energy: target.energyStatus(intake: calActual, dayIsOver: timeScope != .day || !isToday),
                     action: { activeNutrientDetail = .calories }
@@ -2919,6 +3160,28 @@ struct BojiRecordsDashboard: View {
                 tint: BojiColor.macroFat,
                 action: { activeNutrientDetail = .fat }
             )
+        case "diet_water218":
+            if let owner = store.editingAccountID {
+                let schedule = cachedDietSchedule ?? DietSchedule218(store.state.days)
+                if timeScope == .day {
+                    DietWaterCard218(date: selectedDate, owner: owner, schedule: schedule)
+                        .id("water-\(owner)-\(ClubDates.key(selectedDate))")
+                } else {
+                    DietTrendCard218(date: selectedDate, owner: owner, range: activeRange, schedule: schedule)
+                        .id("trend-\(owner)-\(ClubDates.key(selectedDate))-\(timeScope.rawValue)")
+                }
+            }
+        case "diet_plan218":
+            if let owner = store.editingAccountID {
+                let schedule = cachedDietSchedule ?? DietSchedule218(store.state.days)
+                if timeScope == .day {
+                    DietPlanCard218(date: selectedDate, owner: owner, schedule: schedule)
+                        .id("plan-\(owner)-\(ClubDates.key(selectedDate))")
+                } else {
+                    DietTrendCard218(date: selectedDate, owner: owner, range: activeRange, schedule: schedule)
+                        .id("trend-\(owner)-\(ClubDates.key(selectedDate))-\(timeScope.rawValue)")
+                }
+            }
         case "diet_timeline":
             if BojiRedesign194.enabled {
                 VStack(alignment: .leading, spacing: 10) {
@@ -3085,7 +3348,7 @@ struct BojiRecordsDashboard: View {
                 files: Array(dayLog.meals.compactMap { meal -> URL? in meal.photoFilename == nil ? nil : store.photoFile(for: meal) }.prefix(4)),
                 mealsCount: dayLog.meals.count,
                 calories: Int(dayLog.calories.rounded()),
-                note: dinnerLogged ? nil : dietReportNudge.map { _ in "晚餐还没记，\(String(format: "%02d:00", automation.settings.dailyHour)) 写日报" },
+                note: dinnerLogged ? nil : dietReportNudge.map { _ in "晚餐还没记，\(automation.settings.timeText215) 写日报" },
                 onCamera: { onRecordMeal("照片") }
             ) {
                 showDietJournalBook = true
@@ -3149,15 +3412,7 @@ struct BojiRecordsDashboard: View {
             action()
         } label: {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: icon)
-                        .font(.system(size: icon == "circle.fill" ? 10 : 12, weight: .bold))
-                        .foregroundStyle(tint)
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(BojiColor.textSecondary)
-                    Spacer()
-                }
+                BojiRecordCardHeader(title: title, symbol: icon, tint: tint)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -3226,68 +3481,113 @@ struct BojiRecordsDashboard: View {
 
         return BojiCard {
             VStack(alignment: .leading, spacing: 14) {
+                let dietSchedule218 = DietSchedule218(store.state.days)
+                let dietSlot218 = dietSchedule218.slot(selectedDate)
+                let waterTotal218 = dayLog.diet218?.total ?? 0
                 BojiRecordCardHeader(
                     title: isToday ? "今天的时间轴" : "\(ClubDates.label(selectedDate, format: "M月d日"))的时间轴",
                     symbol: "clock.fill",
                     tint: BojiPalette195.slate
                 ) {
-                    if meals.count > Self.timelineCollapsedLimit {
-                        Button {
-                            BojiHaptics.tick()
-                            withAnimation(.bojiFluid) { dietTimelineExpanded.toggle() }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("\(meals.count) 条")
-                                    .monospacedDigit()
-                                Image(systemName: dietTimelineExpanded ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 9, weight: .bold))
+                    HStack(spacing: 6) {
+                        if waterTotal218 > 0 {
+                            Button {
+                                BojiHaptics.tick()
+                                showWaterSheet218 = true
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "drop.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(BojiColor.water)
+                                    Text("\(waterTotal218)ml")
+                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(BojiColor.textSecondary)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(BojiColor.water.opacity(0.10), in: Capsule())
                             }
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(BojiColor.textSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(BojiColor.subtleSurface, in: Capsule())
+                            .buttonStyle(.bojiTap)
+                            .accessibilityLabel("当日已饮水 \(waterTotal218) 毫升，点此查看明细")
                         }
-                        .buttonStyle(.bojiTap)
-                        .accessibilityLabel(dietTimelineExpanded ? "收起时间轴" : "展开全部 \(meals.count) 条")
-                    } else {
-                        Text("\(meals.count) 条")
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(BojiColor.textSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(BojiColor.subtleSurface, in: Capsule())
+                        if meals.count > Self.timelineCollapsedLimit {
+                            Button {
+                                BojiHaptics.tick()
+                                withAnimation(.bojiFluid) { dietTimelineExpanded.toggle() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("\(meals.count) 条")
+                                        .monospacedDigit()
+                                    Image(systemName: dietTimelineExpanded ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 9, weight: .bold))
+                                }
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(BojiColor.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(BojiColor.subtleSurface, in: Capsule())
+                            }
+                            .buttonStyle(.bojiTap)
+                            .accessibilityLabel(dietTimelineExpanded ? "收起时间轴" : "展开全部 \(meals.count) 条")
+                        } else {
+                            Text("\(meals.count) 条")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(BojiColor.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(BojiColor.subtleSurface, in: Capsule())
+                        }
                     }
                 }
 
 
-                HStack(alignment: .top, spacing: 12) {
-                    Text(Date().formatted(date: .omitted, time: .shortened))
-                        .font(.caption.weight(.bold).monospacedDigit())
+                HStack(alignment: .top, spacing: 8) {
+                    Text(isToday ? Date().formatted(date: .omitted, time: .shortened) : ClubDates.label(selectedDate, format: "M/d"))
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
                         .foregroundStyle(Color(red: 0.88, green: 0.34, blue: 0.32))
-                        .frame(width: 44, alignment: .trailing)
-                        .padding(.top, 4)
+                        .frame(width: 42, alignment: .trailing)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .padding(.top, 3)
 
                     VStack(spacing: 0) {
                         ZStack {
                             Circle()
                                 .fill(Color(red: 0.88, green: 0.34, blue: 0.32).opacity(0.18))
-                                .frame(width: 24, height: 24)
+                                .frame(width: 20, height: 20)
                             Circle()
                                 .fill(Color(red: 0.88, green: 0.34, blue: 0.32))
                                 .frame(width: 8, height: 8)
                         }
                         Rectangle()
                             .fill(Color(red: 0.90, green: 0.68, blue: 0.54).opacity(0.55))
-                            .frame(width: 2)
-                            .frame(minHeight: meals.isEmpty ? 24 : 42)
+                            .frame(width: 1.5)
+                            .frame(minHeight: meals.isEmpty ? 22 : 40)
                     }
+                    .frame(width: 20)
 
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            Text("现在")
+                            Text(isToday ? "现在" : "补记这一天")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(Color(red: 0.88, green: 0.34, blue: 0.32))
+                            if let dietSlot218 {
+                                let windowBadge: (String, Color) = {
+                                    if isToday {
+                                        let prog = DietClock218.windowProgress(dietSchedule218.intervals(from: selectedDate, through: 2), now: Date())
+                                        let prefix = dietSlot218.ratioTag ?? "窗口"
+                                        return ("\(prefix)  \(prog.stateLabel)", prog.isInside ? BojiColor.macroProtein : BojiColor.aiViolet)
+                                    }
+                                    return ("\(dietSlot218.ratioTag ?? "窗口") \(dietSlot218.label)", BojiColor.textSecondary)
+                                }()
+                                Text(windowBadge.0)
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(windowBadge.1)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(windowBadge.1.opacity(0.12), in: Capsule())
+                                    .lineLimit(1)
+                            }
                             Rectangle()
                                 .fill(Color(red: 0.88, green: 0.34, blue: 0.32).opacity(0.18))
                                 .frame(height: 1)
@@ -3335,15 +3635,15 @@ struct BojiRecordsDashboard: View {
                 }
 
                 if meals.isEmpty {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 8) {
                         Text("—:—")
-                            .font(.caption.monospacedDigit())
+                            .font(.system(size: 11).monospacedDigit())
                             .foregroundStyle(BojiColor.textTertiary)
-                            .frame(width: 44, alignment: .trailing)
+                            .frame(width: 42, alignment: .trailing)
 
                         Circle()
                             .fill(BojiColor.subtleSurface)
-                            .frame(width: 24, height: 24)
+                            .frame(width: 20, height: 20)
                             .overlay {
                                 Image(systemName: "fork.knife")
                                     .font(.system(size: 11, weight: .bold))
@@ -3356,75 +3656,97 @@ struct BojiRecordsDashboard: View {
                     }
                     .padding(.vertical, 6)
                 } else {
-                    let ordered = timelineOrderedMeals(meals)
+                    let placements = BojiMealClock197.place(meals, on: selectedDate)
+                    let grouped = Dictionary(meals.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    let ordered = placements.reversed().compactMap { grouped[$0.id] }
                     let collapsed = !dietTimelineExpanded && ordered.count > Self.timelineCollapsedLimit
                     // v18.12：ordered 是「最近的在上」，收起时保留最上面（最新）的 3 条，把最早的折进下面的「还有 N 条更早的」。
                     // 原来取的是 suffix，等于把最新那条折起来了，提示又写「更早的」，正好反了。
                     let shown = collapsed ? Array(ordered.prefix(Self.timelineCollapsedLimit)) : ordered
                     ForEach(Array(shown.enumerated()), id: \.element.id) { idx, meal in
-                        HStack(alignment: .center, spacing: 12) {
-                            Text(mealTimeLabel(meal, in: meals))
-                                .font(.caption.weight(.medium).monospacedDigit())
+                        HStack(alignment: .top, spacing: 8) {
+                            let position = placements[placements.count - 1 - idx]
+                            Text((position.estimated ? "约" : "") + DietClock218.label(position.minutes))
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
                                 .foregroundStyle(BojiColor.textSecondary)
-                                .frame(width: 44, alignment: .trailing)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                                .frame(width: 42, alignment: .trailing)
+                                .padding(.top, 14)
 
                             VStack(spacing: 0) {
                                 Circle()
                                     .fill(Color.orange.opacity(0.14))
-                                    .frame(width: 26, height: 26)
+                                    .frame(width: 20, height: 20)
                                     .overlay {
                                         Image(systemName: "fork.knife")
                                             .font(.system(size: 11, weight: .bold))
                                             .foregroundStyle(Color.orange)
                                     }
+                                    .padding(.top, 11)
                                 if idx < shown.count - 1 {
                                     Rectangle()
                                         .fill(BojiColor.listDivider)
-                                        .frame(width: 1, height: 48)
+                                        .frame(width: 1)
+                                        .frame(maxHeight: .infinity)
+                                        .padding(.top, 4)
+                                        .padding(.bottom, -21)
                                 }
                             }
+                            .frame(width: 20)
 
                             Button {
                                 BojiHaptics.tick()
                                 editingMeal = MealNutritionEditRequest(date: selectedDate, meal: meal)
                             } label: {
-                                HStack(spacing: 12) {
-                                    mealThumbnailView(for: meal)
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(alignment: .center, spacing: 10) {
+                                        mealThumbnailView(for: meal)
 
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(meal.name.isEmpty ? meal.category : meal.name)
-                                            .font(.subheadline.weight(.bold))
-                                            .foregroundStyle(BojiColor.textPrimary)
-                                            .lineLimit(1)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(meal.name.isEmpty ? meal.category : meal.name)
+                                                .font(.system(size: 15, weight: .semibold))
+                                                .foregroundStyle(BojiColor.textPrimary)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                                .fixedSize(horizontal: false, vertical: true)
 
-HStack(spacing: 8) {
                                             Text(meal.category)
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(BojiColor.textSecondary)
-                                            // v18：三个色点 + 数字压成一行，不再「蛋 40 碳 112 脂 40」换行截断。
-                                            HStack(spacing: 6) {
-                                                mealMacroDot(BojiColor.macroProtein, meal.protein)
-                                                mealMacroDot(BojiColor.macroCarbs, meal.carbs)
-                                                mealMacroDot(BojiColor.macroFat, meal.fat)
-                                            }
-                                            .accessibilityElement(children: .ignore)
-                                            .accessibilityLabel("蛋白质 \(Int(meal.protein.rounded())) 克，碳水 \(Int(meal.carbs.rounded())) 克，脂肪 \(Int(meal.fat.rounded())) 克")
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(BojiColor.textTertiary)
+                                                .lineLimit(1)
                                         }
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
-                                    }
-                                    Spacer(minLength: 4)
 
-                                    VStack(alignment: .trailing, spacing: 1) {
-                                        Text("\(Int(meal.calories.rounded()))")
-                                            .font(BojiType.inline)
-                                            .foregroundStyle(BojiColor.textPrimary)
-                                        Text("kcal")
-                                            .font(.caption2)
-                                            .foregroundStyle(BojiColor.textSecondary)
+                                        Spacer(minLength: 4)
+
+                                        VStack(alignment: .trailing, spacing: 1) {
+                                            Text("\(Int(meal.calories.rounded()))")
+                                                .font(BojiType.inline)
+                                                .foregroundStyle(BojiColor.textPrimary)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                            Text("kcal")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(BojiColor.textTertiary)
+                                        }
                                     }
+
+                                    Rectangle()
+                                        .fill(BojiColor.listDivider)
+                                        .frame(height: ListMetrics.hairline)
+
+                                    // 通栏清晰三大营养素条：明确中文名 + 克数，长菜名与三位数克重均不截断
+                                    HStack(spacing: 8) {
+                                        mealMacroDot(BojiColor.macroProtein, "蛋白", meal.protein)
+                                        Spacer(minLength: 2)
+                                        mealMacroDot(BojiColor.macroCarbs, "碳水", meal.carbs)
+                                        Spacer(minLength: 2)
+                                        mealMacroDot(BojiColor.macroFat, "脂肪", meal.fat)
+                                    }
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel("蛋白质 \(Int(meal.protein.rounded())) 克，碳水 \(Int(meal.carbs.rounded())) 克，脂肪 \(Int(meal.fat.rounded())) 克")
                                 }
-                                .padding(12)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
                                 .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                             }
                             .buttonStyle(.bojiTap)
@@ -3452,6 +3774,7 @@ HStack(spacing: 8) {
                                 }
                             }
                         }
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                     if collapsed {
                         timelineToggleRow(title: "还有 \(ordered.count - shown.count) 条更早的记录，展开查看", expanded: false)
@@ -3534,11 +3857,11 @@ HStack(spacing: 8) {
     private func mealThumbnailView(for meal: Meal) -> some View {
         if let file = store.photoFile(for: meal) {
             // BUILD170：时间轴也用抠好的贴纸（原来是原图缩略图）。
-            BojiMealCutoutThumbView(fileURL: file, size: 56)
+            BojiMealCutoutThumbView(fileURL: file, size: 46)
         } else {
             Circle()
                 .fill(BojiColor.cardSurface)
-                .frame(width: 50, height: 50)
+                .frame(width: 44, height: 44)
                 .overlay {
                     Image(systemName: "takeoutbag.and.cup.and.straw.fill")
                         .font(.system(size: 17))
@@ -3546,38 +3869,6 @@ HStack(spacing: 8) {
                 }
                 .shadow(color: Color.black.opacity(0.04), radius: 4, x: 0, y: 2)
         }
-    }
-
-    /// BUILD178：时间轴时间。原来只按餐别给固定时间，餐别不是「早/午/晚餐」的一律显示 15:30，
-    /// 所以加餐、AI 识别出的餐、没填餐别的餐全都挤在 15:30。
-    /// BUILD197-v13：推断规则搬到 BojiMealClock197（有登记时刻且在餐别时段内 → 用真实时间；补记或没有登记时刻 → 按餐别估，
-    /// 同一餐别有多条时依次错开，今天的餐不会估到「现在」之后），热量卡的余额曲线和这里永远是同一个时间。
-    private func mealMinutes(_ meal: Meal, in meals: [Meal]) -> Int {
-        if let placed = BojiMealClock197.place(meals, on: selectedDate).first(where: { $0.id == meal.id }) {
-            return placed.minutes
-        }
-        return BojiMealClock197.estimate(Self.normalizedMealCategory(meal.category), order: 0)
-    }
-
-    private static func normalizedMealCategory(_ raw: String) -> String {
-        let text = raw.trimmingCharacters(in: .whitespaces)
-        if text.contains("早") { return "早餐" }
-        if text.contains("午") || text.contains("中") { return "午餐" }
-        if text.contains("晚") && !text.contains("夜宵") { return "晚餐" }
-        return "加餐"
-    }
-
-    private func mealTimeLabel(_ meal: Meal, in meals: [Meal]) -> String {
-        let minutes = mealMinutes(meal, in: meals)
-        return String(format: "%02d:%02d", minutes / 60, minutes % 60)
-    }
-
-    /// 最近的在上（贴着「现在」那一行）。
-    private func timelineOrderedMeals(_ meals: [Meal]) -> [Meal] {
-        meals.enumerated().sorted { a, b in
-            let ma = mealMinutes(a.element, in: meals), mb = mealMinutes(b.element, in: meals)
-            return ma == mb ? a.offset > b.offset : ma > mb
-        }.map(\.element)
     }
 
     private func computeFrequentMeals() -> [Meal] {
@@ -3602,6 +3893,9 @@ HStack(spacing: 8) {
         copy.photoFilename = nil
         copy.photoRemoteID = nil
         copy.sourceAIJobID = nil
+        copy.loggedAt = Date()
+        copy.eatenAt218 = nil
+        copy.eatenMinute218 = nil
         if store.addMeal(copy, photo: nil, on: selectedDate) {
             BojiHaptics.success()
             // v18.3：页面里的白色提示块改成全局液态玻璃提示。
@@ -4722,14 +5016,19 @@ HStack(spacing: 8) {
         }
     }
 
-    /// v18：餐食行里的营养素小标签（色点 + 克数）。
-    private func mealMacroDot(_ tint: Color, _ grams: Double) -> some View {
-        HStack(spacing: 3) {
-            Circle().fill(tint).frame(width: 6, height: 6)
-            Text("\(Int(grams.rounded()))")
-                .font(BojiType.metric(13, .medium))
+    /// 餐食时间轴通栏营养素项：语义微色点 + 明确中文简称 + 克重（永不折叠、一看就懂）。
+    private func mealMacroDot(_ tint: Color, _ label: String, _ grams: Double) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(tint).frame(width: 5, height: 5)
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(BojiColor.textSecondary)
+            Text("\(Int(grams.rounded()))g")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(BojiColor.textPrimary)
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
     }
 
     private func pendingBatchTitle(_ job: AILocalJob) -> String {
@@ -5114,7 +5413,7 @@ private struct BojiExercisePerformanceSheet: View {
             .navigationTitle("动作进步")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .cancellationAction) {
                     SheetOnlyDismissButton()
                 }
             }
@@ -5486,7 +5785,7 @@ struct BojiTrainingVolumeSheet: View {
             if initialFocus == .sets { metric = .sets }
         }
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
         }
@@ -5845,7 +6144,7 @@ struct BojiTrainingTrendSheet: View {
         .navigationTitle("训练趋势")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
         }
@@ -6124,7 +6423,7 @@ struct BojiTrainingMuscleSheet: View {
         .navigationTitle("肌群分布")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
         }
@@ -6490,7 +6789,7 @@ struct BojiTrainingPRSheet: View {
         .navigationTitle("动作进步")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
         }
@@ -6551,7 +6850,7 @@ struct BojiDietCaloriesSheet: View {
         .navigationTitle("热量明细")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
         }
@@ -6597,7 +6896,7 @@ struct BojiDietMacrosSheet: View {
         .navigationTitle("营养素配比明细")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
         }
@@ -6639,7 +6938,7 @@ struct BojiDietMealsSheet: View {
         .navigationTitle("今日餐次记录")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
         }
@@ -6933,7 +7232,7 @@ struct BojiBodyCircumferenceSheet: View {
         .navigationTitle("体脂率与腰围")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
         }
@@ -7730,7 +8029,7 @@ struct BojiHealthMetricDetailSheet: View {
         .background(Color.appBackground.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
         }
@@ -8014,7 +8313,7 @@ struct BojiVO2MaxDetailSheet: View {
         .background(Color.appBackground.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
+            ToolbarItem(placement: .cancellationAction) {
                 SheetOnlyDismissButton()
             }
         }
@@ -8480,7 +8779,7 @@ struct BojiNutrientDetailSheet: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 76)
+            .padding(.bottom, 24)
         }
         .background(Color.appBackground.ignoresSafeArea())
         .navigationTitle(metric.title)
@@ -8507,26 +8806,6 @@ struct BojiNutrientDetailSheet: View {
                 }
                 .buttonStyle(.bojiTap)
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            HStack {
-                Spacer()
-                Button {
-                    BojiHaptics.light()
-                    onRecordMeal("照片")
-                } label: {
-                    Label("记一餐", systemImage: "plus")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 13)
-                        .foregroundStyle(BojiColor.invertedInk)
-                        .background(BojiColor.inkPrimary, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                Spacer()
-            }
-            .padding(.bottom, 10)
         }
         .sheet(isPresented: $showDatePicker) {
             NavigationStack {

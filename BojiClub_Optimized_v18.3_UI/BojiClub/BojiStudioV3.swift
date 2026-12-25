@@ -89,6 +89,7 @@ struct BojiStudioRoot: View {
             },
             namespace: workoutNamespace,
             showsMealBar: tab == .records && recordsCategory == "饮食" && BojiRedesign194.enabled,
+            mealDate: recordsDate,
             onRecordMeal: { mode in onRecordMeal(mode, recordsDate) }
         ))
         .sheet(isPresented: $showAccount) { AccountSettings132() }
@@ -145,6 +146,7 @@ struct BojiStudioRoot: View {
             ClubPlanHub(
                 selectedDate: $selectedDate,
                 openWorkout: onOpenWorkout,
+                overnightResume: activeWorkout.flatMap { $0.dateKey == ClubDates.key(Date()) ? nil : onResumeWorkout },
                 embeddedInShell: true,
                 scrollAnchor: trainingScrollAnchor,
                 calendarExpanded: calendarExpanded
@@ -209,12 +211,15 @@ private struct BojiTrainingCapsuleHost: ViewModifier {
     var namespace: Namespace.ID? = nil
     /// v18：饮食页的「按住说话记一餐」也放进这个附件位（优先级最低：训练 / 跑步 / 有氧胶囊在时让位给它们）。
     var showsMealBar: Bool = false
+    var mealDate: Date = Date()
     var onRecordMeal: (String) -> Void = { _ in }
+    @EnvironmentObject private var store: AppStore
     @AppStorage("training.capsule.hiddenSessionID") private var hiddenSessionID = ""
     /// #20：户外/室内跑步收起驾驶舱后，和力量训练一样在底部 Tab 栏上方显示胶囊，不再是顶部横幅。
     /// 只订阅 phase / cockpitMinimized 两个低频字段，避免每秒的跑步数据带着整个 Tab 重算。
     @State private var runCapsuleVisible = false
     @State private var cardioCapsuleVisible = false
+    @State private var showAccessoryWaterSheet = false
 
     private func refreshRunCapsule() {
         // @Published 在 willSet 时发事件，放到下一轮读才是新值。
@@ -241,10 +246,13 @@ private struct BojiTrainingCapsuleHost: ViewModifier {
     private var mealAccessory: some View {
         BojiMealCapsule195(
             inAccessory: true,
+            date: mealDate,
             onText: { onRecordMeal("文字") },
             onCamera: { onRecordMeal("照片") },
-            onVoice: { text in onRecordMeal(text.isEmpty ? "语音" : "语音:" + text) }
+            onVoice: { text in onRecordMeal(text.isEmpty ? "语音" : "语音:" + text) },
+            onOpenWater: { showAccessoryWaterSheet = true }
         )
+        .environmentObject(store)
     }
 
     private var visibleSnapshot: ActiveWorkoutSnapshot? {
@@ -262,6 +270,24 @@ private struct BojiTrainingCapsuleHost: ViewModifier {
             .onReceive(BojiRunEngine.shared.$cockpitMinimized) { _ in refreshRunCapsule() }
             .onReceive(BojiCardioEngine.shared.$phase) { _ in refreshCardioCapsule() }
             .onReceive(BojiCardioEngine.shared.$cockpitMinimized) { _ in refreshCardioCapsule() }
+            .sheet(isPresented: $showAccessoryWaterSheet) {
+                if let owner = store.editingAccountID {
+                    NavigationStack {
+                        WaterDay218(owner: owner, date: mealDate)
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("关闭") { showAccessoryWaterSheet = false }
+                                }
+                            }
+                    }
+                    .environmentObject(store)
+                    .environment(\.clubEmbeddedNavigation132, false)
+                    .environment(\.clubPushed132, false)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                }
+            }
     }
 
     @ViewBuilder
@@ -489,7 +515,7 @@ struct BojiCardioFloatingCapsule: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.orange)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(engine.isPaused ? "\(engine.machine.title)已暂停" : "\(engine.machine.title)进行中")
+                        Text(engine.isPaused ? "\(engine.displayTitle)已暂停" : "\(engine.displayTitle)进行中")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                         Text("\(BojiCardioMath.clockLabel(seconds: engine.elapsedSeconds))  \(Int(engine.displayCalories.rounded())) 千卡")
@@ -1273,7 +1299,8 @@ struct BojiStudioHome: View {
     }
 
     private var isTodayCompleted: Bool {
-        activeWorkout == nil && rawDayLog.isTrainingConfirmed
+        let activeHasUnstartedPlan = trainingLog.workoutSavedAt == nil && !trainingLog.exercises.isEmpty
+        return activeWorkout == nil && rawDayLog.isTrainingConfirmed && !activeHasUnstartedPlan
     }
 
     private var startTitle: String {
@@ -2586,6 +2613,8 @@ private struct WearableSummaryDot: View {
 
     private var airpodsPart: (text: String, ok: Bool, needsAction: Bool) {
         if airpods.authorizationDenied || airpods.linkState == .unauthorized { return ("耳机需权限", false, true) }
+        if airpods.isMotionHeadphoneConnected || airpods.isStreamingHeadMotion { return ("耳机已连接", true, false) }
+        if airpods.isHeadphoneRouteActive && airpods.hasConfirmedNonMotionHeadphone { return ("普通耳机", false, false) }
         if airpods.isHeadphoneRouteActive { return ("耳机已连接", true, false) }
         return ("耳机未连接", false, false)
     }
@@ -2641,6 +2670,7 @@ struct BojiStudioMe: View {
 
     @State private var showIdentityEditor = false
     @State private var showWeightSheet = false
+    @AppStorage(BojiExternalWorkouts.autoImportEnabledKey) private var autoImportExternalWorkouts = false
     @State private var showMembership = false
     @State private var mePath: [MeRoute] = []
     /// BUILD194：入口（墙上的奖牌架 / 更衣柜）放大成整页。
@@ -2659,65 +2689,34 @@ struct BojiStudioMe: View {
         return max(1, BojiCompanionMilestone.inclusiveDays(from: start, to: Date()))
     }
 
-    private var totalWorkoutDays: Int { store.derived.trainedDayKeys.count }
-
     private var nutritionTarget: NutritionTarget {
         store.reportNutritionTarget(on: Date()) ?? NutritionTarget.estimate(profile)
     }
 
     var body: some View {
         NavigationStack(path: $mePath) {
-            // 方案 A：不放「我的」大标题（底部 Tab 已经写着「我的」），右上角只浮一枚玻璃胶囊：编辑 + 设置。
-            // BUILD212d：顶栏不再有底色 / 材质 / 发丝线，下滑时不会冒出一条栏；列表内容直接从胶囊下面滚过，
-            // 只在状态栏下沿留一道很淡的渐隐，免得文字和时间、电量叠在一起。
+            // BUILD216 #12：头像与昵称点击直接编辑、身高回归数据栏可点编辑，右上角只保留一枚极简圆形「设置」按钮。
             ZStack(alignment: .top) {
             BojiMeTopBar {
-                HStack(spacing: 0) {
-                    Menu {
-                        Button {
-                            BojiHaptics.tick()
-                            showIdentityEditor = true
-                        } label: {
-                            Label("头像与昵称", systemImage: "person.crop.circle")
-                        }
-                        Button {
-                            BojiHaptics.tick()
-                            statEditorKind = .height
-                        } label: {
-                            Label("身高", systemImage: "ruler")
-                        }
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(BojiColor.textPrimary)
-                            .frame(width: 46, height: 40)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("编辑资料")
-                    .accessibilityIdentifier("me_edit_menu")
-
-                    NavigationLink {
-                        BojiMoreSettingsHub(onAccount: onAccount, onMeals: onMeals)
-                            .clubPushDestination132()
-                            .toolbar(.hidden, for: .tabBar)
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(BojiColor.textPrimary)
-                            .frame(width: 46, height: 40)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.bojiTap)
-                    .accessibilityLabel("设置")
+                NavigationLink {
+                    BojiMoreSettingsHub(onAccount: onAccount, onMeals: onMeals)
+                        .clubPushDestination132()
+                        .toolbar(.hidden, for: .tabBar)
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .frame(width: 40, height: 40)
+                        .bojiControlGlass(in: Circle(), interactive: true)
+                        .contentShape(Circle())
                 }
-                .padding(.horizontal, 3)
-                .bojiControlGlass(in: Capsule(), interactive: true)
+                .buttonStyle(.bojiTap)
+                .accessibilityLabel("设置")
             }
             .zIndex(1)
             List {
                 // 1. 身份区（方案 A）：不放卡片，直接放在页面底色上，居中排版，零分割线。
-                //    头像 88 → 昵称 24 → 训练目标玻璃胶囊 → 三项数据（累计训练 / 体重 / 今日预算）。
-                //    身高几乎不变，挪进右上角「编辑」菜单；累计训练从灰色小字里提出来做成数据。
+                //    头像 88 → 昵称 24（点按编辑头像与昵称）→ 训练目标玻璃胶囊 → 三项数据（身高 / 体重 / 今日预算，均可直接点按编辑）。
                 Section {
                     VStack(spacing: 0) {
                         Button {
@@ -2767,8 +2766,9 @@ struct BojiStudioMe: View {
                             HStack(spacing: 5) {
                                 Text(profile.normalizedGoal)
                                     .foregroundStyle(BojiColor.textPrimary)
-                                Text("·")
-                                    .foregroundStyle(BojiColor.textTertiary)
+                                Rectangle()
+                                    .fill(BojiColor.outline)
+                                    .frame(width: 1, height: 10)
                                 Text(goalDirectionShortLabel)
                                     .foregroundStyle(BojiColor.textSecondary)
                                 Image(systemName: "chevron.up.chevron.down")
@@ -2788,10 +2788,19 @@ struct BojiStudioMe: View {
                         .accessibilityLabel("训练目标：\(profile.normalizedGoal)，\(goalDirectionShortLabel)")
                         .accessibilityIdentifier("me_stat_goal")
 
-                        // 三项数据：居中一排，无分割线；数字在上、标签在下（字号比初稿再收一档）
+                        // 三项数据：居中一排，无分割线；数字在上、标签在下（身高 / 体重 / 今日预算均可直接轻点修改）
                         HStack(alignment: .top, spacing: 0) {
-                            meHeroStat(value: "\(totalWorkoutDays)", unit: "天", label: "累计训练")
-                                .accessibilityIdentifier("me_stat_workouts")
+                            let heightCm = profile.height
+                            meHeroStat(
+                                value: heightCm > 0 ? "\(Int(heightCm.rounded()))" : "—",
+                                unit: "cm",
+                                label: "身高"
+                            ) {
+                                statEditorKind = .height
+                            }
+                            .accessibilityLabel(heightCm > 0 ? "身高 \(Int(heightCm.rounded())) 厘米" : "身高未填写")
+                            .accessibilityHint("轻点修改身高")
+                            .accessibilityIdentifier("me_stat_height")
 
                             let currentW = store.effectiveWeightKilograms() ?? profile.weight
                             meHeroStat(
@@ -2878,17 +2887,17 @@ struct BojiStudioMe: View {
                     healthRow
                 }
 
-                // 4. 偏好与账户管理（先导航行、后动作行：同一组内 chevron 不交替出现）
+                // 4. 偏好与账户管理（通知已统一收归右上角「设置」，避免重复入口）
                 Section {
                     meLink(.theme, symbol: "rectangle.stack", title: "首页舞台")
                         .clubSettingsRowDivider()
-                    meLink(.preferences, symbol: "bell.badge", title: "通知")
-                        .clubSettingsRowDivider()
                     meLink(.sync, symbol: "icloud", title: "同步") {
-                        Text(store.syncStatus.label)
-                            .font(.system(size: ListMetrics.trailingFontSize))
-                            .foregroundStyle(BojiColor.textSecondary)
-                            .lineLimit(1)
+                        CloudSyncStatusView(monitor: store.syncStatusMonitor) { status in
+                            Text(status.label)
+                                .font(.system(size: ListMetrics.trailingFontSize))
+                                .foregroundStyle(BojiColor.textSecondary)
+                                .lineLimit(1)
+                        }
                     }
                     .clubSettingsRowDivider()
                     membershipRow
@@ -2928,6 +2937,10 @@ struct BojiStudioMe: View {
                         .toolbar(.hidden, for: .tabBar)
                 case .wearables:
                     BojiWearablesHubView()
+                        .clubPushDestination132()
+                        .toolbar(.hidden, for: .tabBar)
+                case .health:
+                    HealthConnectionsView(date: Date(), embeddedInNavigation: true)
                         .clubPushDestination132()
                         .toolbar(.hidden, for: .tabBar)
                 case .theme:
@@ -2976,7 +2989,7 @@ struct BojiStudioMe: View {
     // 导航统一走值路由，`navigationDestination` 在 List 上声明一次。
 
     private enum MeRoute: Hashable {
-        case clubAI, planPack, reports, reportSettings, wearables, theme, preferences, sync
+        case clubAI, planPack, reports, reportSettings, wearables, health, theme, preferences, sync
         // BUILD196（用户反馈）：成长季整个下线，不再有 .growthSeason 路由；俱乐部的 .club 也已删除。
     }
 
@@ -3002,25 +3015,14 @@ struct BojiStudioMe: View {
         .clubSettingsRowChrome()
     }
 
-    /// 穿戴设备状态：两个硬件合成一句话，避免一级页出现两行状态。
-    /// 具体计算放在 `WearableSummaryDot` 里——「我的」页本身不订阅手表 / 耳机服务。
+    /// BUILD216：点击「健康同步」直接进入「健康与运动同步」页，随时查看 Apple 健康运动、一键计入当日训练或配置自动计入。
     private var healthRow: some View {
         BojiMeListRow {
-            BojiHaptics.tick()
-            Task {
-                if health.enabled {
-                    if !health.writeWorkoutsEnabled {
-                        await health.setWorkoutWritingEnabled(true)
-                    }
-                    await health.refresh(Date(), force: true)
-                } else {
-                    await health.connect(on: Date())
-                }
-            }
+            mePath.append(MeRoute.health)
         } label: {
-            ClubAINavRow(symbol: "heart.text.square", title: "健康同步", showsChevron: false) {
+            ClubAINavRow(symbol: "heart.text.square", title: "健康同步", showsChevron: true) {
                 if health.enabled {
-                    BojiStatusDot(text: "已连接", color: BojiColor.emerald)
+                    BojiStatusDot(text: autoImportExternalWorkouts ? "自动计入已开" : "已连接", color: BojiColor.emerald)
                 } else {
                     Text("开启授权")
                         .font(.system(size: 13, weight: .semibold))
@@ -3032,7 +3034,7 @@ struct BojiStudioMe: View {
             }
         }
         .clubSettingsRowChrome()
-        .accessibilityHint(health.enabled ? "刷新健康数据" : "请求 Apple 健康授权")
+        .accessibilityHint("进入健康与外部运动导入设置")
     }
 
     private var membershipRow: some View {
@@ -3565,9 +3567,7 @@ private struct BojiHomeTilesEditorSheet: View {
             .navigationTitle("自定义首页卡片")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
-                }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
         }
         .presentationDetents([.medium, .large])

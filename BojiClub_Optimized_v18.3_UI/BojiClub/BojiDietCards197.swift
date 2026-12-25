@@ -46,6 +46,7 @@ enum BojiMealClock197 {
     }
 
     static func estimate(_ category: String, order: Int) -> Int {
+        let order = min(15, max(0, order))
         switch category {
         case "早餐": return 8 * 60 + order * 20
         case "午餐": return 12 * 60 + order * 20
@@ -70,7 +71,10 @@ enum BojiMealClock197 {
             let cat = category(meal.category)
             var minutes = 0
             var estimated = true
-            if let at = meal.loggedAt, cal.isDate(at, inSameDayAs: date) {
+            if let actual = meal.eatenMinute218, (0..<1440).contains(actual) {
+                minutes = actual
+                estimated = false
+            } else if let at = meal.loggedAt, cal.isDate(at, inSameDayAs: date) {
                 let m = minuteOfDay(at)
                 if window(cat).contains(m) { minutes = m; estimated = false }
             }
@@ -85,6 +89,39 @@ enum BojiMealClock197 {
         return out.enumerated()
             .sorted { $0.element.minutes != $1.element.minutes ? $0.element.minutes < $1.element.minutes : $0.offset < $1.offset }
             .map(\.element)
+    }
+}
+
+/// 保留旧版余额曲线的纯计算接口。虚线预测从不参与已吃热量和实际餐次。
+struct BojiBalanceModel197 {
+    struct Step { let category: String; let level: Double }
+    let intake: Double
+    let remaining: Double
+    let steps: [Step]
+    let ghosts: [Step]
+    let nowMinutes: Int?
+    let startMinutes: Int
+
+    static func make(meals: [Meal], budget: Double, date: Date, now: Date = Date()) -> Self {
+        let placed = BojiMealClock197.place(meals, on: date, now: now)
+        let minute = ClubDates.calendar.isDate(date, inSameDayAs: now) ? BojiMealClock197.minuteOfDay(now) : nil
+        var intake = 0.0
+        let steps = placed.map { p -> Step in
+            intake += p.kcal
+            return Step(category: p.category, level: budget - intake)
+        }
+        let remaining = budget - intake
+        var ghosts: [Step] = []
+        if let minute, remaining > 0 {
+            let future = ["早餐","午餐","晚餐"].filter { category in
+                !placed.contains { $0.category == category } && BojiMealClock197.estimate(category, order: 0) > minute
+            }
+            ghosts = future.enumerated().map { i, category in
+                Step(category: category, level: remaining * Double(future.count - i - 1) / Double(future.count))
+            }
+        }
+        return Self(intake: intake, remaining: remaining, steps: steps, ghosts: ghosts,
+                    nowMinutes: minute, startMinutes: max(0, min(360, (placed.first?.minutes ?? 390) - 30)))
     }
 }
 
@@ -215,16 +252,12 @@ struct BojiEnergyCard197: View {
 
         BojiDietCardShell198(embedded: embedded, padding: 18) {
             VStack(alignment: .leading, spacing: 15) {
-                // 顶栏：小图标 + 克制灰眉标 + 原生 Menu 快速切换目标胶囊
-                HStack(alignment: .center, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Text(isToday ? "今日热量" : "当日热量")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(BojiColor.textSecondary)
-                    }
-
-                    Spacer(minLength: 8)
-
+                // 顶栏：统一 BojiRecordCardHeader（语义色小图标 + 15pt 主标题）+ 原生 Menu 快速切换目标胶囊
+                BojiRecordCardHeader(
+                    title: isToday ? "今日热量" : "当日热量",
+                    symbol: "flame.fill",
+                    tint: over ? BojiDietLuminousPalette.over : Color.orange
+                ) {
                     goalMenuCapsule(l, isToday: isToday)
                 }
 
@@ -535,16 +568,12 @@ struct BojiNutritionPlate197: View {
         BojiDietCardShell198(embedded: embedded, padding: 0) {
             VStack(spacing: 0) {
                 if !embedded {
-                    // 极简眉标顶栏（小图标 + 与热量卡同一克制字重体系）
-                    HStack(alignment: .center, spacing: 8) {
-                        HStack(spacing: 6) {
-                            Text(averaged ? "日均营养素" : "营养素")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(BojiColor.textSecondary)
-                        }
-
-                        Spacer(minLength: 8)
-
+                    // 统一 BojiRecordCardHeader（与记录页所有卡片完全同款字号、字重与图标槽位）
+                    BojiRecordCardHeader(
+                        title: averaged ? "日均营养素" : "营养素",
+                        symbol: "chart.pie.fill",
+                        tint: BojiColor.macroProtein
+                    ) {
                         Text(mealsCount > 0 ? (averaged ? "近 \(mealsCount) 天日均" : "已记 \(mealsCount) 餐") : "未记录")
                             .font(.system(size: 13).monospacedDigit())
                             .foregroundStyle(BojiColor.textTertiary)

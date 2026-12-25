@@ -29,6 +29,7 @@ struct BojiAppleWatchPage196: View {
     @State private var confirmReset: BojiSenseExerciseStats?
     @State private var showWatchInstallGuide = false
     @State private var showHealthConnectGuide = false
+    @AppStorage(BojiExternalWorkouts.autoImportEnabledKey) private var autoImportExternalWorkouts = false
 
     private var connected: Bool { watchSync.isPaired && watchSync.isWatchAppInstalled }
 
@@ -79,6 +80,16 @@ struct BojiAppleWatchPage196: View {
                         BojiHaptics.success()
                         watchSync.syncPlan(from: store, on: Date())
                         BojiToastCenter.shared.show("已同步到手表", detail: "\(watchSync.syncedExerciseCount) 个动作")
+                    }
+                    AppListHairline()
+                    ClubListNavRow(
+                        symbol: "figure.outdoor.cycle",
+                        title: "导入 Apple 健康其他运动",
+                        statusText: autoImportExternalWorkouts ? "自动计入已开" : "骑行、徒步等"
+                    ) {
+                        HealthConnectionsView(date: Date(), embeddedInNavigation: true)
+                            .clubPushDestination132()
+                            .toolbar(.hidden, for: .tabBar)
                     }
                 }
 

@@ -57,7 +57,12 @@ enum BojiColor {
     static let divider = adaptive(UIColor.black.withAlphaComponent(0.045), UIColor.white.withAlphaComponent(0.10))
     static let outline = adaptive(UIColor.black.withAlphaComponent(0.055), UIColor.white.withAlphaComponent(0.14))
     static let coverSand = adaptive(rgb(201, 184, 164), rgb(107, 95, 82))
-    static let timerAccent = adaptive(rgb(184, 122, 16), rgb(242, 184, 75))
+    /// 品牌 Logo 钢雾蓝计时强调色（取色自 AppIcon 原色相 215°：浅色 #4B6D9B 对比度 5.3:1，深色 #8FAED6 对比度 8.9:1）。
+    static let timerAccent = adaptive(rgb(75, 109, 155), rgb(143, 174, 214))
+    /// 品牌 Logo 浅冰雾蓝（原图像素 #879CBA / #B8CCE6），用于计时进度底光与呼吸光晕。
+    static let timerAccentSoft = adaptive(rgb(135, 156, 186), rgb(184, 204, 230))
+    /// 暖琥珀提示色（专用于异常警告、连续打卡徽章与审核等待，与蓝色计时体系解耦）。
+    static let warningAmber = adaptive(rgb(184, 122, 16), rgb(242, 184, 75))
     static let brandAccent = ClubBrand.accent
     static let accentBrand = ClubBrand.accent
     static let aiViolet = adaptive(rgb(138, 121, 200), rgb(185, 167, 240))
@@ -92,6 +97,13 @@ enum BojiColor {
     static let macroProtein = adaptive(rgb(224, 96, 72), rgb(246, 124, 104))
     static let macroCarbs = adaptive(rgb(214, 152, 40), rgb(246, 190, 80))
     static let macroFat = adaptive(rgb(84, 120, 210), rgb(128, 156, 246))
+    /// 饮水语义色：浅色清透海蓝、暗色明朗冰蓝，替代原生刺眼 `.blue`。
+    static let water = adaptive(rgb(30, 144, 224), rgb(90, 194, 248))
+    /// 薄肌俱乐部 AppIcon / Logo 官方四阶冷灰蓝品牌色（与 BojiLogoAssembly 100% 同步）。
+    static let logoCap = adaptive(rgb(66, 72, 82), rgb(219, 227, 240))
+    static let logoRibbon = adaptive(rgb(121, 148, 184), rgb(115, 156, 204))
+    static let logoBowl = adaptive(rgb(180, 198, 224), rgb(148, 179, 219))
+    static let logoStem = adaptive(rgb(212, 216, 223), rgb(117, 128, 145))
 
     // 训练质量评价色：必须配文字，不单独表意。
     static let qualityGood = adaptive(rgb(198, 232, 206), rgb(45, 74, 52))
@@ -544,6 +556,23 @@ enum BojiHaptics {
             notify(.success, force: true)
         }
     }
+    /// 饮水落杯双节拍触感：普通记水「清脆轻落 + 85ms 柔和余波」；刚好达标时升级为三连庆祝震动。
+    static func waterDrop(reachedGoal: Bool = false) {
+        if reachedGoal {
+            fire(mediumGen, 0.78, force: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.065) {
+                fire(lightGen, 0.85, force: true)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.135) {
+                notify(.success, force: true)
+            }
+        } else {
+            fire(mediumGen, 0.78, force: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.085) {
+                fire(softGen, 0.62, force: true)
+            }
+        }
+    }
 
     // 常用别名映射
     /// 分段控件、开关、选项切换。BUILD180：原来用系统 selectionChanged（最弱的一档），
@@ -818,7 +847,7 @@ struct BojiStatusBanner: View {
     let icon: String
     let title: String
     var detail: String? = nil
-    var tint: Color = BojiColor.timerAccent
+    var tint: Color = BojiColor.warningAmber
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
 
@@ -1295,10 +1324,7 @@ struct ClubContextualInsightStrip: View {
                     .stroke(event.kind.accentColor.opacity(0.32), lineWidth: 0.8)
             }
             .sheet(isPresented: $showShift) {
-                NavigationStack {
-                    ShiftScheduleView()
-                        .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton() } }
-                }
+                ShiftScheduleView()
             }
         }
     }

@@ -196,6 +196,8 @@ struct BojiReportMasthead: View {
     let health: HealthDay?
     let createdAt: Date?
     let readingMinutes: Int
+    var waterGoal: Int = 0
+    var eatingSlot: EatingSlot218? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var swept = false
@@ -282,6 +284,11 @@ struct BojiReportMasthead: View {
                 expenditureLine(expenditure)
             }
 
+            let waterTotal = log.diet218?.total ?? 0
+            if waterTotal > 0 || eatingSlot != nil {
+                dietHydrationLine(waterTotal: waterTotal)
+            }
+
             HStack(spacing: 6) {
                 Image(systemName: "book.closed")
                     .font(.system(size: 11, weight: .semibold))
@@ -351,6 +358,36 @@ struct BojiReportMasthead: View {
                 Text(info.0)
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundStyle(info.1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func dietHydrationLine(waterTotal: Int) -> some View {
+        let reached = waterGoal > 0 && waterTotal >= waterGoal
+        return HStack(spacing: 10) {
+            if waterTotal > 0 {
+                HStack(spacing: 5) {
+                    Image(systemName: "drop.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(reached ? BojiColor.emerald : BojiColor.water)
+                    Text("饮水 \(waterTotal) ml" + (waterGoal > 0 ? " / \(waterGoal)" : ""))
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .foregroundStyle(BojiColor.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if let eatingSlot {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(BojiColor.macroProtein)
+                    Text("\(eatingSlot.ratioTag ?? "计划") \(eatingSlot.label)")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .foregroundStyle(BojiColor.textSecondary)
+                        .lineLimit(1)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -438,6 +475,7 @@ struct BojiReportChapterReader: View {
     let chapters: [BojiReportChapterItem]
     var emphasis: [String] = []
     var glossary: [AIReportTerm]? = nil
+    var onSectionSwitch: (() -> Void)? = nil
 
     @State private var index = 0
     @State private var forward = true
@@ -494,17 +532,22 @@ struct BojiReportChapterReader: View {
                     .onEnded { value in
                         let dx = value.translation.width
                         guard abs(dx) > 60, abs(dx) > abs(value.translation.height) * 1.6 else { return }
-                        select(dx < 0 ? safe + 1 : safe - 1)
+                        select(dx < 0 ? safe + 1 : safe - 1, scrollToTop: true)
                     }
             )
         }
     }
 
-    private func select(_ next: Int) {
+    private func select(_ next: Int, scrollToTop: Bool = false) {
         guard chapters.indices.contains(next), next != index else { return }
         BojiHaptics.selection()
         forward = next > index
         withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.86)) { index = next }
+        if scrollToTop, let onSectionSwitch {
+            DispatchQueue.main.async {
+                onSectionSwitch()
+            }
+        }
     }
 
     private func tabs(selected: Int) -> some View {
@@ -551,7 +594,7 @@ struct BojiReportChapterReader: View {
             if chapters.indices.contains(selected + 1) {
                 let next = chapters[selected + 1]
                 Button {
-                    select(selected + 1)
+                    select(selected + 1, scrollToTop: true)
                 } label: {
                     HStack(spacing: 5) {
                         Text("下一节  " + next.title)
@@ -566,7 +609,7 @@ struct BojiReportChapterReader: View {
                 .buttonStyle(.bojiTap)
             } else if chapters.count > 1 {
                 Button {
-                    select(0)
+                    select(0, scrollToTop: true)
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.counterclockwise").font(.system(size: 12, weight: .bold))
@@ -891,6 +934,32 @@ struct BojiWeeklyMasthead: View {
                 BojiReportMetricTile(symbol: "fork.knife", label: "饮食达标", value: metrics.dietHitRate > 0 ? "\(Int((metrics.dietHitRate * 100).rounded()))" : "—",
                                      unit: metrics.dietHitRate > 0 ? "%" : "", progress: metrics.dietHitRate > 0 ? metrics.dietHitRate : nil,
                                      tint: BojiColor.macroCarbs)
+            }
+            let dietSchedule218 = DietSchedule218(store.state.days)
+            let weekWaterTotals = days.map { store.log(for: $0).diet218?.total ?? 0 }.filter { $0 > 0 }
+            let weekWaterMet = days.filter { day in
+                let total = store.log(for: day).diet218?.total ?? 0
+                let goal = dietSchedule218.plan(day).goal
+                return goal > 0 && total >= goal
+            }.count
+            if !weekWaterTotals.isEmpty {
+                let avgWater = weekWaterTotals.reduce(0, +) / weekWaterTotals.count
+                HStack(spacing: 8) {
+                    Image(systemName: "drop.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(BojiColor.water)
+                    Text("本周饮水已记 \(weekWaterTotals.count) 天，日均 \(avgWater) ml")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .foregroundStyle(BojiColor.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if weekWaterMet > 0 {
+                        Text("达标 \(weekWaterMet) 天")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(BojiColor.emerald)
+                    }
+                }
+                .accessibilityElement(children: .combine)
             }
             HStack(spacing: 6) {
                 Image(systemName: "book.closed")

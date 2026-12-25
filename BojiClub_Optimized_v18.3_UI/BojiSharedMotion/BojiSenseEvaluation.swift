@@ -518,8 +518,12 @@ enum BojiSenseEvaluator {
             let span = max(1e-9, b.t - a.t)
             let k = max(0, min(1, (t - a.t) / span))
             func mix(_ x: Double, _ y: Double) -> Double { x + (y - x) * k }
+            let ux = (a.ux != nil && b.ux != nil) ? mix(a.ux!, b.ux!) : nil
+            let uy = (a.uy != nil && b.uy != nil) ? mix(a.uy!, b.uy!) : nil
+            let uz = (a.uz != nil && b.uz != nil) ? mix(a.uz!, b.uz!) : nil
             out.append(BojiSenseMotionSample(t: t, ax: mix(a.ax, b.ax), ay: mix(a.ay, b.ay), az: mix(a.az, b.az),
-                                             gx: mix(a.gx, b.gx), gy: mix(a.gy, b.gy), gz: mix(a.gz, b.gz)))
+                                             gx: mix(a.gx, b.gx), gy: mix(a.gy, b.gy), gz: mix(a.gz, b.gz),
+                                             ux: ux, uy: uy, uz: uz))
             t += step
         }
         return out

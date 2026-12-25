@@ -8,6 +8,7 @@ struct RecordRepairView: View {
     @State private var exportURL: URL?
     @State private var feedback: String?
     @State private var busy = false
+    @State private var retryingPhotos = false
     @State private var confirmLocal = false
     @State private var confirmCloud = false
     @State private var deleting: PhotoSyncIssue?
@@ -24,7 +25,18 @@ struct RecordRepairView: View {
                         Text("可读取日志 \(recovery.readableEntries) 条  无法读取 \(recovery.unreadableEntries) 条").font(.caption)
                         Button("先导出原文件") { perform { exportURL = try store.exportRecoveryFiles(); feedback = "包含个人记录，请保存到你信任的位置。这个文件用于排查恢复，不能作为普通月度备份导入。" } }.buttonStyle(ClubActionButtonStyle(kind: .row))
                         if let exportURL { ShareLink("保存恢复文件", item: exportURL).buttonStyle(ClubActionButtonStyle(kind: .row)) }
-                        Button("重新读取本机记录") { feedback = store.retryLocalRecords() ? "本机记录已恢复。" : store.takeMessage() }.buttonStyle(ClubActionButtonStyle(kind: .row))
+                        Button("重新读取本机记录") {
+                            if store.retryLocalRecords() {
+                                BojiHaptics.success()
+                                BojiToastCenter.shared.show("本机记录已恢复")
+                                feedback = "本机记录已恢复。"
+                                if store.photoSyncIssues.isEmpty && store.mediaCleanupNotice == nil {
+                                    dismiss()
+                                }
+                            } else {
+                                feedback = store.takeMessage()
+                            }
+                        }.buttonStyle(ClubActionButtonStyle(kind: .row))
                         if recovery.snapshotReadable { Button("恢复已整理的可读内容") { confirmLocal = true }.buttonStyle(ClubActionButtonStyle(kind: .row)) }
                         Button("使用云端副本恢复") { confirmCloud = true }.buttonStyle(ClubActionButtonStyle(kind: .row))
                         Text("恢复前会另存原文件副本。无法读取或尚未同步的修改可能不在恢复结果中，请先备份再选择。").font(.caption).foregroundStyle(.secondary)
@@ -37,21 +49,47 @@ struct RecordRepairView: View {
                     }
                 }
                 Section("照片同步") {
-                    Text("训练、饮食文字和体重与照片分别同步。个别照片失败时，其他记录继续保存。").font(.subheadline)
-                    if store.photoSyncIssues.isEmpty { Text("目前没有需要处理的照片。") }
-                    else {
-                        Button("重试待处理照片") {
+                    Text("饮食文字、热量和训练记录均已安全保存在本机；仅以下餐食图片尚未传完。").font(.subheadline).foregroundStyle(BojiColor.textSecondary)
+                    if store.photoSyncIssues.isEmpty {
+                        Label("所有照片已同步完成", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(BojiSemantic.success)
+                    } else {
+                        Button {
+                            BojiHaptics.light()
+                            retryingPhotos = true
                             let queuedNow = store.retryPhotos()
-                            feedback = queuedNow ? "已开始重试照片同步。" : "当前正在同步，本轮结束后会自动重试照片。"
-                        }.buttonStyle(ClubActionButtonStyle(kind: .row))
-                        ForEach(store.photoSyncIssues) { issue in
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("\(issue.dateKey)  \(issue.mealName)").bojiFont(.cardTitle).foregroundStyle(BojiColor.textPrimary)
-                                Text(issue.detail).font(.caption).foregroundStyle(.secondary)
-                                HStack {
-                                    Button("重新选图") { replacing = issue; selection = nil; showPhotoPicker = true }.buttonStyle(SecondaryButton())
-                                    Button("移除照片", role: .destructive) { deleting = issue }.buttonStyle(DestructiveButton())
+                            feedback = queuedNow ? "已开始重新上传照片，完成后会自动消失。" : "当前正在同步，本轮结束后会自动重传照片。"
+                        } label: {
+                            let uploading = retryingPhotos || (store.mediaSyncMessage?.contains("分开同步") == true)
+                            if uploading {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small).tint(BojiColor.invertedInk)
+                                    Text("正在重新上传…")
                                 }
+                            } else {
+                                Label("立即重新上传（\(store.photoSyncIssues.count) 张）", systemImage: "arrow.clockwise")
+                            }
+                        }
+                        .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .regular, fillsWidth: true))
+                        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+
+                        ForEach(store.photoSyncIssues) { issue in
+                            let isNetworkGlitch = issue.detail.contains("响应较慢") || issue.detail.contains("网络") || issue.detail.contains("稍后") || issue.detail.contains("超时")
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("\(issue.dateKey)  \(issue.mealName)")
+                                    .bojiFont(.cardTitle)
+                                    .foregroundStyle(BojiColor.textPrimary)
+                                Text(isNetworkGlitch ? "\(issue.detail)（点上方「立即重新上传」即可，无需删图）" : issue.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(BojiColor.textSecondary)
+                                HStack(spacing: 12) {
+                                    Button("重新选图") { replacing = issue; selection = nil; showPhotoPicker = true }
+                                        .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .small, fillsWidth: true))
+                                    Button("仅移除照片", role: .destructive) { deleting = issue }
+                                        .buttonStyle(BojiCanonicalButtonStyle(kind: .destructive, size: .small, fillsWidth: true))
+                                }
+                                .padding(.top, 2)
                             }.padding(.vertical, BojiSpace.tight)
                         }
                     }
@@ -60,9 +98,29 @@ struct RecordRepairView: View {
                 if let feedback { Section { Text(feedback).font(.subheadline).textSelection(.enabled) } }
             }.clubListSurface().disabled(busy || !ownsAccount)
                 .navigationTitle("记录与照片修复").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { DismissButton().disabled(busy) } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton().disabled(busy) } }
                 .onAppear { owner = store.editingAccountID }
                 .bojiOnChange(of: store.editingAccountID) { _, id in if id != owner { dismiss() } }
+                .bojiOnChange(of: store.mediaSyncMessage) { _, msg in
+                    if retryingPhotos && (msg == nil || msg?.contains("分开同步") != true) {
+                        retryingPhotos = false
+                    }
+                }
+                .task(id: retryingPhotos) {
+                    guard retryingPhotos else { return }
+                    try? await Task.sleep(for: .seconds(5))
+                    if !Task.isCancelled && store.mediaSyncMessage?.contains("分开同步") != true {
+                        retryingPhotos = false
+                    }
+                }
+                .bojiOnChange(of: store.photoSyncIssues.count) { oldCount, newCount in
+                    retryingPhotos = false
+                    if oldCount > 0 && newCount == 0 && store.localRecovery == nil && store.mediaCleanupNotice == nil {
+                        BojiHaptics.success()
+                        BojiToastCenter.shared.show("餐食照片已同步完成")
+                        dismiss()
+                    }
+                }
                 .confirmationDialog("恢复可读内容？", isPresented: $confirmLocal, titleVisibility: .visible) {
                     Button("备份原文件并恢复") { perform { try store.restoreReadableRecords(); feedback = "可读取内容已恢复，请核对最近的记录。" } }
                 } message: { Text("无法读取条目中的修改可能缺失。原文件会另存为恢复副本。") }

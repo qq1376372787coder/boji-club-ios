@@ -199,8 +199,8 @@ struct BojiObservationHubView: View {
             switch today.state {
             case .done: return "今天的日报已写好"
             case .generating: return "正在写今天的日报…"
-            case .scheduled(let hour): return "今晚 \(String(format: "%02d:00", hour)) 写日报"
-            case .ready: return automation.settings.dailyEnabled ? "今晚 \(String(format: "%02d:00", automation.settings.dailyHour)) 写日报" : "今天的日报可以生成了"
+            case .scheduled(let hour): return "\(ClubAutomationSettings.label215(hour)) 写日报"
+            case .ready: return automation.settings.dailyEnabled ? "\(automation.settings.timeText215) 写日报" : "今天的日报可以生成了"
             case .failed: return "今天的日报没写成，可以重试"
             case .insufficient: return "今天的记录还不够写日报"
             case .consentOff: return "云端分析没开，日报暂停"
@@ -293,9 +293,7 @@ struct BojiObservationHubView: View {
 
     private var weeklyLine: some View {
         let endKey = ClubDates.key(week.end)
-        let owner = store.editingAccountID ?? 0
-        let id = owner > 0 ? ClubAutomaticReports.jobID(owner: owner, mode: "weekly", key: endKey) : nil
-        let job = id.flatMap { ai.job($0) }
+        let job = BojiReportDiscovery.bestWeeklyJob(for: endKey, ai: ai, store: store)
         let days = WeeklyReportWindow.days(in: week.start, end: week.end)
         let deleted = Set(store.state.deletedAIJobIDs ?? [])
         let dayScores: [Int?] = days.map { day in
@@ -308,11 +306,12 @@ struct BojiObservationHubView: View {
         let stateText: String = {
             if let job, job.status == "succeeded" { return "" }
             if let job, !job.isTerminal { return "正在生成…" }
+            if let job, ["failed", "expired", "rejected"].contains(job.status) { return "未完成，点开重试" }
             if !weekHasEnoughRecords { return "记录不足，不生成" }
             return "周一 \(String(format: "%02d:00", automation.settings.weeklyHour)) 生成"
         }()
         return NavigationLink {
-            WeeklyReportPage(weekEndingKey: endKey, jobID: id)
+            WeeklyReportPage(weekEndingKey: endKey)
                 .modifier(ZoomNavigationModifier(id: "weekly-\(endKey)", namespace: reportNS))
         } label: {
             VStack(alignment: .leading, spacing: 10) {
@@ -423,7 +422,7 @@ struct BojiObservationHubView: View {
             let input = try ai.reportInput(
                 date: card.date,
                 log: log,
-                nutritionTarget: store.reportNutritionTarget(on: card.date),
+                dietSchedule218: DietSchedule218(store.state.days), nutritionTarget: store.reportNutritionTarget(on: card.date),
                 weightHistory: store.manualReportWeightPoints(through: card.date),
                 goalContext: ClubAIContext.make(state: store.state, start: card.date, end: card.date),
                 recentDays: recentReportDays(store: store, before: card.date),
@@ -473,7 +472,7 @@ struct B183CompactDailyCard: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             case .scheduled(let hour):
-                Text("\(String(format: "%02d:00", hour)) 生成")
+                Text("\(ClubAutomationSettings.label215(hour)) 生成")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(BojiColor.textSecondary)
             case .generating:
@@ -1137,13 +1136,16 @@ struct ClubAIGenerationSettingsView: View {
                                     .font(.system(size: ListMetrics.titleFontSize))
                                     .foregroundStyle(BojiColor.textPrimary)
                                 Spacer()
-                                Picker("时间", selection: settingBinding(\.dailyHour)) {
-                                    ForEach(Array(18...23), id: \.self) { value in
-                                        Text(String(format: "%02d:00", value)).tag(value)
+                                Picker("生成时间", selection: settingBinding(\.dailyChoice215)) {
+                                    ForEach(ClubAutomationSettings.choices215, id: \.self) { value in
+                                        Text(ClubAutomationSettings.label215(value)).tag(value)
                                     }
                                 }
                                 .pickerStyle(.menu)
                                 .disabled(!ai.routingConsentGranted)
+                            }
+                            if automation.settings.dayShift215 == 1 {
+                                Text("次日按昨天已同步的记录生成，归入昨天。迟到的记录可在日报中重新生成。").font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -1252,10 +1254,10 @@ struct ClubAIGenerationSettingsView: View {
             s.quietStart < s.quietEnd ? (s.quietStart..<s.quietEnd).contains(hour) : (hour >= s.quietStart || hour < s.quietEnd)
         }
         if s.dailyEnabled, inQuiet(s.dailyHour) {
-            return "\(String(format: "%02d:00", s.dailyHour)) 在免打扰时段（\(String(format: "%02d:00", s.quietStart))–\(String(format: "%02d:00", s.quietEnd))）内：定时日报在设定钟点后 3 小时内生成会照常推送；超时后补写的报告会延至 \(String(format: "%02d:00", s.quietEnd)) 通知。"
+            return "\(String(format: "%02d:00", s.dailyHour)) 在免打扰时段（\(String(format: "%02d:00", s.quietStart))–\(String(format: "%02d:00", s.quietEnd))）内：定时日报在设定的整点至该小时结束前生成会照常推送；超时后补写的报告会延至 \(String(format: "%02d:00", s.quietEnd)) 通知。"
         }
         if s.weeklyEnabled, inQuiet(s.weeklyHour) {
-            return "周报 \(String(format: "%02d:00", s.weeklyHour)) 在免打扰时段内：周一设定钟点后 3 小时内生成会照常推送，其他时段补写将延至 \(String(format: "%02d:00", s.quietEnd)) 通知。"
+            return "周报 \(String(format: "%02d:00", s.weeklyHour)) 在免打扰时段内：周一设定的整点至该小时结束前生成会照常推送，其他时段补写将延至 \(String(format: "%02d:00", s.quietEnd)) 通知。"
         }
         return nil
     }
@@ -1281,7 +1283,7 @@ struct ClubAIGenerationSettingsView: View {
 
 // MARK: - BUILD170：Club AI 实验室首访整屏引导
 
-/// 7 幕、可交互、随时可跳过。讲清楚：Club AI 为什么存在、数据从哪来、日报/周报/28 天回顾的规则、
+/// 6 幕、可交互、随时可跳过。讲清楚：Club AI 为什么存在、数据从哪来、日报与周报的规则、
 /// 训练里的小工具怎么用，以及实验室会为了大家的进步持续发明新功能。
 /// 时间读用户设置（不写死 22:00）；「减弱动态效果」打开时只做淡入淡出。
 struct ClubLabIntroExperience: View {
@@ -1293,7 +1295,7 @@ struct ClubLabIntroExperience: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page = 0
-    private let pageCount = 7
+    private let pageCount = 6
 
     var body: some View {
         ZStack {
@@ -1322,7 +1324,7 @@ struct ClubLabIntroExperience: View {
                                      detail: "只用你确认过的记录和授权过的数据。") {
                         ClubLabSourcesDemo()
                     }.tag(1)
-                    ClubLabIntroPage(eyebrow: "日报", title: dailyEnabled ? "每晚 \(String(format: "%02d:00", dailyHour))，\n一份今日简报。" : "日报，\n想看就生成。",
+                    ClubLabIntroPage(eyebrow: "日报", title: dailyEnabled ? "\((6...10).contains(dailyHour) ? "次日" : "当天") \(String(format: "%02d:00", dailyHour))，\n一份完整简报。" : "日报，\n想看就生成。",
                                      detail: "今天练了什么、吃得够不够、恢复怎么样，一页看完。") {
                         ClubLabDayTimeline(hour: dailyHour)
                     }.tag(2)
@@ -1330,18 +1332,14 @@ struct ClubLabIntroExperience: View {
                                      detail: "附带下周的调整建议，你同意才会改计划。左右滑动试试。") {
                         ClubLabProposalDemo()
                     }.tag(3)
-                    ClubLabIntroPage(eyebrow: "28 天回顾", title: "四周，\n看见真变化。",
-                                     detail: "记满 7 天即可生成，数据不够会告诉你还差什么。") {
-                        ClubLabFourWeekGrid(active: page == 4, reduceMotion: reduceMotion)
-                    }.tag(4)
                     ClubLabIntroPage(eyebrow: "训练中", title: "专心练，\n剩下的交给它。",
                                      detail: "智能休息计时、手表自动数次数、AirPods 点头记组。点卡片试试。") {
                         ClubLabToolsDemo()
-                    }.tag(5)
+                    }.tag(4)
                     ClubLabIntroPage(eyebrow: "持续更新", title: "新功能，\n来自你的反馈。",
                                      detail: "遇到问题随时告诉我们。") {
                         ClubLabInventionTimeline()
-                    }.tag(6)
+                    }.tag(5)
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.35), value: page)
@@ -1420,7 +1418,7 @@ private struct ClubLabGatherOrb: View {
     }
 
     var body: some View {
-        TimelineView(.animation(paused: !active || reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active || reduceMotion)) { context in
             let elapsed = reduceMotion ? 10 : context.date.timeIntervalSince(start)
             let p = min(1, max(0, elapsed / 2.4))
             let ease = 1 - pow(1 - p, 3)
@@ -1498,7 +1496,7 @@ private struct ClubLabDayTimeline: View {
     private var state: (String, String) {
         let h = Int(value)
         if h < hour { return ("pencil.and.list.clipboard", "白天：照常记录训练和饮食") }
-        if Double(h) < Double(hour) + 0.25 { return ("sparkles", "\(String(format: "%02d:00", hour))：开始为您生成今天的日报") }
+        if Double(h) < Double(hour) + 0.25 { return ("sparkles", "\(String(format: "%02d:00", hour))：开始根据已同步记录生成日报") }
         return ("bell.badge.fill", "\(String(format: "%02d:15", hour))：写好了，提醒你来看")
     }
 
@@ -1585,41 +1583,7 @@ private struct ClubLabProposalDemo: View {
     }
 }
 
-/// 第 5 幕：4 周 × 7 天的格子逐格点亮。
-private struct ClubLabFourWeekGrid: View {
-    let active: Bool
-    let reduceMotion: Bool
-    @State private var lit = 0
-    private let pattern: [Bool] = (0..<28).map { [0, 1, 3, 4, 5].contains($0 % 7) || $0 % 11 == 0 }
-
-    var body: some View {
-        VStack(spacing: 18) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 7), spacing: 8) {
-                ForEach(0..<28, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(index < lit && pattern[index] ? BojiColor.inkPrimary : BojiColor.textPrimary.opacity(0.08))
-                        .aspectRatio(1, contentMode: .fit)
-                }
-            }
-            Text(lit >= 28 ? "有记录 \(pattern.filter { $0 }.count) 天  可以生成教练短评" : "正在汇总第 \(max(1, (lit + 6) / 7)) 周…")
-                .font(.system(size: 13, weight: .medium).monospacedDigit())
-                .foregroundStyle(BojiColor.textSecondary)
-        }
-        .padding(.horizontal, 8)
-        .task(id: active) {
-            guard active else { return }
-            if reduceMotion { lit = 28; return }
-            lit = 0
-            for step in 1...28 {
-                try? await Task.sleep(for: .milliseconds(55))
-                if Task.isCancelled { return }
-                withAnimation(.easeOut(duration: 0.2)) { lit = step }
-            }
-        }
-    }
-}
-
-/// 第 6 幕：三个能点的小演示。
+/// 第 5 幕：三个能点的小演示。
 private struct ClubLabToolsDemo: View {
     @State private var restRevealed = false
     @State private var reps = 0
@@ -1716,11 +1680,41 @@ enum BojiReportDiscovery {
     /// 是否还处在「发现期」：总共生成过不到 3 份日报。
     static func isDiscovering(ai: AIService, store: AppStore) -> Bool { dailyReportCount(ai: ai, store: store) < 3 }
 
-    /// 上周周报（与 WeeklyReportPage 同一个任务 ID 规则）。
+    /// 上周周报（与 WeeklyReportPage 共用同一套按 weekEndingKey 的最新任务解析规则）。
     static func lastWeeklyKey(now: Date = Date()) -> String { ClubDates.key(WeeklyReportWindow.previous(now: now).end) }
+    static func weeklyJobs(for weekEndingKey: String, ai: AIService, store: AppStore) -> [AILocalJob] {
+        let deleted = Set(store.state.deletedAIJobIDs ?? [])
+        var matched = ai.jobs.filter {
+            $0.request.kind == "coach"
+            && $0.request.date == weekEndingKey
+            && ($0.request.payload["purpose"]?.string == "weekly" || $0.result?.coach?.purpose == "weekly")
+            && !deleted.contains($0.id)
+            && !["deleted", "discarded"].contains($0.status)
+        }.sorted { $0.created > $1.created }
+        if let owner = store.editingAccountID {
+            let autoID = ClubAutomaticReports.jobID(owner: owner, mode: "weekly", key: weekEndingKey)
+            if !deleted.contains(autoID),
+               !matched.contains(where: { $0.id == autoID }),
+               let autoJob = ai.job(autoID),
+               !["deleted", "discarded"].contains(autoJob.status) {
+                matched.append(autoJob)
+                matched.sort { $0.created > $1.created }
+            }
+        }
+        return matched
+    }
+    static func bestWeeklyJob(for weekEndingKey: String, ai: AIService, store: AppStore) -> AILocalJob? {
+        let matched = weeklyJobs(for: weekEndingKey, ai: ai, store: store)
+        if let succeeded = matched.first(where: { $0.status == "succeeded" && $0.result?.coach?.answer.isEmpty == false }) {
+            return succeeded
+        }
+        if let inflight = matched.first(where: { !$0.isTerminal }) {
+            return inflight
+        }
+        return matched.first
+    }
     static func lastWeeklyJob(ai: AIService, store: AppStore, now: Date = Date()) -> AILocalJob? {
-        guard let owner = store.editingAccountID else { return nil }
-        return ai.job(ClubAutomaticReports.jobID(owner: owner, mode: "weekly", key: lastWeeklyKey(now: now)))
+        bestWeeklyJob(for: lastWeeklyKey(now: now), ai: ai, store: store)
     }
     static func lastWeeklyReady(ai: AIService, store: AppStore, now: Date = Date()) -> Bool {
         guard let job = lastWeeklyJob(ai: ai, store: store, now: now) else { return false }
@@ -1775,13 +1769,13 @@ struct BojiReportScheduleInline: View {
                     .foregroundStyle(BojiColor.textSecondary)
                 Spacer(minLength: 4)
                 Menu {
-                    Picker("日报时间", selection: Binding(get: { automation.settings.dailyHour }, set: { h in update { $0.dailyHour = h } })) {
-                        ForEach(Array(18...23), id: \.self) { Text(BojiReportDiscovery.hourText($0)).tag($0) }
+                    Picker("日报时间", selection: Binding(get: { automation.settings.dailyChoice215 }, set: { h in update { $0.dailyChoice215 = h } })) {
+                        ForEach(ClubAutomationSettings.choices215, id: \.self) { Text(ClubAutomationSettings.label215($0)).tag($0) }
                     }
                     Button("关闭自动日报", role: .destructive) { update { $0.dailyEnabled = false } }
                 } label: {
                     HStack(spacing: 3) {
-                        Text("每晚 \(BojiReportDiscovery.hourText(automation.settings.dailyHour))")
+                        Text("\(automation.settings.timeText215)")
                         Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .bold))
                     }
                     .font(.system(size: 13, weight: .semibold))
@@ -1790,7 +1784,7 @@ struct BojiReportScheduleInline: View {
                     .background(BojiColor.subtleSurface, in: Capsule())
                 }
             } else {
-                Text("还没开启每晚自动日报")
+                Text("还没开启自动日报")
                     .font(.system(size: 13))
                     .foregroundStyle(BojiColor.textSecondary)
                 Spacer(minLength: 4)
@@ -1814,7 +1808,7 @@ struct BojiReportScheduleInline: View {
     }
 }
 
-/// BUILD182 #14：训练完成页「今晚的日报」——原来是「这场训练会写进今晚日报」跳转卡 + 「到点自动生成并通知你」时间条两个框，
+/// BUILD182 #14：训练完成页「今天的日报」——原来是「这场训练会写进今晚日报」跳转卡 + 「到点自动生成并通知你」时间条两个框，
 /// 合成一张：左边大号时间做视觉锚点，右边一句话；下面一行「现在就生成 / 改时间 / 自动生成开关」。
 struct BojiTonightReportCard: View {
     /// BUILD188 #4：默认不显示「现在就生成」（训练完成页去掉了）；别处要用时传 `showsGenerateNow: true`。
@@ -1869,14 +1863,14 @@ struct BojiTonightReportCard: View {
                         .font(.system(size: 34, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundStyle(enabled ? BojiColor.textPrimary : BojiColor.textTertiary)
                         .contentTransition(.numericText())
-                    Text("今晚")
+                    Text(automation.settings.dayShift215 == 1 ? "次日" : "当天")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(BojiColor.textTertiary)
                 }
                 .frame(width: 96, alignment: .leading)
                 Rectangle().fill(BojiColor.listDivider).frame(width: 0.5, height: 44)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(enabled ? "这场训练会写进今晚的日报" : "这场训练可以写进今天的日报")
+                    Text(enabled ? "这场训练会写进今天的日报" : "这场训练可以写进今天的日报")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(BojiColor.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1894,7 +1888,7 @@ struct BojiTonightReportCard: View {
                         }
                         .buttonStyle(.bojiTap)
                     } else {
-                        Text(enabled ? "到点自动生成，并通知你" : "打开自动生成，每晚写好日报")
+                        Text(enabled ? "到点自动生成，并通知你" : "打开自动生成，每天写好日报")
                             .font(.system(size: 13))
                             .foregroundStyle(BojiColor.textSecondary)
                     }
@@ -1913,8 +1907,8 @@ struct BojiTonightReportCard: View {
                 }
                 if enabled {
                     Menu {
-                        Picker("日报时间", selection: Binding(get: { automation.settings.dailyHour }, set: { h in update { $0.dailyHour = h } })) {
-                            ForEach(Array(18...23), id: \.self) { Text(BojiReportDiscovery.hourText($0)).tag($0) }
+                        Picker("日报时间", selection: Binding(get: { automation.settings.dailyChoice215 }, set: { h in update { $0.dailyChoice215 = h } })) {
+                            ForEach(ClubAutomationSettings.choices215, id: \.self) { Text(ClubAutomationSettings.label215($0)).tag($0) }
                         }
                     } label: {
                         HStack(spacing: 3) {
@@ -2037,8 +2031,8 @@ struct BojiReportScheduleSummaryText: View {
         let text: String = {
             if notifications.authorizationStatus == .denied && (s.dailyEnabled || s.weeklyEnabled) { return "通知未开启" }
             switch (s.dailyEnabled, s.weeklyEnabled) {
-            case (true, true): return "每晚 \(BojiReportDiscovery.hourText(s.dailyHour))  周一"
-            case (true, false): return "每晚 \(BojiReportDiscovery.hourText(s.dailyHour))"
+            case (true, true): return "\(s.timeText215)  周一"
+            case (true, false): return "\(s.timeText215)"
             case (false, true): return "仅周报"
             default: return "未开启"
             }

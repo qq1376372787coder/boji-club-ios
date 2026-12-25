@@ -53,6 +53,14 @@ final class BojiPlanLocalCoverStore197: ObservableObject {
 
     private init() {
         cache.countLimit = 48
+        cache.totalCostLimit = 24 * 1024 * 1024
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.cache.removeAllObjects()
+        }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         folderURL = docs.appendingPathComponent("BojiPlanCovers", isDirectory: true)
@@ -74,8 +82,9 @@ final class BojiPlanLocalCoverStore197: ObservableObject {
         let key = sanitizedKey(planID) as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let url = fileURL(for: planID)
-        guard let data = try? Data(contentsOf: url), let img = UIImage(data: data) else { return nil }
-        cache.setObject(img, forKey: key)
+        guard let img = BojiImagePipeline.shared.thumbnailSync(at: url, maxPixelSize: 960) else { return nil }
+        let cost = img.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        cache.setObject(img, forKey: key, cost: cost)
         return img
     }
 
@@ -116,7 +125,12 @@ final class BojiPlanLocalCoverStore197: ObservableObject {
 @MainActor
 final class BojiRemoteCoverCache197: ObservableObject {
     static let shared = BojiRemoteCoverCache197()
-    private let cache = NSCache<NSString, UIImage>()
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 48
+        c.totalCostLimit = 24 * 1024 * 1024
+        return c
+    }()
     private var inflight: Set<String> = []
     @Published private(set) var tick: Int = 0
 
@@ -254,8 +268,9 @@ extension BojiSharedPack189 {
 
 extension BojiSharedPlan190 {
     var days197: [BojiPlanDay197] {
-        (0..<7).map { index in
-            guard cycle.indices.contains(index), let packIndex = cycle[index], packs.indices.contains(packIndex) else {
+        let slots = isLoop ? Array(effectiveLoopSequence.prefix(7)) : cycle
+        return (0..<7).map { index in
+            guard slots.indices.contains(index), let packIndex = slots[index], packs.indices.contains(packIndex) else {
                 return BojiPlanDay197(family: nil, moves: 0)
             }
             let pack = packs[packIndex]
@@ -360,11 +375,14 @@ struct BojiPlanPoster197: View {
         self.localPhoto = localPhoto
     }
 
-    init(card: BojiPlanCard190, compact: Bool = false, mini: Bool = false) {
+    private var loop215: BojiSharedPlan190? = nil
+    init(card: BojiPlanCard190, overridePlan: BojiSharedPlan190? = nil, compact: Bool = false, mini: Bool = false) {
+        let effectivePlan = overridePlan ?? card.plan
         self.title = card.title
         self.subtitle = [card.splitLabel, card.goal].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
-        self.weeks = card.weeks
-        self.days = card.days197
+        self.weeks = effectivePlan.weeks > 0 ? effectivePlan.weeks : card.weeks
+        self.days = overridePlan != nil ? effectivePlan.days197 : card.days197
+        self.loop215 = effectivePlan.isLoop ? effectivePlan : nil
         self.seed = card.id
         self.compact = compact
         self.mini = mini
@@ -379,6 +397,7 @@ struct BojiPlanPoster197: View {
         self.subtitle = [pack.splitLabel, pack.goal].filter { !$0.isEmpty }.joined(separator: "  ")
         self.weeks = pack.weeks
         self.days = pack.sharedPlan.days197
+        self.loop215 = pack.sharedPlan.isLoop ? pack.sharedPlan : nil
         self.seed = pack.id
         self.compact = compact
         self.mini = false
@@ -511,13 +530,18 @@ struct BojiPlanPoster197: View {
                         .minimumScaleFactor(0.72)
 
                     HStack(spacing: 6) {
-                        Text("\(weeks) 周  \(trainingDaysCount) 练/周")
+                        Text(loop215.map { $0.span215 + "  " + $0.detectedRhythmShort } ?? "\(weeks) 周  \(trainingDaysCount) 练/周")
                             .font(.system(size: max(9, min(11, w * 0.052)), weight: .semibold))
                             .foregroundStyle(.white.opacity(0.80))
                         Spacer(minLength: 4)
+                        let barFlags: [Bool] = {
+                            if let lp = loop215 {
+                                return Array(lp.effectiveLoopSequence.prefix(8)).map { $0 != nil }
+                            }
+                            return (0..<7).map { days.indices.contains($0) && days[$0].family != nil }
+                        }()
                         HStack(spacing: 3) {
-                            ForEach(0..<7, id: \.self) { i in
-                                let on = days.indices.contains(i) && days[i].family != nil
+                            ForEach(Array(barFlags.enumerated()), id: \.offset) { _, on in
                                 Capsule()
                                     .fill(on ? Color.white : Color.white.opacity(0.28))
                                     .frame(width: on ? 6 : 3, height: 3)
@@ -549,16 +573,32 @@ struct BojiPlanPoster197: View {
     }
 
     private func typeCover(w: CGFloat, h: CGFloat) -> some View {
-        BojiTypeCover(
+        let coverDays: [Bool] = {
+            if let lp = loop215 {
+                let seq = Array(lp.effectiveLoopSequence.prefix(8))
+                return seq.isEmpty ? [true, false] : seq.map { $0 != nil }
+            }
+            return (0..<7).map { days.indices.contains($0) && days[$0].family != nil }
+        }()
+        let coverGlyphs: [String?] = {
+            if let lp = loop215 {
+                return Array(lp.effectiveLoopSequence.prefix(8)).map { slot in
+                    slot.flatMap { lp.packs.indices.contains($0) ? lp.packs[$0].family197.glyph197 : nil }
+                }
+            }
+            return (0..<7).map { days.indices.contains($0) ? days[$0].family?.glyph197 : nil }
+        }()
+        return BojiTypeCover(
             title: cleanTitle,
-            kicker: weeks > 0 ? "\(weeks) 周  \(shortTag)" : shortTag,
-            bigNumber: "\(trainingDaysCount)",
-            unit: "练/周",
-            days: (0..<7).map { days.indices.contains($0) && days[$0].family != nil },
-            dayGlyphs: (0..<7).map { days.indices.contains($0) ? days[$0].family?.glyph197 : nil },
+            kicker: loop215?.detectedRhythmShort ?? (weeks > 0 ? "\(weeks) 周  \(shortTag)" : shortTag),
+            bigNumber: loop215.map { String($0.weeks * 7) } ?? "\(trainingDaysCount)",
+            unit: loop215 == nil ? "练/周" : "天",
+            days: coverDays,
+            dayGlyphs: coverGlyphs,
+            isLoop: loop215 != nil,
             lines: [
-                BojiCoverLine(label: "周期", value: "\(max(1, weeks)) 周"),
-                BojiCoverLine(label: "频率", value: "\(trainingDaysCount) 练/周"),
+                BojiCoverLine(label: "周期", value: loop215?.span215 ?? "\(max(1, weeks)) 周"),
+                BojiCoverLine(label: "节奏", value: loop215?.detectedRhythmShort ?? "\(trainingDaysCount) 练/周"),
                 BojiCoverLine(label: "类型", value: shortTag)
             ],
             symbol: dominantSymbol,

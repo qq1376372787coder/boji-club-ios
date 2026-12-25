@@ -10,20 +10,21 @@ struct TrainingElapsedLabel: View {
     @EnvironmentObject private var store: AppStore
     /// BUILD199：手表上发起的有氧 / 跑步由手表计时，顶栏跟手表的用时走（原来全是有氧时只算已完成的有氧，进行中一直是 00:00）。
     @ObservedObject private var watchLive = WatchLiveWorkoutCoordinator.shared
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        TimelineView(.animation(minimumInterval: 1.0, paused: scenePhase != .active)) { context in
             HStack(spacing: 5) {
                 Circle()
                     .fill(BojiColor.timerAccent)
                     .frame(width: 6, height: 6)
                 Text(label(at: context.date))
-                    .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                    .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(BojiColor.timerAccent)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.72)
+                    .minimumScaleFactor(0.76)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(minWidth: 86)
+            .frame(minWidth: 72)
         }
         .accessibilityLabel("训练用时")
     }
@@ -146,10 +147,10 @@ struct TrainingExerciseHeader: View {
                     if exercise.effectiveUnilateral {
                         Text(exercise.effectiveSplitSides ? "单侧分左右" : "单侧")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(BojiColor.actionBlue)
+                            .foregroundStyle(BojiColor.timerAccent)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(BojiColor.actionBlue.opacity(0.11), in: Capsule())
+                            .background(BojiColor.timerAccentSoft.opacity(0.16), in: Capsule())
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     if let titleAccessory {
@@ -217,12 +218,7 @@ struct TrainingCollapsedExerciseCard: View {
 
     private var cardioSymbol: String {
         if exercise.isRunningExercise { return "figure.run" }
-        let name = exercise.displayName
-        if name.contains("楼") { return "figure.stairs" }
-        if name.contains("单车") || name.contains("骑") { return "bicycle" }
-        if name.contains("划船") { return "figure.rower" }
-        if name.contains("跳绳") { return "figure.jumprope" }
-        return "heart.circle"
+        return BojiCardioMachineKind.infer(from: exercise.displayName).symbol
     }
 
     var body: some View {

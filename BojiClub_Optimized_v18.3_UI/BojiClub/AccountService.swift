@@ -120,7 +120,7 @@ enum AccountProfileCacheStore {
             try? folder.setResourceValues(values)
             let data = try JSONEncoder().encode(account)
             try data.write(to: fileURL(owner: account.id, directory: directory),
-                           options: [.atomic, .completeFileProtection])
+                           options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             defaults.set(account.id, forKey: pointerKey)
             defaults.removeObject(forKey: legacyKey)
             return true
@@ -133,10 +133,16 @@ enum AccountProfileCacheStore {
             if save(account, directory: directory, defaults: defaults) { return account }
             return account
         }
-        guard let owner = defaults.object(forKey: pointerKey) as? Int, owner > 0,
-              let data = try? Data(contentsOf: fileURL(owner: owner, directory: directory)),
+        guard let owner = defaults.object(forKey: pointerKey) as? Int, owner > 0 else { return nil }
+        let url = fileURL(owner: owner, directory: directory)
+        guard let data = try? Data(contentsOf: url),
               let account = try? JSONDecoder().decode(ClubAccount.self, from: data),
               account.id == owner else { return nil }
+        // BUILD216：老版本缓存文件可能是 .complete，读取成功后平滑迁移到首次解锁后可读，避免后台唤醒失败。
+        if let current = (try? FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey]) as? FileProtectionType,
+           current == .complete {
+            try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
+        }
         return account
     }
     static func clear(owner: Int? = nil, directory: URL = defaultDirectory(),
@@ -276,12 +282,28 @@ final class AccountService: ObservableObject {
     private func matches(_ ticket: SessionTicket) -> Bool {
         sessionGeneration == ticket.generation && user?.id == ticket.owner && token == ticket.token
     }
+    private static func applyClientVersionHeaders(to request: inout URLRequest) {
+        let info = Bundle.main.infoDictionary
+        if let shortVer = info?["CFBundleShortVersionString"] as? String, !shortVer.isEmpty {
+            request.setValue(shortVer, forHTTPHeaderField: "X-Boji-App-Version")
+        }
+        if let buildVer = info?["CFBundleVersion"] as? String, !buildVer.isEmpty {
+            request.setValue(buildVer, forHTTPHeaderField: "X-Boji-App-Build")
+        }
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let osStr = os.patchVersion > 0
+            ? "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+            : "\(os.majorVersion).\(os.minorVersion)"
+        request.setValue(osStr, forHTTPHeaderField: "X-Boji-OS-Version")
+    }
+
     private func validateSession(_ ticket: SessionTicket) async -> Bool? {
         if let existing = validationTask, existing.generation == ticket.generation { return await existing.task.value }
         let task = Task<Bool?, Never> { @MainActor [weak self] in
             guard let self, self.matches(ticket), let url = URL(string: self.baseURL + "/me") else { return nil }
             var request = URLRequest(url: url, timeoutInterval: 12)
             request.setValue(BojiInstall131.identifier, forHTTPHeaderField: "X-Boji-Install")
+            Self.applyClientVersionHeaders(to: &request)
             request.setValue("Bearer " + ticket.token, forHTTPHeaderField: "Authorization")
             do {
                 let (_, response) = try await self.networkSession.data(for: request)
@@ -701,17 +723,53 @@ final class AccountService: ObservableObject {
         guard let url = URL(string: baseURL + path) else { throw AccountError.message("账号服务地址不可用。") }
         guard let token else { throw AccountError.message("登录已过期，请重新登录。") }
         let sessionTicket = ticket(token)
-        let budget = min(40, deadline?.timeIntervalSinceNow ?? 40)
+        let defaultBudget: TimeInterval = path.hasPrefix("/me/media/") ? 60 : 40
+        let budget = min(defaultBudget, deadline?.timeIntervalSinceNow ?? defaultBudget)
         guard budget > 0 else { throw URLError(.timedOut) }
         var request = URLRequest(url: url, timeoutInterval: budget)
         request.setValue(BojiInstall131.identifier, forHTTPHeaderField: "X-Boji-Install")
+        Self.applyClientVersionHeaders(to: &request)
         request.setValue("211", forHTTPHeaderField: "X-Boji-AI-Client")
+        request.setValue("1", forHTTPHeaderField: "X-Boji-TokenHub")
         request.httpMethod = method
         request.httpBody = body
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        let operation = Task { try await networkSession.data(for: request) }
+        // Older clients omit both optional fields. Only a time-aware writer can intentionally clear them.
+        if path.hasPrefix("/me/sync/") || path == "/me/state" {
+            request.setValue("1", forHTTPHeaderField: "X-Boji-Diet-Time")
+        }
+        request.setValue("219", forHTTPHeaderField: "X-Boji-Build")
+        let original215 = request
+        let isIdempotentMedia = path.hasPrefix("/me/media/") && (method == "GET" || method == "PUT")
+        let operation = Task {
+            var chosen = await Routes215.shared.choose(original215, ai: true)
+            if isIdempotentMedia, chosen.url != url {
+                // 直连超时收紧到 25s，即使极端网络抖动也能在 60s 总预算内无缝回退隧道域名
+                chosen.timeoutInterval = min(budget, 25)
+            }
+            try Task.checkCancellation()
+            guard matches(sessionTicket) else { throw CancellationError() }
+            let trace = path == "/me/ai/food/quick" ? Timing215() : nil
+            do {
+                let reply = try await networkSession.data(for: chosen, delegate: trace)
+                if chosen.url != url, let response = reply.1 as? HTTPURLResponse, response.statusCode >= 500 {
+                    await Routes215.shared.pause(ai: true)
+                    if method == "GET" || isIdempotentMedia { try Task.checkCancellation(); guard matches(sessionTicket) else { throw CancellationError() }; return try await networkSession.data(for: original215) }
+                }
+                return reply
+            } catch {
+                if let urlErr = error as? URLError,
+                   [.notConnectedToInternet, .internationalRoamingOff, .dataNotAllowed].contains(urlErr.code) {
+                    throw error
+                }
+                guard chosen.url != url, !Task.isCancelled, matches(sessionTicket) else { throw error }
+                await Routes215.shared.pause(ai: true)
+                guard method == "GET" || isIdempotentMedia || Routes215.beforeSend(error) else { throw error }
+                return try await networkSession.data(for: original215, delegate: trace)
+            }
+        }
         let watchdog = Task {
             do { try await Task.sleep(for: .seconds(budget)); operation.cancel() } catch { }
         }
@@ -741,13 +799,26 @@ final class AccountService: ObservableObject {
         let sessionTicket = ticket(token)
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.setValue(BojiInstall131.identifier, forHTTPHeaderField: "X-Boji-Install")
+        Self.applyClientVersionHeaders(to: &request)
         request.httpMethod = "GET"
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         if afterSeq > 0 { request.setValue(String(afterSeq), forHTTPHeaderField: "Last-Event-ID") }
         if let traceID, !traceID.isEmpty { request.setValue(traceID, forHTTPHeaderField: "X-Boji-Trace") }
-        let (bytes, rawResponse) = try await networkSession.bytes(for: request)
+        request.setValue("219", forHTTPHeaderField: "X-Boji-Build")
+        request.setValue("211", forHTTPHeaderField: "X-Boji-AI-Client")
+        request.setValue("1", forHTTPHeaderField: "X-Boji-TokenHub")
+        let chosen = await Routes215.shared.choose(request, ai: true)
+        guard matches(sessionTicket), !Task.isCancelled else { throw CancellationError() }
+        let stream215: (URLSession.AsyncBytes, URLResponse)
+        do { stream215 = try await networkSession.bytes(for: chosen) }
+        catch {
+            guard chosen.url != url, matches(sessionTicket), !Task.isCancelled else { throw error }
+            await Routes215.shared.pause(ai: true)
+            stream215 = try await networkSession.bytes(for: request)
+        }
+        let (bytes, rawResponse) = stream215
         guard matches(sessionTicket), !Task.isCancelled else { throw CancellationError() }
         guard let response = rawResponse as? HTTPURLResponse else { throw AccountError.message("流式响应异常。") }
         if response.statusCode == 401 { try await rejectUnauthorized(sessionTicket, path: path) }
@@ -775,7 +846,10 @@ final class AccountService: ObservableObject {
         let requestGeneration = sessionGeneration
         let requestOwner = user?.id
         var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.setValue("219", forHTTPHeaderField: "X-Boji-Build")
+        request.setValue("1", forHTTPHeaderField: "X-Boji-TokenHub")
         request.setValue(BojiInstall131.identifier, forHTTPHeaderField: "X-Boji-Install")
+        Self.applyClientVersionHeaders(to: &request)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let body { request.httpBody = try JSONEncoder().encode(body) }
@@ -985,5 +1059,66 @@ extension AccountService {
     func uploadSenseOutcomes(_ body: BojiSenseUploadBody) async throws -> BojiSenseUploadResponse {
         guard user?.id != nil, !isPreviewAccount else { throw AccountError.unauthorized }
         return try await request(path: "/sense/samples", method: "POST", body: body)
+    }
+}
+
+actor Routes215 {
+    static let shared = Routes215()
+    static let domain = "api.bojiclub.fun"
+    static let address = "117.50.119.49"
+    private var expiration = Date.distantPast
+    private var pending = false
+    private var aiOn = false
+    private var libraryOn = false
+    private var pauseAI = Date.distantPast
+    private var pauseLibrary = Date.distantPast
+    func pause(ai: Bool) {
+        if ai { pauseAI = Date().addingTimeInterval(300) }
+        else { pauseLibrary = Date().addingTimeInterval(300) }
+    }
+    static func beforeSend(_ error: Error) -> Bool {
+        guard let e = error as? URLError else { return false }
+        return [.cannotConnectToHost,.cannotFindHost,.dnsLookupFailed,.secureConnectionFailed,.serverCertificateHasBadDate,.serverCertificateUntrusted,.serverCertificateHasUnknownRoot,.serverCertificateNotYetValid,.appTransportSecurityRequiresSecureConnection].contains(e.code)
+    }
+    func refresh() async {
+        struct Flags: Decodable { let ai: Bool; let library: Bool }
+        guard !pending, expiration < Date() else { return }
+        pending = true
+        defer { pending = false }
+        guard let url = URL(string: "https://api.bojiclub.fun/account/v1/network215") else { return }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+        request.setValue("219", forHTTPHeaderField: "X-Boji-Build")
+        guard let (data, raw) = try? await URLSession.shared.data(for: request),
+              raw.url?.host == Self.domain, (raw as? HTTPURLResponse)?.statusCode == 200, data.count < 1024,
+              let flags = try? JSONDecoder().decode(Flags.self, from: data) else {
+            aiOn = false; libraryOn = false; expiration = Date().addingTimeInterval(60); return
+        }
+        aiOn = flags.ai; libraryOn = flags.library
+        expiration = Date().addingTimeInterval(300)
+    }
+    func choose(_ request: URLRequest, ai: Bool) -> URLRequest {
+        guard let url = request.url, url.scheme == "https", url.host == Self.domain, url.port == nil,
+              url.user == nil, url.password == nil, !url.path.contains(".."),
+              var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return request }
+        let prefixes = ai ? ["/account/v1/me/ai/","/account/v1/me/weekly/","/account/v1/me/media/"] : ["/media/images/","/media/videos/","/api/v1/"]
+        guard prefixes.contains(where: { url.path.hasPrefix($0) }) else { return request }
+        guard expiration > Date() else { Task { await self.refresh() }; return request }
+        guard ai ? (aiOn && pauseAI < Date()) : (libraryOn && pauseLibrary < Date()) else { return request }
+        comps.host = Self.address
+        guard let target = comps.url else { return request }
+        var selected = request; selected.url = target
+        return selected
+    }
+}
+final class Timing215: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static func log(_ phase: String, _ start: Date, bytes: Int = 0) {
+        NSLog("Boji215 %@ ms=%d bytes=%d",phase,Int(Date().timeIntervalSince(start)*1000),bytes)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let tx = metrics.transactionMetrics.last else { return }
+        let end = tx.requestEndDate ?? metrics.taskInterval.end
+        let upload = end.timeIntervalSince(tx.requestStartDate ?? end)
+        let server = (tx.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Server-Timing") ?? ""
+        NSLog("Boji215 quick direct=%d upload_ms=%d total_ms=%d bytes=%d status=%d %@", tx.request.url?.host == Routes215.address ? 1 : 0, Int(upload*1000),Int(metrics.taskInterval.duration*1000),Int(task.countOfBytesSent),(tx.response as? HTTPURLResponse)?.statusCode ?? 0, String(server.prefix(100)))
     }
 }

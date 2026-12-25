@@ -427,7 +427,7 @@ struct TaskDetailView: View {
             }.clubSettingsListChrome()
             .navigationTitle(task.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
     }
 }

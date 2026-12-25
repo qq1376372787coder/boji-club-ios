@@ -9,11 +9,27 @@ struct BojiSenseMotionSample: Codable, Equatable, Sendable {
     var gx: Double
     var gy: Double
     var gz: Double
+    /// CoreMotion 已剥离 1g 重力的纯线性加速度（userAcceleration）。
+    /// 可选字段：旧版缓存 / 单元测试不传时自动回退到 `(ax, ay, az)`，完全向后兼容。
+    var ux: Double? = nil
+    var uy: Double? = nil
+    var uz: Double? = nil
 
-    /// 去除 1g 重力近似后的合加速度幅值。
+    /// 优先使用去重力后的纯线性合加速度，避免手腕旋转时 1g 重力分量串入及全波整流倍频。
     var dynamicAccelMagnitude: Double {
+        if let ux, let uy, let uz {
+            return sqrt(ux * ux + uy * uy + uz * uz)
+        }
         let total = sqrt(ax * ax + ay * ay + az * az)
         return abs(total - 1.0)
+    }
+
+    /// 优先返回纯线性加速度向量，供 PCA 主轴提取与有符号周期分析使用。
+    var linearAccelVector: (Double, Double, Double) {
+        if let ux, let uy, let uz {
+            return (ux, uy, uz)
+        }
+        return (ax, ay, az)
     }
 
     var gyroMagnitude: Double {
@@ -120,15 +136,17 @@ enum BojiSenseTier: String, Codable, CaseIterable, Sendable {
     // 现在默认「请手动记录」，只有下面两张白名单里的动作才开自动识别；白名单以外的动作要靠评测数据升级
     // （服务端规则 / 个人校准，见 BojiSenseQualityCenter），不再靠默认值「假装支持」。
 
-    /// 自动计次：手腕跟着负重走一条大而清楚的直线 / 弧线，一次一个波峰。公开研究（RecoFit 等）在这类动作上
-    /// 计次 ±1 以内能到九成以上，我们只放这几种。
+    /// 自动计次：手腕跟着负重走一条大而清楚的直线 / 弧线，一次一个波峰。
+    /// 结合去重力线性加速度 + 相位感知陀螺仪主轴重写后，覆盖双侧高信噪比弯举、推肩、下拉、坐姿划船及双臂孤立平举/下压动作。
     private static let countKeywords = ["哑铃弯举", "杠铃弯举", "曲杆弯举", "锤式弯举", "绳索弯举", "牧师凳弯举",
                                         "哑铃推肩", "杠铃推肩", "坐姿推肩", "站姿推肩", "哑铃肩推", "推举",
                                         "高位下拉", "坐姿划船", "绳索划船",
+                                        "侧平举", "前平举", "绳索下压", "三头下压", "直臂下压",
                                         "dumbbell curl", "barbell curl", "hammer curl", "cable curl", "preacher curl",
-                                        "shoulder press", "overhead press", "military press", "lat pulldown", "seated row", "cable row"]
+                                        "shoulder press", "overhead press", "military press", "lat pulldown", "seated row", "cable row",
+                                        "lateral raise", "front raise", "tricep pushdown", "cable pushdown", "straight-arm pulldown"]
     /// 命中计次关键字、但不能让手表数次数的情况。
-    private static let countExclusions = ["单臂", "交替", "借力", "深蹲推举", "抗旋转", "single arm", "single-arm", "one arm", "alternating", "push press", "thruster"]
+    private static let countExclusions = ["单臂", "单手", "交替", "借力", "深蹲推举", "抗旋转", "single arm", "single-arm", "one arm", "one-arm", "alternating", "push press", "thruster"]
     /// 自动分组：手腕位移明显、节奏清楚，能判断「一组开始 / 结束」，但次数受握法、幅度影响大，按计划次数确认。
     private static let setKeywords = ["卧推", "俯卧撑", "划船", "下拉", "引体", "深蹲", "硬拉", "弓步", "箭步",
                                       "臂屈伸", "下压", "侧平举", "前平举", "飞鸟", "面拉", "上提", "耸肩",
@@ -254,8 +272,10 @@ enum BojiCardioMachineKind: String, Codable, CaseIterable, Identifiable, Sendabl
     case cycling = "cycling"
     case elliptical = "elliptical"
     case rowing = "rowing"
+    case skiErg = "ski_erg"
     case jumpRope = "jump_rope"
     case swimming = "swimming"
+    case general = "general"
 
     var id: String { rawValue }
 
@@ -267,8 +287,10 @@ enum BojiCardioMachineKind: String, Codable, CaseIterable, Identifiable, Sendabl
         case .cycling: return "动感单车"
         case .elliptical: return "椭圆机"
         case .rowing: return "划船机"
+        case .skiErg: return "滑雪机"
         case .jumpRope: return "跳绳燃脂"
         case .swimming: return "游泳"
+        case .general: return "自由有氧"
         }
     }
 
@@ -280,8 +302,10 @@ enum BojiCardioMachineKind: String, Codable, CaseIterable, Identifiable, Sendabl
         case .cycling: return "bicycle"
         case .elliptical: return "figure.elliptical"
         case .rowing: return "figure.rower"
+        case .skiErg: return "figure.skiing.crosscountry"
         case .jumpRope: return "figure.jumprope"
         case .swimming: return "figure.pool.swim"
+        case .general: return "figure.mixed.cardio"
         }
     }
 
@@ -293,24 +317,40 @@ enum BojiCardioMachineKind: String, Codable, CaseIterable, Identifiable, Sendabl
         case .cycling: return "boji-cardio-cycle"
         case .elliptical: return "boji-cardio-elliptical"
         case .rowing: return "boji-cardio-row"
+        case .skiErg: return "2142"
         case .jumpRope: return "boji-cardio-rope"
         case .swimming: return "boji-cardio-swim-free"
+        case .general: return "boji-cardio-general"
         }
     }
 
     /// 两端选择器共用同一顺序，保留原有 allCases 顺序供其他页面使用。
     static var indoorMenu: [Self] { [.treadmill] + allCases.filter { $0 != .treadmill } }
 
+    /// 计划 / 动作库中未命中特定器械（.general）时保留动作原名，避免显示泛化名称或误显示「跑步机」。
+    func displayTitle(forExerciseName exerciseName: String?) -> String {
+        if self == .general,
+           let trimmed = exerciseName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmed.isEmpty {
+            return trimmed
+        }
+        return title
+    }
+
     static func infer(from name: String) -> BojiCardioMachineKind {
-        let t = name.lowercased()
+        let t = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if t.contains("爬坡") || t.contains("incline") { return .inclineWalker }
-        if t.contains("楼梯") || t.contains("爬楼") || t.contains("登山") || t.contains("stair") { return .stairClimber }
-        if t.contains("单车") || t.contains("骑行") || t.contains("cycle") || t.contains("bike") { return .cycling }
+        if t.contains("楼梯") || t.contains("爬楼") || t.contains("登山机") || (t.contains("登山") && !t.contains("跑")) || t.contains("stair") || t.contains("stepmill") { return .stairClimber }
         if t.contains("椭圆") || t.contains("elliptical") { return .elliptical }
+        if t.contains("单车") || t.contains("骑行") || t.contains("自行车") || t.contains("cycle") || t.contains("bike") { return .cycling }
         if t.contains("划船") || t.contains("row") { return .rowing }
-        if t.contains("跳绳") || t.contains("rope") { return .jumpRope }
+        if t.contains("滑雪机") || t.contains("skierg") || t.contains("ski erg") || t.contains("ski machine") || (t.contains("滑雪") && !t.contains("滑雪步") && !t.contains("摆举")) { return .skiErg }
+        if t.contains("跳绳") || t.contains("jumprope") || t.contains("jump rope") || t == "rope" { return .jumpRope }
         if t.contains("泳") || t.contains("swim") { return .swimming }
-        return .treadmill
+        if t.contains("跑步机") || t.contains("跑台") || t.contains("跑步") || t.contains("慢跑") || t.contains("室内跑") || t.contains("户外跑") || t.contains("treadmill") || t.contains("running") || t == "run" {
+            return .treadmill
+        }
+        return .general
     }
 }
 
@@ -436,6 +476,32 @@ struct BojiWatchExerciseItem: Codable, Identifiable, Equatable, Sendable {
     var weightUnit: String? = nil
     /// v18.4：计重口径（"total" / "per_side"），供手表热力图与独立开练同步回手机还原口径。
     var weightBasis: String? = nil
+    /// BUILD213 #2：手机上这个动作的负重类型（"weighted" / "bodyweight" / "assisted" / "timed"）。
+    /// 手表据此决定没填重量时能不能直接记 0。可选：旧版手机不带这个键，手表保持原来的行为。
+    var loadMode: String? = nil
+
+    /// BUILD216 #1：手表与手机规则统一——所有非计时动作均允许明确记为 0 重量（如空杆热身、徒手、康复零负重等）。
+    var allowsZeroWeight: Bool {
+        true
+    }
+
+    /// 没填重量时直接以 0 重量完成这一组的按钮文案。
+    var zeroWeightActionTitle: String {
+        switch loadMode {
+        case "bodyweight": return "自重完成"
+        case "assisted": return "无辅助完成"
+        default: return "无负重 (0) 完成"
+        }
+    }
+
+    /// 识别确认卡上的同一个按钮。
+    var zeroWeightConfirmTitle: String {
+        switch loadMode {
+        case "bodyweight": return "自重确认"
+        case "assisted": return "无辅助确认"
+        default: return "按 0 确认"
+        }
+    }
 
     var resolvedSenseTier: BojiSenseTier {
         senseTier ?? BojiSenseTier.tier(exerciseName: name, muscle: muscle, isCardio: isCardio)

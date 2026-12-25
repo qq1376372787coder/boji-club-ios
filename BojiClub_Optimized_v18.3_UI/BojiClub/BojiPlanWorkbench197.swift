@@ -1,4 +1,5 @@
 import SwiftUI
+import OSLog
 import UIKit
 
 // MARK: - BUILD197-v13：计划制作台（把「编排我的计划」和「新建计划包」合成一页）
@@ -291,21 +292,63 @@ struct BojiWorkbenchSteps197: View {
     }
 }
 
-// MARK: - 选训练包（push 页）
+// MARK: - 训练日选包。旧系统独立呈现，不经过布尔导航桥和动态封面。
+private let pickerTrace218 = Logger(subsystem: Bundle.main.bundleIdentifier ?? "BojiClub", category: "DayPicker218")
+private extension View {
+    @ViewBuilder func packPush218<Page: View>(_ route: Binding<PackRoute218?>,
+                                            @ViewBuilder page: @escaping (PackRoute218) -> Page) -> some View {
+        if #available(iOS 17, *) { self.bojiPush(item: route, destination: page) }
+        else { self }
+    }
+}
+private struct PackRoute218: Identifiable {
+    let id = UUID()
+    let index: Int
+    let owner: Int
+    let original: ManualPlanDay
+    let title: String
+}
+enum PackSafety218 {
+    static func usable(_ item: ManualPlanTemplate) -> Bool {
+        guard item.draft.structurallyValid, item.deleted != true, BojiPlanPackEngine.isPack(item),
+              !item.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let moves = BojiPlanPackEngine.movements(from: item)
+        return (1...30).contains(moves.count) && moves.allSatisfy { $0.valid }
+    }
+
+    static func unique(_ list: [ManualPlanTemplate]) -> [ManualPlanTemplate] {
+        var seen = Set<UUID>()
+        return list.filter { usable($0) && seen.insert($0.id).inserted }
+    }
+}
 
 /// 给某个训练日选一个训练包：带封面、肌群、动作数、时长；没有训练包时可以直接去新建一个。
 struct BojiPackPickerPage197: View {
     let title: String
-    let onPick: (ManualPlanDay) -> Void
+    let onPick: (ManualPlanTemplate) -> Void
     @EnvironmentObject private var store: AppStore
     @State private var creating = false
 
-    private var packs: [ManualPlanTemplate] { store.syncedPlanTemplates().filter { BojiPlanPackEngine.isPack($0) } }
+    @State private var items: [ManualPlanTemplate] = []
+    @State private var unavailable = false
+    @State private var ready = false
+
+    private func refresh() {
+        let source = store.syncedPlanTemplates().filter { BojiPlanPackEngine.isPack($0) }
+        items = PackSafety218.unique(source)
+        unavailable = items.count != source.count
+        ready = true
+        pickerTrace218.info("picker content ready")
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if packs.isEmpty {
+                if unavailable {
+                    Text("部分训练包重复或内容不完整，已保留原数据。可在训练包管理中检查。").font(.footnote)
+                }
+                if !ready { ProgressView() }
+                else if items.isEmpty {
                     VStack(spacing: 8) {
                         Text("还没有训练包")
                             .font(.headline)
@@ -318,11 +361,35 @@ struct BojiPackPickerPage197: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 32)
                 } else {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 18) {
-                        ForEach(packs) { pack in cell(pack) }
+                    if #available(iOS 17, *) {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 18) {
+                            ForEach(items) { pack in cell(pack) }
+                        }
+                    } else {
+                        VStack(spacing: 4) {
+                            ForEach(items) { pack in
+                                Button { onPick(pack) } label: {
+                                    HStack {
+                                        Image(systemName: "square.stack.fill")
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text(pack.draft.title).font(.headline)
+                                            Text("\(pack.draft.planIntent ?? "综合")  \(BojiPlanPackEngine.movements(from: pack).count) 个动作")
+                                                .font(.subheadline).foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                    }
+                                    .padding(.vertical, 12).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("workbench-pack-row")
+                                Divider()
+                            }
+                        }
                     }
                 }
                 Button {
+                    guard !creating else { return }
                     BojiHaptics.tick()
                     creating = true
                 } label: {
@@ -338,7 +405,8 @@ struct BojiPackPickerPage197: View {
         .background(Color.appBackground.ignoresSafeArea())
         .navigationTitle("给「\(title)」选训练包")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $creating) {
+        .onAppear { refresh() }
+        .sheet(isPresented: $creating, onDismiss: { refresh() }) {
             // 这一页本身是被 push 进来的（clubEmbeddedNavigation132 / clubPushed132 = true），
             // 这两个环境值会一路带进 .sheet 的内容。BojiPlanPackEditor 的 ClubNavigationStack132
             // 看到「已经在导航栈里」就不会再建一个新的，sheet 弹出来会少了标题和按钮。
@@ -354,7 +422,7 @@ struct BojiPackPickerPage197: View {
         let minutes = WorkoutDurationEstimate.minutes(movements: moves, defaultRest: UserDefaults.standard.object(forKey: "training.rest.seconds") as? Int ?? 60)
         return Button {
             BojiHaptics.success()
-            onPick(BojiPlanPackEngine.planDay(from: pack))
+            onPick(pack)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 BojiPackCoverArtworkView(
@@ -393,6 +461,7 @@ struct BojiPackPickerPage197: View {
         .buttonStyle(.bojiTap)
         .accessibilityElement(children: .combine)
         .accessibilityHint("选它做这一天的训练")
+        .accessibilityIdentifier("workbench-pack-row")
     }
 }
 
@@ -414,7 +483,38 @@ struct BojiPlanWorkbench197: View {
     @State private var loaded = false
     @State private var applyToCalendar = true
     @State private var saveAsPack = true
-    @State private var picking: BojiComposerDayRoute196?
+    @State private var picking: PackRoute218?
+    @State private var legacyPick: PackRoute218?
+    @State private var legacyBusy = false
+    private func openPicker(_ index: Int) {
+        guard !legacyBusy, picking == nil, legacyPick == nil, !saving, !showSaveSheet, !showExerciseLibrary,
+              let owner = store.editingAccountID, model.templates.indices.contains(index) else { return }
+        let route = PackRoute218(index: index, owner: owner, original: model.templates[index], title: contextName(index))
+        pickerTrace218.info("open day picker")
+        if #available(iOS 17, *) { picking = route }
+        else { legacyBusy = true; legacyPick = route }
+    }
+
+    private func pickerPage(_ route: PackRoute218) -> some View {
+        BojiPackPickerPage197(title: route.title) { pack in
+            guard (picking ?? legacyPick)?.id == route.id else { return }
+            defer { picking = nil; legacyPick = nil }
+            guard route.owner == store.editingAccountID,
+                  model.templates.indices.contains(route.index), model.templates[route.index] == route.original,
+                  PackSafety218.usable(pack), store.syncedPlanTemplates().contains(pack) else {
+                error = "训练日或训练包已变化，请重新选择。原草稿已保留。"
+                return
+            }
+            var day = BojiPlanPackEngine.planDay(from: pack)
+            if model.mode == .loop && model.preset != .custom && !route.original.title.isEmpty { day.title = route.original.title }
+            model.templates[route.index] = day
+            pickerTrace218.info("pack applied to draft")
+        }
+        .environmentObject(store)
+        .bojiOnChange(of: store.editingAccountID) { _, owner in
+            if owner != route.owner { picking = nil; legacyPick = nil }
+        }
+    }
     @State private var showExerciseLibrary = false
     @State private var librarySelection: [LibraryExercise] = []
     @State private var expandedMoveID: UUID?
@@ -527,16 +627,19 @@ struct BojiPlanWorkbench197: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton() } }
             .safeAreaInset(edge: .bottom) { wizardBottomBar }
             .bojiFormSheet(isPresented: $showSaveSheet, detent: $saveDetent) { saveSheet }
-            .bojiPush(item: $picking) { route in
-                BojiPackPickerPage197(title: contextName(route.index)) { day in
-                    guard model.templates.indices.contains(route.index) else { picking = nil; return }
-                    let keepsName = model.mode == .loop && model.preset != .custom
-                    let keep = keepsName ? model.templates[route.index].title : ""
-                    var next = day
-                    if !keep.isEmpty { next.title = keep }
-                    model.templates[route.index] = next
-                    picking = nil
+            .packPush218($picking) { route in pickerPage(route) }
+            .fullScreenCover(item: $legacyPick, onDismiss: { legacyBusy = false }) { route in
+                NavigationStack {
+                    pickerPage(route)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("取消") { legacyPick = nil }
+                            }
+                        }
                 }
+                .environmentObject(store)
+                .environment(\.clubEmbeddedNavigation132, false)
+                .environment(\.clubPushed132, false)
             }
             // v21 #12：点「添加动作」直接弹出动作库选择器，彻底消灭中间 WeeklyDayEditorView 套娃页！
             .fullScreenCover(isPresented: $showExerciseLibrary) {
@@ -1184,7 +1287,7 @@ struct BojiPlanWorkbench197: View {
                     .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
                     Button {
                         BojiHaptics.tick()
-                        picking = BojiComposerDayRoute196(index: idx)
+                        openPicker(idx)
                     } label: {
                         Label("换训练包", systemImage: "square.stack")
                     }
@@ -1279,10 +1382,11 @@ struct BojiPlanWorkbench197: View {
             HStack(spacing: 10) {
                 Button {
                     BojiHaptics.tick()
-                    picking = BojiComposerDayRoute196(index: idx)
+                    openPicker(idx)
                 } label: {
                     Label("选训练包", systemImage: "square.stack.fill")
                 }
+                .accessibilityIdentifier("workbench-select-pack")
                 .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .regular, fillsWidth: true))
                 Button {
                     BojiHaptics.tick()
@@ -1694,10 +1798,18 @@ struct BojiPlanWorkbench197: View {
         guard !saving else { return }
         saving = true
         let title = displayTitle
-        if applyToCalendar, let problem = model.commitToCalendar(title: title, store: store, baseline: baseline) {
-            error = problem
-            saving = false
-            return
+        if applyToCalendar {
+            // BUILD216 #4：当用户确认覆盖已有日历安排时，先将冲突的旧活跃计划规范结束，避免两份计划在日历中重叠并存。
+            var effectiveBaseline = baseline
+            if !conflictDates.isEmpty {
+                store.endOtherPlans195(except: "")
+                effectiveBaseline = Dictionary(uniqueKeysWithValues: model.calendarKeys().map { ($0, store.state.days[$0] ?? DayLog()) })
+            }
+            if let problem = model.commitToCalendar(title: title, store: store, baseline: effectiveBaseline) {
+                error = problem
+                saving = false
+                return
+            }
         }
         var savedPack = false
         if willSavePack, let shared = model.sharedPlan(id: model.coverSeed, title: title, store: store) {

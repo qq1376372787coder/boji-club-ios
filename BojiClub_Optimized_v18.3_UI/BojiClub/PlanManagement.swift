@@ -48,6 +48,8 @@ struct PlanCreationSheet: View {
     @State private var prepLibrary: [LibraryExercise]?
     /// BUILD188 #1：从动作库进的预览，直接关掉时回到动作库（已勾选的动作还在）。
     @State private var returnToLibraryAfterPreview = false
+    /// BUILD216：在「开始训练」面板里直接打开 Apple 健康其他运动导入（骑行、徒步、游泳等）。
+    @State private var showHealthImport = false
     /// BUILD188 #6：训练包列表里选中的包。先收训练包列表，等它退场完（onDismiss）再打开训前准备，
     /// 不在同一个 sheet 里直接换内容（换内容时训前准备偶尔拿不到动作）。
     @State private var queuedPrepPack: ManualPlanTemplate?
@@ -66,12 +68,30 @@ struct PlanCreationSheet: View {
     private var isPast: Bool { ClubDates.key(date) < ClubDates.key(Date()) }
 
     // BUILD183 #4：训练包点一下直接进训前准备（不再有预览页）；长按菜单里编辑 / 复制 / 删除。
-    @State private var editingPack: ManualPlanTemplate?
     @State private var creatingPack = false
-    @State private var pendingDeletePack: ManualPlanTemplate?
     @State private var appeared = false
+    @State private var focusedCard: LaunchDeckCard?
     @Namespace private var zoomNamespace
     @Environment(\.bojiTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var sheetTitle: String {
+        if isPast { return "训练日期已过" }
+        return ClubDates.isFuture(date) ? "安排训练" : "开始训练"
+    }
+
+    private func deckCards(hasTodayPlan: Bool) -> [LaunchDeckCard] {
+        var items: [LaunchDeckCard] = []
+        if hasTodayPlan { items.append(.todayPlan) }
+        items.append(.strength)
+        items.append(.cardio)
+        items.append(.packs)
+        items.append(.aiPlan)
+        if !ClubDates.isFuture(date) { items.append(.health) }
+        return items
+    }
 
     /// 横向训练包：自建在前、官方精选在后，最多 8 个。
     private var carouselPacks: [ManualPlanTemplate] {
@@ -93,81 +113,102 @@ struct PlanCreationSheet: View {
     var body: some View {
         let rhythm = B180TrainingRhythm.make(store: store, date: date)
         let packs = carouselPacks
-        return ClubNavigationStack132 {
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 26) {
-                    header(rhythm)
-                        .b180StaggerIn(0, shown: appeared)
-                    if isPast {
-                        Text("请在今天或之后的日期安排训练。")
-                            .font(.subheadline)
-                            .foregroundStyle(BojiColor.textSecondary)
-                    } else {
-                        if let plan = todayPlan {
-                            todayPlanCard(plan)
-                                .b180StaggerIn(1, shown: appeared)
-                        }
-                        // BUILD185 #9：「AI 生成训练计划」「自建周计划」原来在页面最底下一行灰色小字，很难找到；
-                        // 现在紧跟在力量 / 有氧两张卡下面，做成两张等宽卡。
-                        VStack(spacing: 12) {
-                            modeCards
-                            planEntries
-                        }
-                        .b180StaggerIn(2, shown: appeared)
-                        packSection(packs)
-                            .b180StaggerIn(3, shown: appeared)
-                        if !rhythm.recent.isEmpty {
-                            recentSection(rhythm.recent)
-                                .b180StaggerIn(4, shown: appeared)
+        let plan = todayPlan
+        let cards = deckCards(hasTodayPlan: plan != nil)
+        let activeCard = focusedCard.flatMap { cards.contains($0) ? $0 : nil } ?? cards.first ?? .strength
+
+        return NavigationStack {
+            GeometryReader { geo in
+                ZStack {
+                    BojiBrandMosaicStage(
+                        mode: activeCard.mosaicMode,
+                        appeared: appeared,
+                        paused: destination != nil || creatingPack || showHealthImport
+                    )
+                    .ignoresSafeArea()
+
+                    VStack(spacing: 0) {
+                        floatingHeader(rhythm: rhythm)
+
+                        if isPast {
+                            VStack(spacing: 12) {
+                                Spacer()
+                                Image(systemName: "calendar.badge.exclamationmark")
+                                    .font(.system(size: 34, weight: .medium))
+                                    .foregroundStyle(BojiColor.textTertiary)
+                                Text("请在今天或之后的日期安排训练")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(BojiColor.textSecondary)
+                                Spacer()
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            let contentHeight = max(0, geo.size.height - 62)
+                            let upperShowcaseSpace = max(136, min(220, geo.size.height * 0.25))
+                            ScrollView(.vertical, showsIndicators: false) {
+                                VStack(spacing: 0) {
+                                    // 上半屏开放式视觉舞台：让铺满全屏的薄肌品牌动态马赛克光阵充分展示
+                                    Color.clear
+                                        .frame(height: upperShowcaseSpace)
+                                        .allowsHitTesting(false)
+
+                                    statusPill(rhythm: rhythm)
+                                        .padding(.bottom, 12)
+                                        .b180StaggerIn(0, shown: appeared)
+
+                                    modeNavigator(cards: cards, active: activeCard)
+                                        .padding(.bottom, 6)
+                                        .b180StaggerIn(1, shown: appeared)
+
+                                    heroCardDeck(
+                                        cards: cards,
+                                        active: activeCard,
+                                        plan: plan,
+                                        packs: packs,
+                                        rhythm: rhythm,
+                                        viewportWidth: geo.size.width
+                                    )
+                                    .b180StaggerIn(2, shown: appeared)
+
+                                    Spacer(minLength: 10)
+                                }
+                                .frame(minHeight: contentHeight)
+                            }
                         }
                     }
                 }
-                .padding(BojiSpace.pageInset)
-                .padding(.bottom, 20)
             }
-            // BUILD185 #2：不再强制深色（原来是墨色底 + 白字），跟随系统浅色 / 深色。
             .foregroundStyle(BojiColor.textPrimary)
-            .background { Color.appBackground.ignoresSafeArea() }
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(BojiColor.textPrimary)
-                    }
-                    .accessibilityLabel("关闭")
-                }
-            }
-            .sheet(item: $editingPack) { pack in
-                BojiPlanPackEditor(template: pack)
-                    .environment(\.clubEmbeddedNavigation132, false)
-                    .environment(\.clubPushed132, false)
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $creatingPack) {
                 BojiPlanPackEditor(template: nil)
                     .environment(\.clubEmbeddedNavigation132, false)
                     .environment(\.clubPushed132, false)
             }
-            .alert("删除这个训练包？", isPresented: Binding(get: { pendingDeletePack != nil }, set: { if !$0 { pendingDeletePack = nil } })) {
-                Button("删除", role: .destructive) {
-                    if let pack = pendingDeletePack { _ = store.deleteSyncedPlanTemplate(pack.id) }
-                    pendingDeletePack = nil
-                }
-                Button("取消", role: .cancel) { pendingDeletePack = nil }
-            } message: {
-                Text("删除后仅从训练包列表移除，已记录的历史训练不受影响。")
+            .sheet(isPresented: $showHealthImport) {
+                HealthConnectionsView(date: date)
+                    .environment(\.clubEmbeddedNavigation132, false)
+                    .environment(\.clubPushed132, false)
             }
         }
-        .bojiSheetBackground(Color.appBackground)
+        .bojiSheetBackground(colorScheme == .dark ? Color.appBackground : Color(uiColor: .systemBackground))
         .onAppear {
             store.ensurePresetPlanPacks()
+            if focusedCard == nil { focusedCard = cards.first }
             guard !appeared else { return }
             DispatchQueue.main.async { appeared = true }
         }
+        .bojiOnChange(of: focusedCard) { oldValue, newValue in
+            guard oldValue != nil, newValue != nil, oldValue != newValue else { return }
+            BojiHaptics.selection()
+        }
         .sheet(item: $destination, onDismiss: {
+            // 户外跑或室内有氧已在顶层引擎启动时，自动收起下层出发台。
+            if BojiRunEngine.shared.phase != .idle || BojiRunEngine.shared.isPresentingCockpit || BojiCardioEngine.shared.isSessionActive {
+                closeAfterChild = false
+                dismiss()
+                return
+            }
             // BUILD188 #6：训练包列表收完了，再打开这个包的训前准备。
             if let queued = queuedPrepPack, destination == nil {
                 queuedPrepPack = nil
@@ -202,49 +243,152 @@ struct PlanCreationSheet: View {
         }
     }
 
-    // MARK: 头部
+    // MARK: 悬浮液态玻璃顶栏
 
-    private func header(_ rhythm: B180TrainingRhythm) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Spacer()
-                Text(B182Eyebrow.date(date, long: true))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(BojiColor.textSecondary)
-            }
-            Text(isPast ? "训练日期已过" : "开始训练")
-                .font(.system(size: 28, weight: .bold))
+    private func floatingHeader(rhythm: B180TrainingRhythm) -> some View {
+        ZStack {
+            Text(sheetTitle)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(BojiColor.textPrimary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            if !isPast {
-                HStack(spacing: 7) {
-                    ForEach(weekDots, id: \.key) { dot in
-                        Circle()
-                            .fill(dot.trained ? BojiColor.textPrimary : BojiColor.textPrimary.opacity(0.14))
-                            .overlay(Circle().strokeBorder(BojiColor.textPrimary.opacity(dot.isToday ? 0.9 : 0), lineWidth: 1.2).padding(-3))
-                            .frame(width: 8, height: 8)
-                    }
-                    Text(rhythm.weekCount > 0 ? "本周 \(rhythm.weekCount) 练" : "本周还没练")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(BojiColor.textSecondary)
-                        .padding(.leading, 4)
+
+            HStack {
+                Button {
+                    BojiHaptics.tick()
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .frame(width: 40, height: 40)
+                        .bojiControlGlass(in: Circle(), interactive: true)
+                        .contentShape(Circle())
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(rhythm.weekCount > 0 ? "本周已练 \(rhythm.weekCount) 次" : "本周还没练")
+                .buttonStyle(.bojiTap)
+                .accessibilityLabel("关闭")
+
+                Spacer()
+
+                if !isPast {
+                    HStack(spacing: 0) {
+                        Menu {
+                            if rhythm.recent.isEmpty {
+                                Text("暂无最近训练记录")
+                            } else {
+                                Section("最近练过，一键再练") {
+                                    ForEach(rhythm.recent.prefix(5)) { session in
+                                        Button {
+                                            BojiHaptics.tick()
+                                            repeatSession(session)
+                                        } label: {
+                                            let dayText = ClubDates.label(session.date, format: "M/d")
+                                            let name = session.label.isEmpty ? "力量训练" : session.label
+                                            Label("\(dayText) \(name)（\(session.exercises.count) 动作）", systemImage: "arrow.clockwise")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "clock")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(BojiColor.textPrimary)
+                                .frame(width: 40, height: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("最近练过")
+
+                        Rectangle()
+                            .fill(BojiColor.divider)
+                            .frame(width: 0.5, height: 16)
+
+                        Menu {
+                            Button {
+                                BojiHaptics.tick()
+                                creatingPack = true
+                            } label: {
+                                Label("新建训练包", systemImage: "plus.rectangle.on.folder")
+                            }
+                            Button {
+                                BojiHaptics.tick()
+                                destination = .planPack
+                            } label: {
+                                Label("全部训练包（\(totalPackCount) 套）", systemImage: "square.stack")
+                            }
+                            Section {
+                                Button {
+                                    BojiHaptics.tick()
+                                    destination = .ai
+                                } label: {
+                                    Label("AI 生成训练计划", systemImage: "sparkles")
+                                }
+                                Button {
+                                    BojiHaptics.tick()
+                                    destination = .repeated
+                                } label: {
+                                    Label("手动编排周期课表", systemImage: "calendar.badge.plus")
+                                }
+                            }
+                            if !ClubDates.isFuture(date) {
+                                Section {
+                                    Button {
+                                        BojiHaptics.tick()
+                                        showHealthImport = true
+                                    } label: {
+                                        Label("从 Apple 健康导入其他运动", systemImage: "figure.outdoor.cycle")
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(BojiColor.textPrimary)
+                                .frame(width: 40, height: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("更多开始方式")
+                    }
+                    .bojiControlGlass(in: Capsule(), interactive: true)
+                }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
     }
 
-    /// 本周一到周日，每天一个小圆点：练过实心，今天外圈一道细环。只是陈述事实。
-    private var weekDots: [(key: String, trained: Bool, isToday: Bool)] {
-        let cal = ClubDates.calendar
-        guard let week = cal.dateInterval(of: .weekOfYear, for: date) else { return [] }
-        let trained = store.derived.trainedDayKeys
-        return (0..<7).compactMap { offset in
-            guard let day = cal.date(byAdding: .day, value: offset, to: week.start) else { return nil }
-            let key = ClubDates.key(day)
-            return (key, trained.contains(key), cal.isDate(day, inSameDayAs: date))
+    // MARK: 中段轻状态胶囊
+
+    private func statusPill(rhythm: B180TrainingRhythm) -> some View {
+        let text = statusPillText(rhythm)
+        return Text(text)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(BojiColor.textPrimary.opacity(0.84))
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            .minimumScaleFactor(0.84)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .bojiControlGlass(in: Capsule())
+            .padding(.horizontal, 24)
+            .accessibilityLabel(text)
+    }
+
+    private func statusPillText(_ rhythm: B180TrainingRhythm) -> String {
+        let dateStamp = ClubDates.label(date, format: "M月d日 EEE")
+        if ClubDates.calendar.isDateInToday(date), store.calendarDay217(date).status == .restDay {
+            return "\(dateStamp)，今日原为休息日"
         }
+        if rhythm.weekCount > 0 {
+            return "\(dateStamp)，本周已完成 \(rhythm.weekCount) 练"
+        }
+        if let next = AdvanceRules217.dates(after: date, state: store.state).first {
+            let dayText = ClubDates.calendar.isDateInTomorrow(next) ? "明日" : ClubDates.label(next, format: "M/d")
+            let focus = store.calendarDay217(next).focus.trimmingCharacters(in: .whitespaces)
+            if !focus.isEmpty {
+                return "\(dateStamp)，本周还没练，\(dayText) \(focus)"
+            }
+        }
+        return "\(dateStamp)，本周还没练"
     }
 
     // MARK: 今天的计划（只有自己排了课表才出现）
@@ -270,148 +414,11 @@ struct PlanCreationSheet: View {
                        minutes: WorkoutDurationEstimate.minutes(movements: movements, defaultRest: rest))
     }
 
-    private func todayPlanCard(_ plan: DayPlan) -> some View {
-        Button {
-            BojiHaptics.tick()
-            if Calendar.current.isDateInToday(date) {
-                prepPack = nil
-                prepLibrary = nil
-                returnToLibraryAfterPreview = false
-                destination = .preWorkoutPreview()
-            } else {
-                onOpenWorkout?()
-                dismiss()
-            }
-        } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(Calendar.current.isDateInToday(date) ? "今天的计划" : "这天的计划")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(BojiColor.textSecondary)
-                    Text(plan.focus)
-                        .font(.system(size: 22, weight: .bold))
-                        .lineLimit(1)
-                    Text("\(plan.moves) 个动作  约 \(plan.minutes) 分钟")
-                        .font(.system(size: 13))
-                        .foregroundStyle(BojiColor.textSecondary)
-                }
-                Spacer(minLength: 8)
-                HStack(spacing: 6) {
-                    Text("开始")
-                    Image(systemName: "play.fill").font(.system(size: 11, weight: .bold))
-                }
-                .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(BojiColor.invertedInk)
-                .padding(.horizontal, 16)
-                .frame(height: 40)
-                .bojiProminentGlass(in: Capsule(), interactive: true)
-            }
-            .padding(16)
-            .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
-            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
-        .buttonStyle(.bojiTap)
-        .accessibilityIdentifier("create-todayPlan")
-    }
-
-    // MARK: 力量 / 有氧两张大卡
-
-    private var modeCards: some View {
-        HStack(spacing: 12) {
-            B183ModeCard(title: "力量", subtitle: "自己挑动作", art: .barbell,
-                         identifier: "create-freeLibrary") { destination = .freeLibrary }
-                .b180ZoomSource("freeLibrary", in: zoomNamespace)
-            B183ModeCard(title: "跑步 / 有氧", subtitle: "户外、跑步机", art: .route,
-                         identifier: "create-cardio") { destination = .cardio }
-        }
-    }
-
-    // MARK: 我的训练包
-
-    private func packSection(_ packs: [ManualPlanTemplate]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("我的训练包")
-                    .font(.system(size: 17, weight: .bold))
-                Spacer()
-                Button("新建") { BojiHaptics.tick(); creatingPack = true }
-                Button("全部") { BojiHaptics.tick(); destination = .planPack }
-                    .accessibilityIdentifier("create-planPack")
-                    .padding(.leading, 14)
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .buttonStyle(.bojiTap)
-            .foregroundStyle(BojiColor.textSecondary)
-            if packs.isEmpty {
-                Button {
-                    BojiHaptics.tick()
-                    creatingPack = true
-                } label: {
-                    Label("新建第一个训练包", systemImage: "plus")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 64)
-                        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                .buttonStyle(.bojiTap)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 12) {
-                        ForEach(packs) { pack in
-                            BojiPackPosterCard(pack: pack, width: 132) { startPack(pack) }
-                                .contextMenu { packMenu(pack) }
-                        }
-                    }
-                    .bojiScrollTargets()
-                }
-                .bojiAligned()
-                .bojiMargins(.horizontal, BojiSpace.pageInset)
-                .padding(.horizontal, -BojiSpace.pageInset)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func packMenu(_ pack: ManualPlanTemplate) -> some View {
-        let isPreset = BojiPlanPackEngine.isPreset(pack)
-        Button { startPack(pack) } label: { Label("预览并准备开练", systemImage: "play.fill") }
-        Button { addPackDirectly(pack) } label: {
-            Label(Calendar.current.isDateInToday(date) ? "直接加到今天" : "直接加到\(ClubDates.label(date, format: "M月d日"))", systemImage: "calendar.badge.plus")
-        }
-        if !isPreset {
-            Button { editingPack = pack } label: { Label("编辑", systemImage: "pencil") }
-        }
-        Button {
-            let forked = BojiPlanPackEngine.forkPreset(pack, title: pack.draft.title + " 副本")
-            if store.saveSyncedPlanTemplate(forked) {
-                BojiHaptics.success()
-                editingPack = forked
-            }
-        } label: { Label(isPreset ? "复制一份来改" : "复制", systemImage: "plus.square.on.square") }
-        if !isPreset {
-            Button(role: .destructive) { pendingDeletePack = pack } label: { Label("删除", systemImage: "trash") }
-        }
-    }
-
-    /// BUILD187 #2：点训练包 = 打开训前准备预览这个包，不写入当天（原来点一下就加进了今天）。
-    private func startPack(_ pack: ManualPlanTemplate) {
-        guard store.requireMemberWrite(.addToPlan, retry: {}) else { return }
-        prepLibrary = nil
-        returnToLibraryAfterPreview = false
-        prepPack = pack
-        destination = .preWorkoutPreview(pack: pack, library: nil)
-    }
-
-    /// 长按菜单里明确选「直接加到今天」：照旧写入，然后进训前准备（其它日期收页后打开训练页）。
-    private func addPackDirectly(_ pack: ManualPlanTemplate) {
-        guard store.requireMemberWrite(.addToPlan, retry: {}) else { return }
-        let dayHasExercises = !store.log(for: date).trainingLog.exercises.isEmpty
-        guard store.applyPlanPack(pack, on: date, mode: dayHasExercises ? .append : .replace) else { return }
-        BojiHaptics.success()
-        prepPack = nil
-        prepLibrary = nil
-        returnToLibraryAfterPreview = false
+    private func openTodayPlanPreview() {
         if Calendar.current.isDateInToday(date) {
+            prepPack = nil
+            prepLibrary = nil
+            returnToLibraryAfterPreview = false
             destination = .preWorkoutPreview()
         } else {
             onOpenWorkout?()
@@ -419,98 +426,328 @@ struct PlanCreationSheet: View {
         }
     }
 
-    // MARK: 最近练过
+    // MARK: 下半场：居中巨幕大卡片横滑 Deck（左右露边）
 
-    private func recentSection(_ recent: [B180TrainingRhythm.RecentSession]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("最近练过")
-                .font(.system(size: 17, weight: .bold))
-            VStack(spacing: 0) {
-                ForEach(Array(recent.enumerated()), id: \.element.id) { index, session in
-                    Button {
-                        BojiHaptics.tick()
-                        repeatSession(session)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Text(ClubDates.label(session.date, format: "M月d日"))
-                                .font(.system(size: 13, weight: .medium).monospacedDigit())
-                                .foregroundStyle(BojiColor.textSecondary)
-                                .frame(width: 62, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(session.label.isEmpty ? "力量训练" : session.label)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .lineLimit(1)
-                                Text("\(session.exercises.count) 个动作，约 \(session.minutes) 分钟")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(BojiColor.textSecondary)
+    @ViewBuilder
+    private func heroCardDeck(cards: [LaunchDeckCard], active: LaunchDeckCard, plan: DayPlan?, packs: [ManualPlanTemplate],
+                              rhythm: B180TrainingRhythm, viewportWidth: CGFloat) -> some View {
+        let cardWidth = min(314, max(256, viewportWidth * 0.77))
+        let sideInset = max(18, (viewportWidth - cardWidth) / 2)
+        if #available(iOS 17.0, *) {
+            // 仅 5–6 张卡，使用非懒加载 HStack + contentMargins + scrollPosition(anchor: .center)
+            // 彻底根治点击「AI 计划」等靠后模式时因未测量懒加载项导致的卡片停偏、不居中问题。
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    ForEach(cards) { card in
+                        deckCardView(card: card, isActive: card == active, plan: plan, packs: packs, rhythm: rhythm)
+                            .frame(width: cardWidth)
+                            .id(card)
+                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                                content
+                                    .scaleEffect(reduceMotion ? 1 : 1 - abs(phase.value) * 0.05)
+                                    .opacity(1 - abs(phase.value) * 0.18)
                             }
-                            Spacer(minLength: 6)
-                            HStack(spacing: 2) {
-                                Text("再练一次")
-                                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
-                            }
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(BojiColor.textSecondary)
-                        }
-                        .frame(minHeight: 58)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.bojiTap)
-                    .accessibilityIdentifier(index == 0 ? "create-repeatLast" : "create-repeat-\(index)")
-                    if index < recent.count - 1 {
-                        Rectangle().fill(BojiColor.divider).frame(height: 0.5)
                     }
                 }
+                .scrollTargetLayout()
+                .padding(.top, 10)
+                .padding(.bottom, 20)
             }
-            .padding(.horizontal, 14)
-            .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .contentMargins(.horizontal, sideInset, for: .scrollContent)
+            .scrollClipDisabled()
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: $focusedCard, anchor: .center)
+        } else {
+            BojiCardStrip16(selected: $focusedCard, spacing: 14, inset: sideInset, initialID: cards.first) {
+                ForEach(cards) { card in
+                    deckCardView(card: card, isActive: card == active, plan: plan, packs: packs, rhythm: rhythm)
+                        .frame(width: cardWidth)
+                        .padding(.top, 10)
+                        .padding(.bottom, 20)
+                        .bojiCardID(card)
+                }
+            }
         }
     }
 
-    /// BUILD185 #9：两张等宽卡，跟在力量 / 有氧下面。
-    private var planEntries: some View {
-        HStack(spacing: 12) {
-            planEntry(symbol: "sparkles", title: "AI 生成训练计划", detail: "按目标自动安排",
-                      identifier: "create-ai") { destination = .ai }
-            planEntry(symbol: "calendar.badge.plus", title: "编排计划", detail: "按星期、练几休几或分化循环",
-                      identifier: "create-repeated") { destination = .repeated }
-        }
-    }
+    @ViewBuilder
+    private func deckCardView(card: LaunchDeckCard, isActive: Bool, plan: DayPlan?, packs: [ManualPlanTemplate],
+                              rhythm: B180TrainingRhythm) -> some View {
+        let isFutureDate = ClubDates.isFuture(date)
+        let libraryCount = ExerciseVisibleCatalog.count
+        let lastSession = rhythm.recent.first
 
-    private func planEntry(symbol: String, title: String, detail: String, identifier: String, action: @escaping () -> Void) -> some View {
-        Button {
-            BojiHaptics.tick()
-            action()
-        } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(BojiColor.textPrimary)
-                    .frame(width: 36, height: 36)
-                    .background(BojiColor.subtleSurface, in: Circle())
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
+        let cardBody = VStack(spacing: 0) {
+            Spacer(minLength: 10)
+
+            // 1. 中心雕塑方标（训练包卡展示三张真实海报扇形叠放）
+            if card == .packs && !packs.isEmpty {
+                LaunchPackFanArt(packs: Array(packs.prefix(3)))
+                    .frame(height: 76)
+            } else {
+                deckIconBadge(card: card)
+                    .frame(height: 76)
+            }
+
+            Spacer(minLength: 16)
+
+            // 2. 居中 22pt 粗体主标题
+            Text(cardTitle(card, plan: plan))
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(BojiColor.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .multilineTextAlignment(.center)
+
+            // 3. 1–2 行克制说明（统一双行占位高度，相邻卡元素像素级对齐）
+            Text(cardSubtitle(card, plan: plan, libraryCount: libraryCount))
+                .font(.system(size: 13))
+                .foregroundStyle(BojiColor.textSecondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 36, alignment: .top)
+                .padding(.top, 8)
+                .padding(.horizontal, 10)
+
+            Spacer(minLength: 18)
+
+            // 4. 全宽纯黑液态玻璃大胶囊主按钮
+            Button {
+                BojiHaptics.tick()
+                runPrimaryAction(card: card)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: card.ctaSymbol)
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(BojiColor.textPrimary)
+                    Text(cardCTATitle(card, isFuture: isFutureDate))
+                        .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                    Text(detail)
-                        .font(.system(size: 13))
-                        .foregroundStyle(BojiColor.textSecondary)
-                        .lineLimit(1)
                 }
+                .foregroundStyle(BojiColor.invertedInk)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .bojiProminentGlass(in: Capsule(), interactive: true)
+                .contentShape(Capsule())
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
-            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .buttonStyle(.bojiTap)
+            .accessibilityIdentifier(card.primaryIdentifier)
+
+            // 5. 主按钮下方 1 行优雅次级文字链（对齐参考图底链）
+            Button {
+                BojiHaptics.tick()
+                runSecondaryAction(card: card, isFuture: isFutureDate, lastSession: lastSession)
+            } label: {
+                Text(cardSecondaryTitle(card, isFuture: isFutureDate, lastSession: lastSession))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .underline()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.bojiTap)
+            .accessibilityIdentifier(cardSecondaryIdentifier(card, hasRecent: lastSession != nil))
+            .padding(.top, 6)
         }
-        .buttonStyle(.bojiTap)
-        .accessibilityIdentifier(identifier)
+        .padding(.horizontal, 22)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity)
+        .frame(height: dynamicTypeSize.isAccessibilitySize ? nil : 308)
+        .frame(minHeight: 308)
+        .bojiNativeGlassCard()
+        .overlay {
+            if !isActive {
+                Color.clear
+                    .contentShape(RoundedRectangle(cornerRadius: BojiDS3.Radius.cover, style: .continuous))
+                    .onTapGesture {
+                        withAnimation(reduceMotion ? nil : BojiDS3.Motion.quick(false)) {
+                            focusedCard = card
+                        }
+                    }
+            }
+        }
+
+        if card == .strength {
+            cardBody.b180ZoomSource("freeLibrary", in: zoomNamespace)
+        } else {
+            cardBody
+        }
     }
 
+    private func deckIconBadge(card: LaunchDeckCard) -> some View {
+        let colors = card.arcColors
+        let badgeShape = RoundedRectangle(cornerRadius: BojiDS3.Radius.row, style: .continuous)
+        return ZStack {
+            Image(systemName: card.iconSymbol)
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: colors,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+        }
+        .frame(width: 66, height: 66)
+        .bojiControlGlass(in: badgeShape)
+    }
 
+    private func modeNavigator(cards: [LaunchDeckCard], active: LaunchDeckCard) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(cards) { card in
+                        let isCurrent = card == active
+                        Button {
+                            guard !isCurrent else { return }
+                            withAnimation(reduceMotion ? nil : BojiDS3.Motion.quick(false)) {
+                                focusedCard = card
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: card.iconSymbol)
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(card.shortTabTitle)
+                                    .font(.system(size: 13, weight: isCurrent ? .semibold : .medium))
+                                    .fixedSize()
+                            }
+                            .foregroundStyle(isCurrent ? BojiColor.invertedInk : BojiColor.textPrimary)
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .bojiModeGlassChip(selected: isCurrent)
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.bojiTap)
+                        .id(card)
+                        .accessibilityLabel(card.accessibilityTitle)
+                        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                    }
+                }
+                .clubGlassGroup(spacing: 8)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 6)
+            }
+            .bojiOnChange(of: active) { _, next in
+                withAnimation(reduceMotion ? nil : BojiDS3.Motion.quick(false)) {
+                    proxy.scrollTo(next, anchor: .center)
+                }
+            }
+        }
+    }
+
+    // MARK: 卡片文案与路由
+
+    private func cardTitle(_ card: LaunchDeckCard, plan: DayPlan?) -> String {
+        switch card {
+        case .todayPlan: return plan?.focus ?? "今天的计划"
+        case .strength: return "力量训练"
+        case .cardio: return "跑步与有氧"
+        case .packs: return "我的训练包"
+        case .aiPlan: return "AI 定制计划"
+        case .health: return "Apple 健康导入"
+        }
+    }
+
+    private func cardSubtitle(_ card: LaunchDeckCard, plan: DayPlan?, libraryCount: Int) -> String {
+        switch card {
+        case .todayPlan:
+            if let plan { return "\(plan.moves) 个动作，约 \(plan.minutes) 分钟，安排已就绪" }
+            return "按计划节奏开始今天的训练"
+        case .strength:
+            return libraryCount > 0
+                ? "收录 \(libraryCount) 个动作，按肌群自由挑选组合"
+                : "自由挑选动作，按肌群组合你的训练"
+        case .cardio:
+            return "支持户外 GPS 跑、跑步机、划船与滑雪机"
+        case .packs:
+            return totalPackCount > 0
+                ? "\(totalPackCount) 套精选与自建模板，一键预览开练"
+                : "把常用训练保存成模板，下次一键开练"
+        case .aiPlan:
+            return "根据目标、器械与日程，自动编排专属周期课表"
+        case .health:
+            return "把手表记录的骑行、徒步、游泳一键计入今日"
+        }
+    }
+
+    private func cardCTATitle(_ card: LaunchDeckCard, isFuture: Bool) -> String {
+        switch card {
+        case .todayPlan: return isFuture ? "查看当天安排" : "开始今日训练"
+        case .strength: return isFuture ? "挑选动作安排" : "挑选动作，立刻开练"
+        case .cardio: return isFuture ? "安排跑步或有氧" : "选择有氧模式"
+        case .packs: return "浏览全部训练包"
+        case .aiPlan: return "AI 生成训练计划"
+        case .health: return "从 Apple 健康导入"
+        }
+    }
+
+    private func cardSecondaryTitle(_ card: LaunchDeckCard, isFuture: Bool,
+                                    lastSession: B180TrainingRhythm.RecentSession?) -> String {
+        switch card {
+        case .todayPlan:
+            return isFuture ? "或改用训练包安排" : "或改用训练包开练"
+        case .strength:
+            if let last = lastSession {
+                let stamp = ClubDates.label(last.date, format: "M/d")
+                let name = last.label.isEmpty ? "力量训练" : last.label
+                return "再练一次：\(stamp) \(name)"
+            }
+            return "或从训练包快速开始"
+        case .cardio:
+            return isFuture ? "打开全部室内外有氧" : "直接开始户外跑"
+        case .packs:
+            return "新建自定义训练包"
+        case .aiPlan:
+            return "自己手动编排周期课表"
+        case .health:
+            return "查看已同步体征与自动导入"
+        }
+    }
+
+    private func cardSecondaryIdentifier(_ card: LaunchDeckCard, hasRecent: Bool) -> String {
+        switch card {
+        case .strength: return hasRecent ? "create-repeatLast" : "create-strength-alt"
+        case .aiPlan: return "create-repeated"
+        default: return "create-\(card.rawValue)-secondary"
+        }
+    }
+
+    private func runPrimaryAction(card: LaunchDeckCard) {
+        switch card {
+        case .todayPlan: openTodayPlanPreview()
+        case .strength: destination = .freeLibrary
+        case .cardio: destination = .cardio
+        case .packs: destination = .planPack
+        case .aiPlan: destination = .ai
+        case .health: showHealthImport = true
+        }
+    }
+
+    private func runSecondaryAction(card: LaunchDeckCard, isFuture: Bool,
+                                    lastSession: B180TrainingRhythm.RecentSession?) {
+        switch card {
+        case .todayPlan:
+            destination = .planPack
+        case .strength:
+            if let last = lastSession { repeatSession(last) } else { destination = .planPack }
+        case .cardio:
+            if isFuture {
+                destination = .cardio
+            } else {
+                BojiRunMode.requestedLaunchMode = .outdoor
+                destination = .run
+            }
+        case .packs:
+            creatingPack = true
+        case .aiPlan:
+            destination = .repeated
+        case .health:
+            showHealthImport = true
+        }
+    }
 
     /// 「最近练过」某一场：把那一场的力量动作（含当时的重量、次数、组间休息）按训练包的同一条路径加到当天。
     private func repeatSession(_ session: B180TrainingRhythm.RecentSession) {
@@ -555,7 +792,7 @@ struct PlanCreationSheet: View {
                                 customExercises: store.customExercises,
                                 dayExerciseCount: store.log(for: date).trainingLog.exercises.count,
                                 onAddedForAnotherDay: {
-            // 其它日期点「加到某天」：预览自己会收页；收完后把下面的动作库 / 训练包列表也收掉，再收本页并打开训练页。
+            // 未来日期点「加到某天」：预览自己会收页；收完后把下面的动作库 / 训练包列表也收掉，再收本页并打开训练页。
             librarySelection = []
             openWorkoutAfterChild = true
             closeAfterChild = true
@@ -641,6 +878,8 @@ struct PlanCreationSheet: View {
                 .environment(\.clubPushed132, false)
             case .run:
                 BojiRunLaunchSheet(targetDate: date)
+                    .environment(\.clubEmbeddedNavigation132, false)
+                    .environment(\.clubPushed132, false)
             case .cardio:
                 AddCardioSheet(date: date, onRunSelected: {
                     destination = .run
@@ -653,10 +892,16 @@ struct PlanCreationSheet: View {
                     closeAfterChild = true
                     destination = nil
                 })
+                .environment(\.clubEmbeddedNavigation132, false)
+                .environment(\.clubPushed132, false)
             case .ai:
                 PlanView(date: date, onPlanApplied: { dismiss() })
+                    .environment(\.clubEmbeddedNavigation132, false)
+                    .environment(\.clubPushed132, false)
             case .repeated:
                 BojiPlanWorkbench197(startDate: date, onSaved: { dismiss() })
+                    .environment(\.clubEmbeddedNavigation132, false)
+                    .environment(\.clubPushed132, false)
             case .planPack:
                 BojiPlanPackSheet(date: date, dismissesItself: false, onChoosePack: { pack in
                     // BUILD187 #2：选中训练包 → 训前准备预览（任何日期都先预览，不直接写入）。
@@ -674,6 +919,138 @@ struct PlanCreationSheet: View {
     }
 }
 
+private enum LaunchDeckCard: String, Identifiable, Hashable {
+    case todayPlan
+    case strength
+    case cardio
+    case packs
+    case aiPlan
+    case health
+
+    var id: String { rawValue }
+
+    var iconSymbol: String {
+        switch self {
+        case .todayPlan: return "flame.fill"
+        case .strength: return "dumbbell.fill"
+        case .cardio: return "figure.run"
+        case .packs: return "square.stack.fill"
+        case .aiPlan: return "sparkles"
+        case .health: return "figure.outdoor.cycle"
+        }
+    }
+
+    var ctaSymbol: String {
+        switch self {
+        case .todayPlan: return "play.fill"
+        case .strength: return "dumbbell.fill"
+        case .cardio: return "figure.run"
+        case .packs: return "square.stack.fill"
+        case .aiPlan: return "sparkles"
+        case .health: return "figure.outdoor.cycle"
+        }
+    }
+
+    var primaryIdentifier: String {
+        switch self {
+        case .todayPlan: return "create-todayPlan"
+        case .strength: return "create-freeLibrary"
+        case .cardio: return "create-cardio"
+        case .packs: return "create-planPack"
+        case .aiPlan: return "create-ai"
+        case .health: return "create-healthImport"
+        }
+    }
+
+    var accessibilityTitle: String {
+        switch self {
+        case .todayPlan: return "今日计划"
+        case .strength: return "力量训练"
+        case .cardio: return "跑步有氧"
+        case .packs: return "我的训练包"
+        case .aiPlan: return "AI 定制计划"
+        case .health: return "Apple 健康导入"
+        }
+    }
+
+    var shortTabTitle: String {
+        switch self {
+        case .todayPlan: return "今日计划"
+        case .strength: return "力量"
+        case .cardio: return "跑步有氧"
+        case .packs: return "训练包"
+        case .aiPlan: return "AI 计划"
+        case .health: return "健康导入"
+        }
+    }
+
+    /// 统一采用薄肌 AppIcon 官方冷灰蓝四阶品牌色（彻底去除杂色彩虹感）。
+    var arcColors: [Color] {
+        switch self {
+        case .todayPlan: return [BojiColor.logoCap, BojiColor.logoRibbon]
+        case .strength: return [BojiColor.logoCap, BojiColor.logoRibbon]
+        case .cardio: return [BojiColor.logoRibbon, BojiColor.logoBowl]
+        case .packs: return [BojiColor.logoCap, BojiColor.logoBowl]
+        case .aiPlan: return [BojiColor.logoRibbon, BojiColor.logoCap]
+        case .health: return [BojiColor.logoRibbon, BojiColor.logoBowl]
+        }
+    }
+
+    var mosaicMode: BojiMosaicMode {
+        switch self {
+        case .todayPlan: return .brandB
+        case .strength: return .strength
+        case .cardio: return .cardio
+        case .packs: return .packs
+        case .aiPlan: return .ai
+        case .health: return .heartbeat
+        }
+    }
+}
+
+/// 我的训练包卡片顶部主视觉：三张真实训练包海报呈优雅扇形微倾叠放。
+private struct LaunchPackFanArt: View {
+    let packs: [ManualPlanTemplate]
+    @ObservedObject private var coverStore = BojiPackCoverStore.shared
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let _ = coverStore.revision
+        let shown = Array(packs.prefix(3))
+        ZStack {
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, pack in
+                let isCenter = (shown.count == 1) || (shown.count == 3 && index == 1) || (shown.count == 2 && index == 1)
+                let offsetX: CGFloat = {
+                    switch shown.count {
+                    case 1: return 0
+                    case 2: return index == 0 ? -14 : 14
+                    default: return index == 0 ? -24 : (index == 1 ? 0 : 24)
+                    }
+                }()
+                let angle: Double = {
+                    switch shown.count {
+                    case 1: return 0
+                    case 2: return index == 0 ? -7 : 7
+                    default: return index == 0 ? -10 : (index == 1 ? 0 : 10)
+                    }
+                }()
+                BojiPackPoster(template: pack, photo: coverStore.image(for: pack.id))
+                    .frame(width: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: BojiDS3.Radius.small, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: BojiDS3.Radius.small, style: .continuous)
+                            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.75), lineWidth: 0.75)
+                    )
+                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 8, y: 4)
+                    .rotationEffect(.degrees(angle))
+                    .offset(x: offsetX, y: isCenter ? -4 : 3)
+                    .zIndex(isCenter ? 2 : 1)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - 统一训前预览页（动作图 + 预估时长/消耗 + 真实可用 Watch/AirPods 开关 + 3 秒震动音效倒计时）
 
 struct BojiWorkoutPreviewSheet: View {
@@ -686,11 +1063,14 @@ struct BojiWorkoutPreviewSheet: View {
     /// 预览的不是今天：点「加到某天」写入后调用（外层收页后打开训练页）。
     var onAddedForAnotherDay: (() -> Void)?
     var onStartConfirmed: () -> Void
+    /// BUILD214 #10：从「调整动作和组数」进来：只改这天的动作和组数，底部是「完成」，不开练。
+    let adjustOnly: Bool
 
     init(date: Date, pendingPack: ManualPlanTemplate? = nil, pendingLibrary: [LibraryExercise]? = nil,
-         customExercises: [CustomExercise] = [], dayExerciseCount: Int = 0,
+         customExercises: [CustomExercise] = [], dayExerciseCount: Int = 0, adjustOnly: Bool = false,
          onAddedForAnotherDay: (() -> Void)? = nil, onStartConfirmed: @escaping () -> Void) {
         self.date = date
+        self.adjustOnly = adjustOnly
         self.pendingPack = pendingPack
         self.pendingLibrary = (pendingLibrary?.isEmpty == false) ? pendingLibrary : nil
         self.onAddedForAnotherDay = onAddedForAnotherDay
@@ -729,6 +1109,14 @@ struct BojiWorkoutPreviewSheet: View {
     /// 倒计时全屏层收完再去开训练页。顺序不能反：全屏层还在退场时收 sheet，
     /// 两个 modal 会抢同一个 presenter，表现就是「倒计时结束什么都没发生」。
     @State private var pendingStartAfterCountdown = false
+    @State private var backfillSeed: BackfillSeed?
+    @State private var backfillSaved = false
+    @State private var previewOwner217: Int?
+    private struct BackfillSeed: Identifiable {
+        let id = UUID()
+        let exercises: [Exercise]
+        let date: Date
+    }
     @State private var showLibrary = false
     @State private var librarySelection: [LibraryExercise] = []
     @State private var editingSourcePack: ManualPlanTemplate?
@@ -745,15 +1133,20 @@ struct BojiWorkoutPreviewSheet: View {
     /// 预览时调过顺序：当天已有动作 + 草稿的完整顺序（写入后按它重排）。
     @State private var pendingOrder: [UUID]?
     @State private var committed = false
+    /// BUILD214 #10：点开改组数的那一行。
+    @State private var editingRowID: UUID?
+    @AppStorage("boji.preview.doseEditHintSeen") private var doseEditHintSeen = false
 
     /// 还在预览、没写进当天。
     private var isPending: Bool { (pendingPack != nil || pendingLibrary != nil) && !committed }
     private var isToday: Bool { ClubDates.calendar.isDateInToday(date) }
+    /// BUILD214：过去的日子只能补记，不能开练。
+    private var isPastDay: Bool { ClubDates.key(date) < ClubDates.key(Date()) }
 
     private var exercises: [Exercise] {
         let log = store.log(for: date).trainingLog
         // v11 #14：当前场次已保存（例如刚结束一场跑步），预览新训练包/自选动作时不带入已保存场次的旧动作。
-        let day = (isPending && log.workoutSavedAt != nil) ? [] : log.exercises
+        let day = (isPending && (isPastDay || log.workoutSavedAt != nil)) ? [] : log.exercises
         guard isPending else { return day }
         let combined = day + draft
         guard let order = pendingOrder else { return combined }
@@ -801,6 +1194,12 @@ struct BojiWorkoutPreviewSheet: View {
         } else if let pack = sourcePack {
             Section(pack.draft.title) {
                 Button { copySourcePack(pack) } label: { Label("复制为我的训练包", systemImage: "plus.square.on.square") }
+            }
+            // BUILD216 #10：官方精选训练包在预览菜单里同样提供删除键。
+            if store.syncedPlanTemplates().contains(where: { $0.id == pack.id }) {
+                Section {
+                    Button(role: .destructive) { deletingSourcePack = pack } label: { Label("删除训练包", systemImage: "trash") }
+                }
             }
         }
         if canSaveDayAsPack {
@@ -850,8 +1249,8 @@ struct BojiWorkoutPreviewSheet: View {
         if !watchSync.isPaired { return "还没配对 Apple Watch" }
         return "手表上还没装薄肌"
     }
-    /// #11：AirPods 必须已连接（音频路由为耳机）且有运动权限才能开启。
-    private var airpodsAvailable: Bool { airpods.isHeadphoneRouteActive && !airpods.authorizationDenied && airpods.linkState != .unauthorized && airpods.linkState != .unsupported }
+    /// #11：AirPods 必须已连接支持头部追踪的耳机且有运动权限才能开启。
+    private var airpodsAvailable: Bool { airpods.isHeadphoneRouteActive && !airpods.hasConfirmedNonMotionHeadphone && !airpods.authorizationDenied && airpods.linkState != .unauthorized && airpods.linkState != .unsupported }
 
     /// BUILD169：按动作逐个估算，而不是「总组数 × 2.1 分钟」（休息、计时动作都没算进去，30 分钟有氧只算 2 分钟）。
     /// 力量：每组 次数 × 3 秒 + 组间休息（最后一组不算）；计时 / 有氧：按设定时长；每换一个动作 +60 秒；开头热身 5 分钟。
@@ -1017,19 +1416,49 @@ struct BojiWorkoutPreviewSheet: View {
                 }
                 .safeAreaInset(edge: .bottom) {
                     Group {
-                        if isPending && !isToday {
-                            // BUILD187 #2：预览的是别的日期：明确点一下才加进那一天。
+                        if adjustOnly && !isPending {
+                            // BUILD214 #10：改动点完就已经保存，这里只收页。
                             Button {
-                                guard commitPendingIfNeeded() else { return }
                                 BojiHaptics.success()
-                                onAddedForAnotherDay?()
+                                onStartConfirmed()
                                 dismiss()
                             } label: {
-                                Text("加到\(ClubDates.label(date, format: "M月d日"))")
+                                Text("完成")
                             }
                             .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .large, fillsWidth: true))
-                            .disabled(exercises.isEmpty)
-                            .accessibilityIdentifier("pack-preview-add-to-day")
+                        } else if isPending && !isToday {
+                            // BUILD187 #2：预览的是别的日期：明确点一下才加进那一天。
+                            // BUILD217：过去只把预览交给补记草稿，未来才允许提交计划。
+                            VStack(spacing: 6) {
+                                Button {
+                                    if isPastDay {
+                                        guard let previewOwner217, store.editingAccountID == previewOwner217 else {
+                                            store.message = "账号已变化，请重新打开训练包。"; dismiss(); return
+                                        }
+                                        guard store.requireMemberWrite(.addToPlan, retry: {}) else { return }
+                                        guard store.log(for: date).exercises.count + exercises.count <= 30 else {
+                                            store.message = "一天最多 30 个动作，请减少训练包中的动作。"
+                                            return
+                                        }
+                                        backfillSeed = BackfillSeed(exercises: exercises, date: date)
+                                        return
+                                    }
+                                    guard commitPendingIfNeeded() else { return }
+                                    BojiHaptics.success()
+                                    onAddedForAnotherDay?()
+                                    dismiss()
+                                } label: {
+                                    Text((isPastDay ? "补记到" : "加到") + ClubDates.label(date, format: "M月d日"))
+                                }
+                                .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .large, fillsWidth: true))
+                                .disabled(exercises.isEmpty)
+                                .accessibilityIdentifier("pack-preview-add-to-day")
+                                if isPastDay {
+                                    Text("补记不计时，下一步按实际做了的组填。")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(BojiColor.textTertiary)
+                                }
+                            }
                         } else {
                             BojiHoldToStartButton(
                                 title: "按住  开始训练",
@@ -1055,6 +1484,7 @@ struct BojiWorkoutPreviewSheet: View {
                     }
                 }
                 .onAppear {
+                    if previewOwner217 == nil { previewOwner217 = store.editingAccountID }
                     BojiCountdownSound.shared.prepare()
                     BojiCountdownHaptics.shared.prepare()
                     fillDraftIfNeeded()
@@ -1112,6 +1542,15 @@ struct BojiWorkoutPreviewSheet: View {
                 }
             }
 
+        }
+        .fullScreenCover(item: $backfillSeed, onDismiss: {
+            guard backfillSaved else { return }
+            backfillSaved = false
+            onStartConfirmed()
+        }) { seed in
+            BojiBackfillWorkoutView(date: seed.date, seed: seed.exercises, onSaved: { backfillSaved = true })
+                .environment(\.clubEmbeddedNavigation132, false)
+                .environment(\.clubPushed132, false)
         }
         // 3-2-1-GO 是全屏仪式：必须离开 sheet 的圆角框，否则顶部必然留一条空白。
         // 用全屏层承载，收场统一走 onDismiss，保证「全屏退出 → sheet 退出 → 开训练页」这个顺序。
@@ -1174,7 +1613,9 @@ struct BojiWorkoutPreviewSheet: View {
 
     private var plainPreviewHeader: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(B182Eyebrow.date(date, long: true) + "，第 \(store.derived.trainedDayKeys.count + 1) 练")
+            Text(adjustOnly
+                 ? "调整\(isToday ? "今天" : ClubDates.label(date, format: "M月d日"))的训练，点动作改组数"
+                 : B182Eyebrow.date(date, long: true) + "，第 \(store.derived.trainedDayKeys.count + 1) 练")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(BojiColor.textSecondary)
             Text(focusTitle)
@@ -1210,7 +1651,7 @@ struct BojiWorkoutPreviewSheet: View {
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(BojiColor.textPrimary)
                     Spacer()
-                    Text("左滑移除  长按排序")
+                    Text("点动作改组数  左滑移除")
                         .font(.system(size: 13))
                         .foregroundStyle(BojiColor.textTertiary)
                 }
@@ -1397,6 +1838,26 @@ struct BojiWorkoutPreviewSheet: View {
     }
 
     private func previewExerciseRow(_ ex: Exercise, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            previewExerciseSummaryRow(ex, index: index)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    BojiHaptics.selection()
+                    doseEditHintSeen = true
+                    withAnimation(.snappy(duration: 0.25)) {
+                        editingRowID = editingRowID == ex.id ? nil : ex.id
+                    }
+                }
+            if editingRowID == ex.id {
+                doseEditor(ex)
+                    .padding(.leading, 38)
+                    .padding(.bottom, 12)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private func previewExerciseSummaryRow(_ ex: Exercise, index: Int) -> some View {
         HStack(spacing: 14) {
             Text("\(index)")
                 .font(.system(size: 13, weight: .semibold).monospacedDigit())
@@ -1420,15 +1881,134 @@ struct BojiWorkoutPreviewSheet: View {
                 }
             }
             Spacer(minLength: 6)
-            Text(setSummaryText(ex))
-                .font(.system(size: 13, weight: .medium).monospacedDigit())
-                .foregroundStyle(BojiColor.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(setSummaryText(ex))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                // BUILD214 #10：第一次进来提示一下行可以点开改（点过一次就不再显示）。
+                if !doseEditHintSeen && index == 1 {
+                    Text("点击可改")
+                        .font(.system(size: 11))
+                        .foregroundStyle(BojiColor.textTertiary)
+                }
+            }
         }
         .frame(minHeight: 64)
         .accessibilityElement(children: .combine)
-        .accessibilityHint(exercises.count > 1 ? "左滑移除，长按拖动排序" : "长按拖动排序")
+        .accessibilityHint(exercises.count > 1 ? "轻点修改组数，左滑移除，长按拖动排序" : "轻点修改组数，长按拖动排序")
+    }
+
+    // MARK: BUILD214 #10：行内改组数 / 次数 / 重量
+    // 原来「改今天的动作或组数」打开的就是这一页，但右边「4 组 × 10 次」只是文字，只能删动作、排顺序，改不了组数。
+
+    /// 用来显示和修改的那一组：第一组还没做的，都做了就取第一组。
+    private func referenceSet(_ ex: Exercise) -> TrainingSet? {
+        ex.sets.first(where: { !$0.validCompletion }) ?? ex.sets.first
+    }
+
+    @ViewBuilder private func doseEditor(_ ex: Exercise) -> some View {
+        let unit = ex.effectiveWeightUnit
+        let ref = referenceSet(ex)
+        let done = ex.sets.filter(\.validCompletion).count
+        VStack(spacing: 8) {
+            doseRow("组数", value: "\(ex.sets.count) 组") {
+                changeSetCount(ex, to: ex.sets.count - 1)
+            } plus: {
+                changeSetCount(ex, to: ex.sets.count + 1)
+            }
+            if let seconds = ref?.durationSeconds {
+                let cardio = ex.isCardioExercise
+                doseRow(cardio ? "时长" : "每组", value: cardio ? "\(max(1, seconds / 60)) 分钟" : "\(seconds) 秒") {
+                    updatePlannedSets(ex) { $0.durationSeconds = max(cardio ? 60 : 5, ($0.durationSeconds ?? seconds) - (cardio ? 60 : 5)) }
+                } plus: {
+                    updatePlannedSets(ex) { $0.durationSeconds = min(cardio ? 6 * 3600 : 3600, ($0.durationSeconds ?? seconds) + (cardio ? 60 : 5)) }
+                }
+            } else {
+                doseRow("每组", value: "\(ref?.reps ?? 10) 次") {
+                    updatePlannedSets(ex) { $0.reps = max(1, $0.reps - 1) }
+                } plus: {
+                    updatePlannedSets(ex) { $0.reps = min(100, $0.reps + 1) }
+                }
+                if ex.showsWeightInput && !ex.isCardioExercise {
+                    let shown = unit.displayValue(fromKilograms: ref?.weight ?? 0)
+                    doseRow("重量", value: shown > 0 ? "\(unit.formatDisplay(ref?.weight ?? 0)) \(unit.label)" : "未填") {
+                        let next = max(0, shown - unit.defaultStep)
+                        updatePlannedSets(ex) { $0.weight = unit.kilograms(fromDisplay: next) }
+                    } plus: {
+                        let next = min(unit.maximumInput, shown + unit.defaultStep)
+                        updatePlannedSets(ex) { $0.weight = unit.kilograms(fromDisplay: next) }
+                    }
+                }
+            }
+            if done > 0 {
+                Text("已做的 \(done) 组不会改。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(BojiColor.textTertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(12)
+        .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func doseRow(_ title: String, value: String, minus: @escaping () -> Void, plus: @escaping () -> Void) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 14))
+                .foregroundStyle(BojiColor.textSecondary)
+            Spacer()
+            BojiBackfillStepper(value: value, minus: minus, plus: plus)
+        }
+    }
+
+    /// 改组数：加组照最后一组复制；减组只删还没做的组（从后往前）。
+    private func changeSetCount(_ ex: Exercise, to count: Int) {
+        let done = ex.sets.filter(\.validCompletion).count
+        let target = max(max(1, done), min(20, count))
+        guard target != ex.sets.count else { return }
+        if isPending, let index = draft.firstIndex(where: { $0.id == ex.id }) {
+            var sets = draft[index].sets
+            while sets.count < target, let last = sets.last {
+                var copy = last
+                copy.id = UUID(); copy.completed = false; copy.actualEntered = false; copy.completedAt = nil
+                sets.append(copy)
+            }
+            while sets.count > target, let removable = sets.lastIndex(where: { !$0.validCompletion }) {
+                sets.remove(at: removable)
+            }
+            draft[index].sets = sets
+            return
+        }
+        if target > ex.sets.count {
+            for _ in 0..<(target - ex.sets.count) { store.addSet(exerciseID: ex.id, on: date) }
+        } else {
+            var toRemove = ex.sets.count - target
+            for set in ex.sets.reversed() where !set.validCompletion && toRemove > 0 {
+                store.removeSet(set.id, exerciseID: ex.id, on: date)
+                toRemove -= 1
+            }
+        }
+        watchSync.syncPlan(from: store, on: date)
+    }
+
+    /// 改每组的次数 / 秒数 / 重量：只改还没做的组。
+    private func updatePlannedSets(_ ex: Exercise, _ change: (inout TrainingSet) -> Void) {
+        if isPending, let index = draft.firstIndex(where: { $0.id == ex.id }) {
+            for j in draft[index].sets.indices where !draft[index].sets[j].validCompletion {
+                change(&draft[index].sets[j])
+            }
+            return
+        }
+        var changedAny = false
+        for set in ex.sets where !set.validCompletion {
+            var next = set
+            change(&next)
+            guard next != set else { continue }
+            if store.updateSet(next, exerciseID: ex.id, on: date) { changedAny = true } else { break }
+        }
+        if changedAny { watchSync.syncPlan(from: store, on: date) }
     }
 
     private var previewAssists: some View {
@@ -1635,9 +2215,12 @@ struct BojiWorkoutPreviewSheet: View {
     }
 
     private func setSummaryText(_ ex: Exercise) -> String {
-        guard let first = ex.sets.first else { return "\(ex.sets.count) 组" }
-        if let sec = first.durationSeconds { return "\(ex.sets.count) 组 × \(sec) 秒" }
-        if first.weight > 0 { return "\(ex.sets.count) 组 × \(first.reps) 次  \(first.weight.formatted()) kg" }
+        guard let first = referenceSet(ex) else { return "\(ex.sets.count) 组" }
+        if let sec = first.durationSeconds {
+            return ex.isCardioExercise ? "\(max(1, sec / 60)) 分钟" : "\(ex.sets.count) 组 × \(sec) 秒"
+        }
+        let unit = ex.effectiveWeightUnit
+        if first.weight > 0 { return "\(ex.sets.count) 组 × \(first.reps) 次  \(unit.formatDisplay(first.weight)) \(unit.label)" }
         return "\(ex.sets.count) 组 × \(first.reps) 次"
     }
 

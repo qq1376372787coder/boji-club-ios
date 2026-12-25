@@ -53,7 +53,7 @@ final class ClubAutomationService: ObservableObject {
         guard expectedOwner == owner else { return }
         var value = value
         let wantsServer = value.anyAutomatic
-        let serverChanged = value.automaticDaily != settings.automaticDaily || value.weeklyEnabled != settings.weeklyEnabled || value.workoutEnabled != settings.workoutEnabled || value.serverEnabled != wantsServer || value.includePartial != settings.includePartial || value.dailyHour != settings.dailyHour || value.weeklyHour != settings.weeklyHour
+        let serverChanged = value.automaticDaily != settings.automaticDaily || value.weeklyEnabled != settings.weeklyEnabled || value.workoutEnabled != settings.workoutEnabled || value.serverEnabled != wantsServer || value.includePartial != settings.includePartial || value.dailyChoice215 != settings.dailyChoice215 || value.weeklyHour != settings.weeklyHour
         value.serverEnabled = wantsServer
         if serverChanged { serverVersion = nil; serverDigest = nil; value.serverZone = nil }
         if value.anyAutomatic && (!settings.anyAutomatic || value.enabledFrom == nil || value.enabledAt == nil) { value.enabledFrom = ClubDates.key(Date()); value.enabledAt = Date() }
@@ -120,6 +120,7 @@ final class ClubAutomationService: ObservableObject {
             let workout: Bool
             let partial: Bool
             let hour: Int
+            let daily_day_offset: Int
             /// BUILD169：周报时间（周一几点）也交给服务器，服务器才能按用户设置生成周报。
             let weekly_hour: Int
             let zone: String
@@ -131,7 +132,7 @@ final class ClubAutomationService: ObservableObject {
         let dims = settings.observationDimensions
         let value = Preferences(enabled: settings.serverEnabled && settings.anyAutomatic,
             daily: settings.automaticDaily, weekly: settings.weeklyEnabled, workout: settings.workoutEnabled,
-            partial: settings.includePartial, hour: settings.dailyHour, weekly_hour: settings.weeklyHour, zone: TimeZone.current.identifier,
+            partial: settings.includePartial, hour: settings.dailyHour, daily_day_offset: settings.dayShift215, weekly_hour: settings.weeklyHour, zone: TimeZone.current.identifier,
             enabled_at: settings.enabledAt?.timeIntervalSince1970 ?? 0,
             cloud_revision: store.automationRevision,
             coverage: Dictionary(uniqueKeysWithValues: (0..<14).compactMap { offset -> (String, Bool)? in
@@ -175,12 +176,24 @@ final class ClubAutomationService: ObservableObject {
         do {
             // 不再因云端记录仍在同步中而拦截日报时间/开关保存：立即上报设置，
             // 若云同步尚未完成，服务端先保存偏好并标记 coverage_deferred，待 .synced 后再补刷饮食完整度。
-            struct Version: Decodable { let revision: Int; let coverage_deferred: Bool? }
+            struct Clock215: Decodable { let hour: Int; let daily_day_offset: Int? }
+            struct Version: Decodable { let revision: Int; let coverage_deferred: Bool?; let preferences: Clock215? }
             if serverVersion == nil {
                 let existing = try await account.cloudRequest(path: "/me/automation", expectedUserID: owner)
                 guard self.owner == owner else { return }
                 guard existing.statusCode == 200 else { throw AIClientError.message("暂时无法读取服务器跟进设置。") }
-                serverVersion = try JSONDecoder().decode(Version.self, from: existing.data).revision
+                let remote = try JSONDecoder().decode(Version.self, from: existing.data)
+                serverVersion = remote.revision
+                if let pref = remote.preferences, (0...23).contains(pref.hour),
+                   settings.editedHour215 != true, submittedSettings == settings,
+                   (pref.daily_day_offset == 1 || settings.dayShift215 == 1),
+                   pref.hour != settings.dailyHour || (pref.daily_day_offset ?? 0) != settings.dayShift215 {
+                    settings.dailyHour = pref.hour; settings.dailyOffset215 = pref.daily_day_offset ?? 0
+                    try settings.save(owner:owner)
+                    serverBusy = false
+                    await syncServer(account:account, ai:ai, store:store)
+                    return
+                }
             }
             guard self.owner == owner else { return }
             var object = try JSONDecoder().decode([String: JSONValue].self, from: data)
@@ -217,6 +230,7 @@ final class ClubAutomationService: ObservableObject {
                 throw AIClientError.message(message ?? "服务器跟进设置未保存，请联网重试。")
             }
             let receipt = try JSONDecoder().decode(Version.self, from: response.data)
+            if settings == submittedSettings && settings.editedHour215 == true { settings.editedHour215 = nil; try settings.save(owner:owner) }
             serverVersion = receipt.revision
             serverCoverageDeferred = (receipt.coverage_deferred == true) || !isSynced
             serverConflict = false; serverDigest = digest; serverStatus = value.enabled ? "服务器跟进已启用，持续检查已同步记录" : "服务器跟进已关闭，已有报告保留"
@@ -243,6 +257,7 @@ final class ClubAutomationService: ObservableObject {
         struct Preferences: Decodable {
             let enabled: Bool; let daily: Bool; let weekly: Bool; let workout: Bool
             let partial: Bool; let hour: Int; let zone: String; let enabled_at: Double
+            let daily_day_offset: Int?
             let weekly_hour: Int?
         }
         struct Receipt: Decodable { let revision: Int; let preferences: Preferences? }
@@ -256,7 +271,7 @@ final class ClubAutomationService: ObservableObject {
             guard let value = receipt.preferences else { throw AIClientError.message("账号暂无已保存的跟进设置，可使用本机选择。") }
             var copy = settings
             copy.automaticDaily = value.daily; copy.weeklyEnabled = value.weekly; copy.workoutEnabled = value.workout
-            copy.serverEnabled = value.enabled; copy.includePartial = value.partial; copy.dailyHour = value.hour; copy.serverZone = value.zone
+            copy.serverEnabled = value.enabled; copy.includePartial = value.partial; copy.dailyHour = value.hour; copy.dailyOffset215 = value.daily_day_offset ?? 0; copy.editedHour215 = nil; copy.serverZone = value.zone
             if let weekly = value.weekly_hour, (0...23).contains(weekly) { copy.weeklyHour = weekly }
             copy.enabledAt = value.enabled_at > 0 ? Date(timeIntervalSince1970: value.enabled_at) : nil
             copy.enabledFrom = copy.enabledAt.map(ClubDates.key)
@@ -300,10 +315,13 @@ final class ClubAutomationService: ObservableObject {
                   let start = ClubDates.calendar.date(byAdding: .day, value: -6, to: end), ClubDates.key(start) >= first else { return }
             let days = (0..<7).compactMap { ClubDates.calendar.date(byAdding: .day, value: $0, to: start) }.map { store.log(for: $0) }
             guard ClubAutomationRules.weeklyHasEnough(days) else { return }
-            let id = ClubAutomaticReports.jobID(owner: owner, mode: "weekly", key: ClubDates.key(end))
+            let endKey = ClubDates.key(end)
+            let id = ClubAutomaticReports.jobID(owner: owner, mode: "weekly", key: endKey)
             guard ai.job(id) == nil else { return }
+            let existingWeekly = BojiReportDiscovery.weeklyJobs(for: endKey, ai: ai, store: store)
+            guard !existingWeekly.contains(where: { $0.status == "succeeded" || !$0.isTerminal }) else { return }
             do {
-                var input = try ai.coachInput(question: "生成截至请求日期这七天的记录成长报告：训练执行（容量、频率、主项进步）、饮食（热量方向、蛋白达标天数）、身体测量趋势、最值得真心表扬的一件事、最需要严厉指出的一个问题、下一周只改一件事，并引用一到两条研究依据讲清原理。此前额外七天仅作为上一周对照，缺少可比数据时说明，不合并成两周评价。专业、有干货、敢锐评也敢夸，用贴切的比喻让人记住；不代填感受，不把缺记录当未完成，不评价身材。", conversation: id, history: [], through: end, contextDays: 14, store: store)
+                var input = try ai.coachInput(question: "生成截至请求日期这七天的记录成长报告：训练执行（容量、频率、主项进步）、饮食（热量方向、蛋白达标天数）、身体测量趋势、最值得真心表扬的一件事、最需要严厉指出的一个问题、下一周只改一件事，并引用一到两条研究依据讲清原理。此前额外七天仅作为上一周对照，缺少可比数据时说明，不合并成两周评价。专业、有干货、敢锐评也敢夸，用贴切的比喻让人记住；不代填感受，不把缺记录当未完成，不评价身材。", conversation: id, history: [], through: end, contextDays: 14, store: store, contextPurpose: .weekly)
                 input.payload["purpose"] = .string("weekly")
                 input.payload["review_scope"] = try JSONValue.encode(ClubReviewScope(kind: .completedCalendarWeek, from: ClubDates.key(start), to: ClubDates.key(end), timeZone: ClubDates.calendar.timeZone.identifier))
                 _ = try ai.submit(input, submissionID: id)
@@ -347,12 +365,12 @@ final class ClubAutomationService: ObservableObject {
         // BUILD195 #2：服务器跟进开着时，日报只由服务器生成。原来手机这里照样提交，
         // 和服务器各生成一份，记录一变两边又各出一份新版本（22:00 后一晚上好几份、好几条推送）。
         if serverOwns {
-            status = "服务器会在 \(settings.dailyHour):00 后生成日报，写完后通知你"
+            status = "服务器会在 \(settings.timeText215) 后生成日报，写完后通知你"
             return
         }
         let dates = ClubAutomationRules.candidates(settings: settings, now: now)
         guard !dates.isEmpty else {
-            status = "到 \(settings.dailyHour):00 后，在使用 App 时检查；未打开时下次补查"
+            status = "到 \(settings.timeText215) 后，在使用 App 时检查；未打开时下次补查"
             return
         }
         for key in dates.reversed() {
@@ -369,7 +387,7 @@ final class ClubAutomationService: ObservableObject {
                 status = "\(key) 记录不足或训练尚未确认，暂不自动分析"; continue
             }
             do {
-                var input = try ai.reportInput(date: date, log: day, nutritionTarget: store.reportNutritionTarget(on: date),
+                var input = try ai.reportInput(date: date, log: day, dietSchedule218: DietSchedule218(store.state.days), nutritionTarget: store.reportNutritionTarget(on: date),
                     weightHistory: store.manualReportWeightPoints(through: date), goalContext: ClubAIContext.make(state: store.state, start: date, end: date),
                     recentDays: recentReportDays(store: store, before: date),
                     tomorrowPlan: tomorrowReportDay(store: store, after: date))
@@ -485,7 +503,7 @@ enum ClubReportScheduler {
         let calendar = ClubDates.calendar
         let today = calendar.startOfDay(for: now)
         // 先在这里把「今天 / 明天」是否已有日报算好，闭包不能带进异步任务。
-        let slots: [(day: Date, key: String, exists: Bool)] = [today, calendar.date(byAdding: .day, value: 1, to: today) ?? today].map {
+        let slots: [(day: Date, key: String, exists: Bool)] = [-1,0,1].compactMap { calendar.date(byAdding: .day, value: $0, to: today) }.map {
             ($0, ClubDates.key($0), reportExists(ClubDates.key($0)))
         }
         Task {
@@ -510,11 +528,11 @@ enum ClubReportScheduler {
             }
             guard enabled else { return }
             for slot in slots {
-                guard let fire = calendar.date(bySettingHour: settings.dailyHour, minute: 15, second: 0, of: slot.day) else { return }
+                let fire = settings.due215(slot.day, minute: 15, calendar: calendar)
                 let key = slot.key
                 if fire > now, !slot.exists {
                     let content = UNMutableNotificationContent()
-                    content.title = "今日日报待生成"
+                    content.title = settings.dayShift215 == 1 ? "昨日日报待生成" : "今日日报待生成"
                     content.body = "打开薄肌俱乐部后将按已有记录自动生成。"
                     content.sound = .default
                     content.userInfo = ["boji_kind": "report", "boji_date": key, "boji_account": owner]
@@ -551,11 +569,11 @@ enum ClubReportScheduler {
             let enabled = allowsAI && settings.valid && settings.automaticDaily && !dinnerReminderOn
                 && ClubAnalysisNotifications.enabled(kind: "report", owner: owner)
             guard enabled, !dinnerLogged, !reportExists,
-                  let fire = calendar.date(bySettingHour: max(0, settings.dailyHour - 1), minute: 0, second: 0, of: now),
+                  let fire = calendar.date(bySettingHour: settings.dayShift215 == 1 ? 21 : max(0, settings.dailyHour - 1), minute: 0, second: 0, of: now),
                   fire > now else { return }
             let content = UNMutableNotificationContent()
             content.title = "晚餐记录提醒"
-            content.body = "\(String(format: "%02d:00", settings.dailyHour)) 将生成今日日报，先补上晚餐数据更准确。"
+            content.body = "\(settings.timeText215) 将生成今日日报，先补上晚餐数据更准确。"
             content.sound = .default
             content.userInfo = ["boji_kind": "meal", "boji_date": key, "boji_account": owner]
             let trigger = UNCalendarNotificationTrigger(dateMatching: calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fire), repeats: false)

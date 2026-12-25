@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import CryptoKit
+import ImageIO
 
 /// 计划 / 记录里「稳定 ID」的派生。
 ///
@@ -27,7 +28,7 @@ enum BojiStableID {
         }
         let text = String(decoding: hex, as: UTF8.self)
         let value = "\(text.prefix(8))-\(text.dropFirst(8).prefix(4))-\(text.dropFirst(12).prefix(4))-\(text.dropFirst(16).prefix(4))-\(text.dropFirst(20).prefix(12))"
-        let uuid = UUID(uuidString: value)!
+        let uuid = UUID(uuidString: value) ?? UUID()
         cache.setObject(uuid as NSUUID, forKey: cacheKey)
         return uuid
     }
@@ -172,6 +173,7 @@ extension AIService {
         let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, question.count <= 1200 else { throw AIClientError.message("请求内容过长。") }
         var days: [JSONValue] = []; var groups = 0; var meals = 0
+        let schedule218: DietSchedule218? = DietSchedule218(store.state.days)
         for offset in (0..<contextDays).reversed() {
             guard let day = ClubDates.calendar.date(byAdding: .day, value: -offset, to: date) else { continue }
             var log = store.log(for: day)
@@ -182,10 +184,11 @@ extension AIService {
                 log.workoutStartedAt = session.startedAt; log.workoutEndedAt = session.endedAt; log.workoutSavedAt = session.savedAt
                 log.linkedDeviceWorkoutID = nil
             }
-            if offset > 0 && !DailyReportEligibility.hasRecords(log) && log.exercises.isEmpty { continue }
+            let waterDay218 = schedule218 != nil && (log.diet218?.total ?? 0) > 0 && canIncludeDiet218
+            if offset > 0 && !DailyReportEligibility.hasRecords(log) && log.exercises.isEmpty && !waterDay218 { continue }
             groups += log.totalSets; meals += log.meals.count
             guard groups <= 2100, meals <= 200 else { throw AIClientError.message("这段时间记录较多，请先选择近 7 天。") }
-            let input = try reportInput(date: day, log: log, nutritionTarget: store.reportNutritionTarget(on: day),
+            let input = try reportInput(date: day, log: log, dietSchedule218: schedule218, nutritionTarget: store.reportNutritionTarget(on: day),
                                       weightHistory: [], goalContext: ClubAIContext.make(state: store.state, start: day, end: day), allowEmpty: true)
             days.append(.object(["date": .string(ClubDates.key(day)), "payload": .object(input.payload)]))
         }
@@ -249,6 +252,100 @@ struct ClubWeeklyReportSections: Codable, Equatable {
     var recovery: String? = nil
     var comprehensive: String? = nil
     var actions: [String]? = nil
+    var action_items: [AIReportAction]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case headline, summary, training, nutrition, recovery, comprehensive, actions, action_items
+    }
+
+    init(
+        headline: String? = nil,
+        summary: String? = nil,
+        training: String? = nil,
+        nutrition: String? = nil,
+        recovery: String? = nil,
+        comprehensive: String? = nil,
+        actions: [String]? = nil,
+        action_items: [AIReportAction]? = nil
+    ) {
+        self.headline = headline
+        self.summary = summary
+        self.training = training
+        self.nutrition = nutrition
+        self.recovery = recovery
+        self.comprehensive = comprehensive
+        self.actions = actions
+        self.action_items = action_items
+    }
+
+    private struct FlexibleAction: Decodable {
+        var when: String?
+        var title: String?
+        var detail: String?
+    }
+
+    /// 容错解码：同时兼容服务端返回 `[String]` 或 `[{"when","title","detail"}]` 两种 actions 结构，
+    /// 彻底杜绝因单个字段类型变化导致整份周报 `DecodingError` 无法展示。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        headline = try c.decodeIfPresent(String.self, forKey: .headline)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        training = try c.decodeIfPresent(String.self, forKey: .training)
+        nutrition = try c.decodeIfPresent(String.self, forKey: .nutrition)
+        recovery = try c.decodeIfPresent(String.self, forKey: .recovery)
+        comprehensive = try c.decodeIfPresent(String.self, forKey: .comprehensive)
+        if let rawItems = try? c.decodeIfPresent([FlexibleAction].self, forKey: .action_items) {
+            let mapped = rawItems.compactMap { item -> AIReportAction? in
+                let t = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty else { return nil }
+                return AIReportAction(
+                    when: (item.when ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                    title: t,
+                    detail: (item.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }
+            action_items = mapped.isEmpty ? nil : mapped
+        }
+
+        if let strActions = try? c.decodeIfPresent([String].self, forKey: .actions) {
+            actions = strActions
+        } else if let rawObjs = try? c.decodeIfPresent([FlexibleAction].self, forKey: .actions) {
+            let mapped = rawObjs.compactMap { item -> AIReportAction? in
+                let t = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty else { return nil }
+                return AIReportAction(
+                    when: (item.when ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                    title: t,
+                    detail: (item.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }
+            if action_items == nil || action_items?.isEmpty == true {
+                action_items = mapped.isEmpty ? nil : mapped
+            }
+            actions = mapped.map { act in
+                let prefix = (!act.when.isEmpty && act.when != "下周") ? "【\(act.when)】" : ""
+                return act.detail.isEmpty ? "\(prefix)\(act.title)" : "\(prefix)\(act.title)：\(act.detail)"
+            }
+        } else {
+            actions = nil
+        }
+    }
+
+    var resolvedActionSteps: [(when: String, title: String, detail: String)] {
+        if let items = action_items, !items.isEmpty {
+            return items.prefix(5).map {
+                (
+                    when: $0.when.trimmingCharacters(in: .whitespacesAndNewlines),
+                    title: $0.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                    detail: $0.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }.filter { !$0.title.isEmpty }
+        }
+        return (actions ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(5)
+            .map { (when: "", title: $0, detail: "") }
+    }
 
     var hasStructuredContent: Bool {
         let fields = [training, nutrition, recovery, comprehensive]
@@ -399,7 +496,7 @@ struct CloudAIConsentBulletsView: View {
         Item(id: 0, icon: "tray.and.arrow.up", title: "发送内容",
              detail: "你提交的餐食描述或照片、训练记录、目标资料，以及已授权的 Apple 健康汇总（步数、睡眠、活动能量、心率与体重等）。"),
         Item(id: 1, icon: "cpu", title: "合作模型",
-             detail: "经薄肌加密传至蚂蚁百灵（Ling）或阿里云百炼（Qwen、DeepSeek）。服务异常时可能由另一模型重试。不用于广告，不出售。"),
+             detail: "经薄肌加密传至腾讯云 TokenHub（腾讯混元、小米 MiMo、深度求索 DeepSeek）。原厂直供模型可能由原厂处理输入。服务异常时可能由另一模型重试。不用于广告，不出售。"),
         Item(id: 2, icon: "hand.raised", title: "随时可控",
              detail: "默认关闭，可随时在设置关闭或单独停用健康汇总；手动记录与已生成报告不受影响。")
     ]
@@ -858,7 +955,9 @@ struct DiagnosticsView130: View {
             Section {
                 LabeledContent("版本", value: Self.appVersionText)
                 LabeledContent("账号", value: account.user == nil ? "未登录" : "已登录")
-                Text(store.syncStatus.label)
+                CloudSyncStatusView(monitor: store.syncStatusMonitor) { status in
+                    Text(status.label)
+                }
                 Button("重新同步记录") { Task { await store.syncNow(); events = AccountDiagnostics130.entries } }
             }
             Section("诊断记录") {
@@ -2030,4 +2129,73 @@ private struct BojiCleanCardioAuditWrapper: View {
 
 enum BojiDiagnosticsClock {
     static let iso = ISO8601DateFormatter()
+}
+
+/// 统一降采样图片缓存管线（NSCache + ImageIO 硬件降采样）。
+/// 避免直接 `UIImage(contentsOfFile:)` 把 1200 万像素拍照原图全尺寸解码进主线程内存，
+/// 同时为饮食时间轴、日报海报、分享页提供 0ms 内存热命中与低内存自动释放。
+final class BojiImagePipeline: @unchecked Sendable {
+    static let shared = BojiImagePipeline()
+
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 180
+        c.totalCostLimit = 40 * 1024 * 1024 // 40 MB 软上限
+        return c
+    }()
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.cache.removeAllObjects()
+        }
+    }
+
+    private func cacheKey(url: URL, maxPixelSize: Int) -> NSString {
+        let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0
+        return "\(url.path)#\(maxPixelSize)#\(Int(mtime))" as NSString
+    }
+
+    func cachedThumbnail(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        cache.object(forKey: cacheKey(url: url, maxPixelSize: max(32, Int(maxPixelSize.rounded()))))
+    }
+
+    func thumbnailSync(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        let px = max(32, Int(maxPixelSize.rounded()))
+        let key = cacheKey(url: url, maxPixelSize: px)
+        if let hit = cache.object(forKey: key) { return hit }
+        let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOpts as CFDictionary) else {
+            return nil
+        }
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: px
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
+            return nil
+        }
+        let image = UIImage(cgImage: cg)
+        let cost = cg.bytesPerRow * cg.height
+        cache.setObject(image, forKey: key, cost: cost)
+        return image
+    }
+
+    func thumbnail(at url: URL, maxPixelSize: CGFloat) async -> UIImage? {
+        if let hit = cachedThumbnail(at: url, maxPixelSize: maxPixelSize) {
+            return hit
+        }
+        return await Task.detached(priority: .utility) { [self] in
+            self.thumbnailSync(at: url, maxPixelSize: maxPixelSize)
+        }.value
+    }
+
+    func clearCache() {
+        cache.removeAllObjects()
+    }
 }

@@ -81,7 +81,7 @@ enum ClubInsightRules {
                 evidence: "依据：今天保存的训练安排。尚无完成记录，不代表你没有训练。", priority: 70))
         } else if isToday, let cycle = day.planCycle, cycle.dates.contains(key), !cycle.plannedDates.contains(key) {
             result.append(.init(id: key + "/training", kind: .training, title: "今天按计划休息",
-                detail: "当前计划把今天留给恢复。如果想提前练，可以在当天安排里选择后续训练。",
+                detail: "当前计划把今天留给恢复。想练的话，可以在训练页临时加练，后续安排不变。",
                 evidence: "依据：当前计划中的休息日。", priority: 50))
         }
         if !day.meals.isEmpty {

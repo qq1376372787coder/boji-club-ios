@@ -306,6 +306,7 @@ struct BojiCardStrip16<ID: Hashable, Items: View>: View {
     let inset: CGFloat
     let initialID: ID?
     private let items: () -> Items
+    @State private var lastMeasured: ID?
 
     init(selected: Binding<ID?>, spacing: CGFloat, inset: CGFloat, initialID: ID? = nil,
          @ViewBuilder items: @escaping () -> Items) {
@@ -322,8 +323,18 @@ struct BojiCardStrip16<ID: Hashable, Items: View>: View {
                 HStack(alignment: .top, spacing: spacing) { items() }.padding(.horizontal, inset)
             }
             .onAppear {
-                if let first = initialID ?? selected { proxy.scrollTo(first, anchor: .center) }
+                if let first = initialID ?? selected {
+                    lastMeasured = first
+                    proxy.scrollTo(first, anchor: .center)
+                }
             }
+            .onChange(of: selected, perform: { target in
+                guard let target, target != lastMeasured else { return }
+                lastMeasured = target
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            })
             .overlayPreferenceValue(BojiCardBounds<ID>.self) { anchors in
                 GeometryReader { geo in
                     let center = geo.size.width / 2
@@ -332,7 +343,10 @@ struct BojiCardStrip16<ID: Hashable, Items: View>: View {
                     }?.key
                     Color.clear
                         .onChange(of: closest, perform: { id in
-                            if let id, id != selected { selected = id }
+                            if let id, id != selected {
+                                lastMeasured = id
+                                selected = id
+                            }
                         })
                 }.allowsHitTesting(false)
             }

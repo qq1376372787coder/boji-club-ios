@@ -12,25 +12,25 @@ import SwiftUI
 @MainActor
 final class BojiPlanComposerModel196: ObservableObject {
     enum Mode: String, CaseIterable, Identifiable {
-        // v19：周期选择明确区分为「每周几练」与「练几休几」，去掉晦涩的「循环」概念。
-        case weekdays, loop
+        // BUILD216 #9：新建计划默认优先展示「练几休几」，其次「每周几练」。
+        case loop, weekdays
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .weekdays: return "每周几练"
             case .loop: return "练几休几"
+            case .weekdays: return "每周几练"
             }
         }
         var detail: String {
             switch self {
-            case .weekdays: return "固定每周哪几天训练，比如周一、三、五"
             case .loop: return "按连续训练与休息天数交替排课，比如连练 3 天休息 1 天"
+            case .weekdays: return "固定每周哪几天训练，比如周一、三、五"
             }
         }
         var symbol: String {
             switch self {
-            case .weekdays: return "calendar"
             case .loop: return "repeat"
+            case .weekdays: return "calendar"
             }
         }
     }
@@ -70,7 +70,8 @@ final class BojiPlanComposerModel196: ObservableObject {
         }
     }
 
-    @Published var mode: Mode = .weekdays
+    /// BUILD216 #9：新建计划默认展示「练几休几」。
+    @Published var mode: Mode = .loop
     /// 按星期：0 = 周一 … 6 = 周日。
     @Published var weekdays: Set<Int> = [0, 2, 4]
     /// 循环：一轮的顺序（训练日 / 休息）。
@@ -87,6 +88,10 @@ final class BojiPlanComposerModel196: ObservableObject {
     @Published var goal = "增肌"
     /// 这次编排的稳定编号：封面编号、计划包 id 都用它，保存前后封面不变。
     let coverSeed = UUID().uuidString
+
+    init() {
+        syncTemplates()
+    }
 
     static let weekdayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
     static let letters = ["A", "B", "C", "D", "E", "F"]

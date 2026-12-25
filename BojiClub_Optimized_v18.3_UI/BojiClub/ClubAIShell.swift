@@ -195,10 +195,23 @@ struct ClubAIShellView: View {
                 let date = key.flatMap(ClubDates.date(fromKey:)) ?? Date()
                 recomputeActiveWorkout()
                 syncTrainingActivity()
-                // BUILD199：手表上发起的室内有氧也进入训练页：有氧卡片会显示手表的实时镜像（用时 / 心率 / 暂停 / 结束），
-                // 不再显示「开始」，所以不会出现第二个计时器。原来这里直接 return，手机停在原页、什么都不显示。
-                // 手表上发起的跑步：手机已经进了跑步界面，不再去打开力量记录页。
-                if notice.userInfo?["isRun"] as? Bool == true, BojiRunEngine.shared.isWatchDriven { return }
+                // BUILD216 #3：手表上发起的户外跑步走 BojiRunEngine；室内有氧（跑步机/爬坡机/椭圆机/单车/划船机/楼梯机/跳绳/游泳）
+                // 走 BojiCardioEngine 的手表主导有氧驾驶舱（由 BojiClubApp.attachWatchCardio 弹出），均不得再打开力量记录页，
+                // 避免与有氧界面抢占顶层呈现位或将其强行关闭。
+                if notice.userInfo?["isRun"] as? Bool == true, BojiRunEngine.shared.isWatchDriven {
+                    if BojiRunEngine.shared.isRunActive && !BojiRunEngine.shared.isPresentingCockpit {
+                        BojiRunEngine.shared.restoreCockpit()
+                    }
+                    return
+                }
+                if notice.userInfo?["isIndoorCardio"] as? Bool == true
+                    || WatchLiveWorkoutCoordinator.shared.live?.isIndoorCardio == true
+                    || (BojiCardioEngine.shared.isWatchLed && BojiCardioEngine.shared.isSessionActive) {
+                    if BojiCardioEngine.shared.isSessionActive && !BojiCardioEngine.shared.isPresentingCockpit {
+                        BojiCardioEngine.shared.restoreCockpit()
+                    }
+                    return
+                }
                 guard !BojiFlowPresenter.shared.isPresenting else {
                     pendingTrainingRoute = ClubTrainingRoute(date: date)
                     return
@@ -257,8 +270,10 @@ struct ClubAIShellView: View {
                 guard !Task.isCancelled, account.user?.id == owner, workoutCover == nil else { return }
                 store.migrateSessionlessDays183(owner: owner)
             }
-            .bojiOnChange(of: store.syncStatus) { _, value in
-                if case .synced = value { store.refreshClubInsights() }
+            .onReceive(store.syncStatusMonitor.$status.removeDuplicates().dropFirst()) { value in
+                if case .synced = value {
+                    Task { @MainActor in store.refreshClubInsights() }
+                }
             }
             .bojiOnChange(of: notifications.route?.id, initial: true) { _, _ in handleNotificationRoute() }
             .bojiOnChange(of: store.trainingInterfacePresented) { _, visible in
@@ -748,7 +763,12 @@ struct ClubAIShellView: View {
         guard route.kind == "training", let date = ClubDates.date(fromKey: route.date) else {
             return
         }
-        // BUILD199：「手表正在训练」的通知：手表上发起的跑步直接回到跑步镜像页。
+        // BUILD216 #3：「手表正在训练」通知回跳：手表主导的室内有氧优先恢复有氧驾驶舱，跑步恢复跑步镜像页。
+        if BojiCardioEngine.shared.isWatchLed, BojiCardioEngine.shared.isSessionActive {
+            BojiCardioEngine.shared.restoreCockpit()
+            notifications.route = nil
+            return
+        }
         if BojiRunEngine.shared.isWatchDriven, BojiRunEngine.shared.isRunActive {
             BojiRunEngine.shared.restoreCockpit()
             notifications.route = nil
@@ -969,8 +989,15 @@ struct ClubAIShellView: View {
             .modifier(WorkoutZoomTransition(namespace: workoutZoom, enabled: !route.skipZoomTransition && !route.revealFromCountdown))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("收起") { workoutCover = nil }
-                        .accessibilityIdentifier("v2-workout-collapse")
+                    Button {
+                        BojiHaptics.tick()
+                        workoutCover = nil
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    .accessibilityLabel("收起")
+                    .accessibilityIdentifier("v2-workout-collapse")
                 }
             }
         }

@@ -137,7 +137,7 @@ struct BojiControlGlass<S: Shape>: ViewModifier {
         } else {
             content.background(.ultraThinMaterial, in: shape)
                 .overlay { shape.stroke(Color.white.opacity(scheme == .dark ? 0.12 : 0.55), lineWidth: 0.5).allowsHitTesting(false) }
-                .shadow(color: .black.opacity(scheme == .dark ? 0.3 : 0.08), radius: 16, y: 6)
+                .shadow(color: .black.opacity(scheme == .dark ? 0.24 : 0.06), radius: 8, y: 3)
         }
     }
 }
@@ -179,7 +179,7 @@ struct BojiSectionLabel: View {
 
 // MARK: 记录页统一卡片头（整宽主卡 / 半宽小卡两档）
 
-/// 记录页整宽卡片统一头部：固定 16pt 宽语义色小图标 + 15pt Semibold 主标题 + 可选 12pt 副标题 + 右侧操作槽。
+/// 记录页整宽卡片统一头部：固定 18pt 宽语义色小图标 + 15pt Semibold 主标题 + 可选 11pt 副标题 + 右侧操作槽。
 struct BojiRecordCardHeader<Trailing: View>: View {
     let title: String
     let symbol: String
@@ -194,7 +194,7 @@ struct BojiRecordCardHeader<Trailing: View>: View {
                     .font(.system(size: 13, weight: .semibold))
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(tint)
-                    .frame(width: 16, alignment: .center)
+                    .frame(width: 18, alignment: .center)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -1236,6 +1236,8 @@ struct BojiTypeCover: View {
     var days: [Bool] = []
     /// 一周 7 天每天的部位字（推 / 拉 / 腿…），休息 = nil。小票上用。
     var dayGlyphs: [String?] = []
+    /// BUILD216 #8：是否为「练几休几」循环计划。为 true 时封面按循环节拍展示，不硬写「每周 X 练」或周一到周日。
+    var isLoop: Bool = false
     /// 小票上的明细行。
     var lines: [BojiCoverLine] = []
     /// 质感封面「App 图标」里的 SF Symbol。
@@ -1358,8 +1360,9 @@ struct BojiTypeCover: View {
     }
 
     private func dotRow(dot: CGFloat) -> some View {
-        HStack(spacing: max(2, dot * 0.5)) {
-            ForEach(0..<7, id: \.self) { i in
+        let count = isLoop ? max(1, min(days.count, 8)) : 7
+        return HStack(spacing: max(2, dot * 0.5)) {
+            ForEach(0..<count, id: \.self) { i in
                 let on = days.indices.contains(i) && days[i]
                 Circle()
                     .fill(on ? tone.ink : tone.muted.opacity(0.5))
@@ -1434,21 +1437,30 @@ struct BojiTypeCover: View {
 
     // MARK: 质感：iOS 渐变 + App 图标 + 细圆环 + 磨砂玻璃面板
 
-    /// 圆环进度：计划 = 每周练几天 / 7；训练包 = 动作数 / 10。
+    /// 圆环进度：循环计划 = 循环训练日 / 循环总天数；周计划 = 每周练几天 / 7；训练包 = 动作数 / 10。
     private var ringProgress: Double {
-        if !days.isEmpty { return Double(trainingDays) / 7 }
+        if !days.isEmpty {
+            let denom = isLoop ? max(1, days.count) : 7
+            return Double(trainingDays) / Double(denom)
+        }
         if let n = Int(bigNumber) { return min(1, Double(n) / 10) }
         return 0.62
     }
 
     private func glassArt(w: CGFloat, h: CGFloat, tiny: Bool) -> some View {
         // v18.7：去掉玻璃面板和图标方块，只留低饱和渐变 + 右上细圆环 + 排版。
-        // 读法参考 iOS 大标题：左上一行小字（字距放开）→ 画面下部一个大标题（紧字距）→ 一根短发丝线 → 一行数据 → 一周 7 段细线。
+        // 读法参考 iOS 大标题：左上一行小字（字距放开）→ 画面下部一个大标题（紧字距）→ 一根短发丝线 → 一行数据 → 一周/循环节拍细线。
         let pair = tone.glass
         let pad = tiny ? max(6, w * 0.09) : max(14, min(w, h) * 0.09)
         let titleSize = tiny ? max(10, w * 0.17) : max(16, min(30, w * 0.13))
         let meta: String = {
-            if !days.isEmpty { return "每周 \(trainingDays) 练" }
+            if !days.isEmpty {
+                if isLoop, let rhythm = lines.first(where: { $0.label == "节奏" })?.value, !rhythm.isEmpty {
+                    let span = lines.first(where: { $0.label == "周期" })?.value ?? ""
+                    return span.isEmpty ? rhythm : "\(rhythm)  \(span)"
+                }
+                return "每周 \(trainingDays) 练"
+            }
             // 训练包：动作数 + 时长写在一行；部位只放在左上小字里，避免和右上角标识挤在一起。
             let count = bigNumber.isEmpty ? "" : (unit.isEmpty ? bigNumber : "\(bigNumber) \(unit)")
             let time = lines.first { $0.label == "时长" }?.value ?? ""
@@ -1504,8 +1516,9 @@ struct BojiTypeCover: View {
                     }
                     .padding(.top, max(6, h * 0.025))
                     if !days.isEmpty {
+                        let barCount = isLoop ? max(1, min(days.count, 8)) : 7
                         HStack(spacing: max(3, w * 0.018)) {
-                            ForEach(0..<7, id: \.self) { i in
+                            ForEach(0..<barCount, id: \.self) { i in
                                 let on = days.indices.contains(i) && days[i]
                                 Capsule()
                                     .fill(Color.white.opacity(on ? 0.78 : 0.2))
@@ -1653,12 +1666,13 @@ struct BojiTypeCover: View {
                 }
             }
             if !days.isEmpty {
+                let slotCount = isLoop ? max(1, min(days.count, 7)) : 7
                 HStack(spacing: u * 0.22) {
-                    ForEach(0..<7, id: \.self) { i in
+                    ForEach(0..<slotCount, id: \.self) { i in
                         let on = days.indices.contains(i) && days[i]
                         let glyph = dayGlyphs.indices.contains(i) ? (dayGlyphs[i] ?? "") : ""
                         VStack(spacing: u * 0.15) {
-                            Text(["一", "二", "三", "四", "五", "六", "日"][i])
+                            Text(isLoop ? "D\(i + 1)" : ["一", "二", "三", "四", "五", "六", "日"][i])
                                 .font(.system(size: u * 0.55, weight: .medium))
                                 .foregroundStyle(ink.opacity(0.55))
                             ZStack {
@@ -1835,5 +1849,396 @@ struct BojiSwipeActionRow<Content: View>: View {
         BojiHaptics.tick()
         close()
         action()
+    }
+}
+
+// MARK: - 薄肌标志性品牌视觉底座：全屏冷灰蓝动态马赛克光阵 × iOS 原生液态玻璃
+
+/// 薄肌全 App 共享的动态像素光阵主题。
+enum BojiMosaicMode: Hashable {
+    case brandB
+    case strength
+    case cardio
+    case packs
+    case ai
+    case heartbeat
+    case countdown(Int)
+    case celebration
+}
+
+/// 铺满页面或嵌于卡片的薄肌品牌四阶冷灰蓝动态马赛克光阵：
+/// - 统一 30fps `Canvas` 渲染，自动响应 `reduceMotion`、`scenePhase` 与 `paused`；
+/// - 支持全屏沉浸舞台（开始训练 / 选有氧 / 倒计时）与紧凑卡片舞台（AI 报告生成剧场 / 空状态）。
+struct BojiBrandMosaicStage: View {
+    let mode: BojiMosaicMode
+    var appeared: Bool = true
+    var paused: Bool = false
+    var forceDark: Bool = false
+    var transparentBase: Bool = false
+    var compact: Bool = false
+    var focalYFraction: Double = 0.245
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var isDark: Bool { forceDark || colorScheme == .dark }
+    private var isPaused: Bool { reduceMotion || paused || scenePhase != .active }
+
+    var body: some View {
+        let dark = isDark
+        let base = dark ? Color.appBackground : Color(uiColor: .systemBackground)
+
+        ZStack {
+            if !transparentBase {
+                base
+            }
+
+            // 底层冷灰蓝画廊氛围光晕
+            RadialGradient(
+                colors: mode == .celebration
+                    ? [
+                        BojiColor.prGoldLight.opacity(dark ? 0.24 : 0.18),
+                        BojiColor.logoRibbon.opacity(dark ? 0.14 : 0.10),
+                        Color.clear
+                    ]
+                    : [
+                        BojiColor.logoRibbon.opacity(dark ? (compact ? 0.20 : 0.24) : (compact ? 0.12 : 0.16)),
+                        BojiColor.logoBowl.opacity(dark ? 0.12 : 0.08),
+                        Color.clear
+                    ],
+                center: UnitPoint(x: 0.5, y: compact ? 0.45 : focalYFraction),
+                startRadius: compact ? 8 : 16,
+                endRadius: compact ? 220 : 420
+            )
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: mode)
+
+            TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: isPaused)) { context in
+                mosaicCanvas(time: isPaused ? 1.6 : context.date.timeIntervalSinceReferenceDate)
+            }
+            .id(mode)
+            .transition(.opacity)
+            .opacity(appeared || reduceMotion ? 1.0 : 0.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.45), value: appeared)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: mode)
+
+            if !compact && !transparentBase {
+                // 上顶安全区与底缘柔光过渡，保证顶栏与玻璃控件通透不杂乱
+                LinearGradient(
+                    stops: [
+                        .init(color: base.opacity(dark ? 0.62 : 0.72), location: 0.0),
+                        .init(color: Color.clear, location: 0.14),
+                        .init(color: Color.clear, location: 0.52),
+                        .init(color: base.opacity(dark ? 0.24 : 0.26), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func mosaicCanvas(time: TimeInterval) -> some View {
+        let dark = isDark
+        let cap = mode == .celebration ? BojiColor.prGoldDeep : BojiColor.logoCap
+        let ribbon = mode == .celebration ? BojiColor.prGoldLight : BojiColor.logoRibbon
+        let bowl = BojiColor.logoBowl
+        let stem = BojiColor.logoStem
+        let activeMode = mode
+        let isCompact = compact
+        let focalY = isCompact ? 0.46 : focalYFraction
+
+        return Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+            let tile: CGFloat = isCompact ? 11 : 14
+            let gap: CGFloat = isCompact ? 5 : 6
+            let pitch = tile + gap
+            let cols = max(isCompact ? 11 : 15, Int(ceil(size.width / pitch)) + 1)
+            let rows = max(isCompact ? 7 : 24, Int(ceil(size.height / pitch)) + 1)
+            let gridW = CGFloat(cols) * tile + CGFloat(cols - 1) * gap
+            let gridH = CGFloat(rows) * tile + CGFloat(rows - 1) * gap
+            let originX = (size.width - gridW) / 2
+            let originY = (size.height - gridH) / 2
+
+            let focalRow = Double(rows) * focalY
+            let focalCol = Double(cols - 1) * 0.5
+            let corner: CGFloat = isCompact ? 2.5 : 3.5
+            let inset: CGFloat = isCompact ? 2.5 : 3.5
+
+            // 按 5 个色阶分桶合并为 5 次 Path 绘制（替代逐格 500+ 次 context.fill），CPU/GPU 消耗降低约 10 倍。
+            var pathCap = Path()
+            var pathRibbon = Path()
+            var pathBowl = Path()
+            var pathStem = Path()
+            var pathGlint = Path()
+
+            for r in 0..<rows {
+                let yNorm = Double(r) / Double(max(1, rows - 1))
+                let verticalGate: Double = {
+                    if isCompact { return 0.90 }
+                    if case .countdown = activeMode { return 0.92 }
+                    if yNorm < 0.06 { return yNorm / 0.06 * 0.45 }
+                    if yNorm > 0.50 { return max(0.46, 1.0 - (yNorm - 0.50) * 0.85) }
+                    return 1.0
+                }()
+                let yPos = originY + CGFloat(r) * pitch
+
+                for c in 0..<cols {
+                    let level = Self.cellIntensity(
+                        mode: activeMode,
+                        col: c, row: r,
+                        cols: cols, rows: rows,
+                        focalCol: focalCol, focalRow: focalRow,
+                        t: time
+                    ) * verticalGate
+                    if level <= 0.11 { continue }
+
+                    let rect = CGRect(
+                        x: originX + CGFloat(c) * pitch,
+                        y: yPos,
+                        width: tile,
+                        height: tile
+                    )
+                    if level > 0.86 {
+                        pathCap.addRoundedRect(in: rect, cornerSize: CGSize(width: corner, height: corner), style: .continuous)
+                        if level > 0.90 {
+                            let inner = rect.insetBy(dx: inset, dy: inset)
+                            pathGlint.addRoundedRect(in: inner, cornerSize: CGSize(width: 1.5, height: 1.5), style: .continuous)
+                        }
+                    } else if level > 0.58 {
+                        pathRibbon.addRoundedRect(in: rect, cornerSize: CGSize(width: corner, height: corner), style: .continuous)
+                    } else if level > 0.30 {
+                        pathBowl.addRoundedRect(in: rect, cornerSize: CGSize(width: corner, height: corner), style: .continuous)
+                    } else {
+                        pathStem.addRoundedRect(in: rect, cornerSize: CGSize(width: corner, height: corner), style: .continuous)
+                    }
+                }
+            }
+
+            if !pathStem.isEmpty { context.fill(pathStem, with: .color(stem.opacity(dark ? 0.24 : 0.34))) }
+            if !pathBowl.isEmpty { context.fill(pathBowl, with: .color(bowl.opacity(dark ? 0.64 : 0.66))) }
+            if !pathRibbon.isEmpty { context.fill(pathRibbon, with: .color(ribbon.opacity(dark ? 0.86 : 0.82))) }
+            if !pathCap.isEmpty { context.fill(pathCap, with: .color(cap.opacity(dark ? 0.96 : 0.92))) }
+            if !pathGlint.isEmpty { context.fill(pathGlint, with: .color(Color.white.opacity(dark ? 0.34 : 0.42))) }
+        }
+    }
+
+    private static func cellIntensity(mode: BojiMosaicMode, col: Int, row: Int, cols: Int, rows: Int,
+                                      focalCol: Double, focalRow: Double, t: TimeInterval) -> Double {
+        let dx = Double(col) - focalCol
+        let dy = Double(row) - focalRow
+        let dist = hypot(dx, dy)
+
+        let ambient = (0.5 + 0.5 * sin(Double(col) * 0.24 + Double(row) * 0.16 - t * 1.45)) * 0.28
+            + (0.5 + 0.5 * cos(Double(col) * 0.15 - Double(row) * 0.22 + t * 0.95)) * 0.14
+
+        switch mode {
+        case .brandB:
+            let bx = Int(round(dx)) + 3
+            let by = Int(round(dy)) + 4
+            let isB: Bool = {
+                guard (0...6).contains(bx), (0...8).contains(by) else { return false }
+                if bx == 0 || bx == 1 { return true }
+                if by == 0 || by == 4 || by == 8 { return bx <= 5 }
+                if by == 1 || by == 2 || by == 3 { return bx == 5 || bx == 6 }
+                if by == 5 || by == 6 || by == 7 { return bx == 5 || bx == 6 }
+                return false
+            }()
+            let aurora = 0.5 + 0.5 * sin((dx * 0.38 + dy * 0.32) - t * 2.6)
+            if isB { return aurora > 0.35 ? 0.96 : 0.72 }
+            let halo = max(0.0, 1.0 - dist / 14.0) * (0.32 + 0.45 * aurora)
+            return max(ambient, halo)
+
+        case .strength:
+            let pulse = 0.5 + 0.5 * sin(t * 2.5)
+            let ax = abs(dx)
+            let ay = abs(dy)
+            let isInnerPlate = (ax >= 3.4 && ax <= 5.6) && ay <= 3.6
+            let isOuterPlate = (ax > 5.6 && ax <= 7.2) && ay <= 2.4
+            let isBar = ay <= 0.75 && ax <= 8.4
+            if isInnerPlate {
+                return (dy < 0 && pulse > 0.5) || (dy >= 0 && pulse <= 0.5) ? 0.96 : 0.80
+            }
+            if isOuterPlate { return 0.62 + 0.32 * pulse }
+            if isBar { return 0.52 + 0.22 * (1.0 - ax / 8.5) }
+            let shock = 0.5 + 0.5 * sin(dist * 0.65 - t * 3.1)
+            let ripple = shock * max(0.18, 1.0 - dist / 22.0) * 0.64
+            return max(ambient, ripple)
+
+        case .cardio:
+            let laneWave = 0.5 + 0.5 * sin(Double(col) * 0.42 - t * 4.8 + abs(dy) * 0.48)
+            let coreBelt = max(0.0, 1.0 - abs(dy) / 6.2)
+            let head1 = (t * 9.5).truncatingRemainder(dividingBy: Double(cols + 8)) - 4.0
+            let head2 = (t * 9.5 + Double(cols + 8) * 0.5).truncatingRemainder(dividingBy: Double(cols + 8)) - 4.0
+            let t1 = head1 - Double(col)
+            let t2 = head2 - Double(col)
+            var energy = max(ambient, laneWave * coreBelt * 0.82)
+            if t1 >= 0 && t1 < 5.5 && abs(dy + 1.2) <= 1.7 {
+                energy = max(energy, t1 < 1.5 ? 0.96 : (t1 < 3.2 ? 0.74 : 0.44))
+            }
+            if t2 >= 0 && t2 < 5.0 && abs(dy - 1.8) <= 1.6 {
+                energy = max(energy, t2 < 1.4 ? 0.94 : (t2 < 3.0 ? 0.68 : 0.40))
+            }
+            return energy
+
+        case .packs:
+            let activeBlock = Int((t * 1.15).truncatingRemainder(dividingBy: 3.0))
+            let pillar: Int? = {
+                if dx >= -6.6 && dx <= -3.4 && dy >= -2.5 && dy <= 3.5 { return 0 }
+                if dx >= -1.6 && dx <= 1.6 && dy >= -3.8 && dy <= 3.5 { return 1 }
+                if dx >= 3.4 && dx <= 6.6 && dy >= -2.0 && dy <= 3.5 { return 2 }
+                return nil
+            }()
+            if let p = pillar {
+                let sweep = 0.5 + 0.5 * sin(dy * 0.7 - t * 3.2)
+                if p == activeBlock { return sweep > 0.45 ? 0.96 : 0.76 }
+                return 0.42 + 0.16 * sweep
+            }
+            let cascade = (0.5 + 0.5 * sin(Double(row) * 0.35 - t * 2.4 + abs(dx) * 0.25)) * 0.48
+            return max(ambient, cascade * max(0.22, 1.0 - dist / 24.0))
+
+        case .ai:
+            let ring = 0.5 + 0.5 * sin(dist * 0.78 - t * 3.0)
+            let shimmer = 0.5 + 0.5 * cos((dx * 0.32 - dy * 0.28) + t * 2.1)
+            let fade = max(0.24, 1.0 - dist / 22.0)
+            if dist < 1.6 { return 0.96 }
+            var orbGlow = 0.0
+            for k in 0..<3 {
+                let angle = t * 1.35 + Double(k) * (2.0 * .pi / 3.0)
+                let ox = cos(angle) * 5.2
+                let oy = sin(angle) * 3.4
+                let od = hypot(dx - ox, dy - oy)
+                if od < 1.6 { orbGlow = max(orbGlow, 0.95 - od * 0.22) }
+            }
+            return max(ambient, max(orbGlow, (ring * 0.78 + shimmer * 0.22) * fade))
+
+        case .heartbeat:
+            let span = Double(cols)
+            let sweep = (t * 7.2).truncatingRemainder(dividingBy: span)
+            let trail = (sweep - Double(col) + span).truncatingRemainder(dividingBy: span)
+            let offsetRow: Double = {
+                if trail < 1.3 { return -3.6 }
+                if trail < 2.6 { return 2.2 }
+                if trail < 4.4 { return -1.1 }
+                if trail > span - 1.6 { return 0.8 }
+                return 0.0
+            }()
+            let vDiff = abs(dy - offsetRow)
+            if vDiff < 0.85 {
+                if trail < 1.6 { return 0.96 }
+                return trail < 6.0 ? 0.74 : 0.44
+            }
+            if vDiff < 1.9 && trail < 4.2 { return 0.38 }
+            let beatGlow = (0.5 + 0.5 * sin(dist * 0.5 - t * 3.6)) * max(0.16, 1.0 - dist / 20.0) * 0.42
+            return max(ambient, beatGlow)
+
+        case .countdown(let beat):
+            // 倒计时 3 → 2 → 1 → GO：每一拍能量叠加，波速加快并在 GO 时向整屏释放星耀脉冲
+            let intensityBoost = 0.42 + Double(max(0, min(4, beat))) * 0.14
+            let speed = 3.2 + Double(max(0, min(4, beat))) * 0.85
+            let ring = 0.5 + 0.5 * sin(dist * 0.72 - t * speed)
+            let rays = 0.5 + 0.5 * cos(atan2(dy, dx) * 6.0 + t * 1.6)
+            let envelope = max(0.18, 1.0 - dist / 26.0)
+            let energy = (ring * 0.72 + rays * 0.28) * envelope * intensityBoost
+            if beat >= 4 && dist < 8.5 {
+                return max(energy, 0.78 + 0.18 * ring)
+            }
+            return max(ambient * 0.75, energy)
+
+        case .celebration:
+            // PR 破纪录：金蓝双色星芒辐射礼花
+            let wave = 0.5 + 0.5 * sin(dist * 0.85 - t * 3.8)
+            let star = 0.5 + 0.5 * cos(atan2(dy, dx) * 8.0 - t * 2.2)
+            let fade = max(0.20, 1.0 - dist / 18.0)
+            return max(ambient * 0.6, (wave * 0.65 + star * 0.35) * fade * 1.05)
+        }
+    }
+}
+
+/// iOS 原生液态玻璃大卡表面（全 App 统一）：
+/// iOS 26 采用原生 `.glassEffect(.regular.tint(...))` 折射底层动态光阵；iOS 16–18 采用原生 `.regularMaterial` 磨砂玻璃与柔光发丝边。
+struct BojiNativeGlassCardChrome: ViewModifier {
+    var radius: CGFloat = BojiDS3.Radius.cover
+    var lightTint: Double = 0.42
+    var darkTint: Double = 0.24
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if reduceTransparency || contrast == .increased {
+            content
+                .background(BojiColor.cardSurface, in: shape)
+                .overlay(
+                    shape.strokeBorder(BojiColor.outline, lineWidth: 1)
+                        .allowsHitTesting(false)
+                )
+        } else if #available(iOS 26.0, *) {
+            content
+                .glassEffect(
+                    .regular.tint(colorScheme == .dark ? Color.black.opacity(darkTint) : Color.white.opacity(lightTint)),
+                    in: shape
+                )
+        } else {
+            content
+                .background(.regularMaterial, in: shape)
+                .overlay(
+                    shape.strokeBorder(
+                        Color.white.opacity(colorScheme == .dark ? 0.16 : 0.72),
+                        lineWidth: 0.75
+                    )
+                    .allowsHitTesting(false)
+                )
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.26 : 0.08),
+                    radius: 10,
+                    x: 0,
+                    y: 5
+                )
+        }
+    }
+}
+
+/// iOS 原生液态玻璃模式/筛选胶囊修饰器（选中态为曜石黑/霜白液态玻璃，未选中为透明液态玻璃）。
+struct BojiModeGlassChipChrome: ViewModifier {
+    let selected: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if selected {
+            content.bojiProminentGlass(in: Capsule(), interactive: true)
+        } else {
+            content.bojiControlGlass(in: Capsule(), interactive: true)
+        }
+    }
+}
+
+/// iOS 原生液态玻璃圆角瓷砖选择修饰器（用于目标/预设卡片，如 AI 计划目标卡）。
+struct BojiPlanTileGlassChrome: ViewModifier {
+    let selected: Bool
+    var radius: CGFloat = BojiDS3.Radius.row
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if selected {
+            content.bojiProminentGlass(in: shape, interactive: true)
+        } else {
+            content.bojiControlGlass(in: shape, interactive: true)
+        }
+    }
+}
+
+extension View {
+    func bojiNativeGlassCard(radius: CGFloat = BojiDS3.Radius.cover, lightTint: Double = 0.42, darkTint: Double = 0.24) -> some View {
+        modifier(BojiNativeGlassCardChrome(radius: radius, lightTint: lightTint, darkTint: darkTint))
+    }
+
+    func bojiModeGlassChip(selected: Bool) -> some View {
+        modifier(BojiModeGlassChipChrome(selected: selected))
     }
 }

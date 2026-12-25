@@ -99,8 +99,10 @@ extension BojiCardioMachineKind {
         case .cycling: return 22.0
         case .elliptical: return 6.5
         case .rowing: return 10.5
+        case .skiErg: return 10.0
         case .jumpRope: return 0
         case .swimming: return 1.8
+        case .general: return 0
         }
     }
 
@@ -111,29 +113,31 @@ extension BojiCardioMachineKind {
         case .stairClimber: return 8.0
         case .cycling: return 5.0
         case .elliptical: return 6.0
-        case .rowing: return 5.0
-        case .jumpRope: return 2.0
-        case .swimming: return 2.0
+        case .rowing, .skiErg: return 5.0
+        case .jumpRope, .swimming, .general: return 2.0
         }
     }
 
-    var supportsSpeed: Bool { self != .jumpRope && self != .stairClimber && self != .swimming }
-    var supportsIncline: Bool { self != .jumpRope && self != .swimming }
+    var supportsSpeed: Bool { self != .jumpRope && self != .stairClimber && self != .swimming && self != .general }
+    var supportsIncline: Bool { self != .jumpRope && self != .swimming && self != .general }
     var usesElevationPrimary: Bool { self == .inclineWalker || self == .stairClimber }
+    var usesIntensityPicker: Bool { self == .jumpRope || self == .swimming || self == .general }
+    var usesCaloriesPrimary: Bool { self == .jumpRope || self == .general }
+    var tracksDistance: Bool { self != .jumpRope && self != .stairClimber && self != .general }
     var secondaryControlLabel: String {
         switch self {
         case .inclineWalker, .treadmill: return "坡度 %"
         case .stairClimber: return "强度档"
         case .cycling, .elliptical: return "阻力档"
-        case .rowing: return "阻尼档"
-        case .jumpRope, .swimming: return "强度"
+        case .rowing, .skiErg: return "阻尼档"
+        case .jumpRope, .swimming, .general: return "强度"
         }
     }
     var secondaryUnit: String {
         switch self {
         case .inclineWalker, .treadmill: return "%"
-        case .stairClimber, .cycling, .elliptical, .rowing: return "档"
-        case .jumpRope, .swimming: return ""
+        case .stairClimber, .cycling, .elliptical, .rowing, .skiErg: return "档"
+        case .jumpRope, .swimming, .general: return ""
         }
     }
     var maxInclineOrLevel: Double {
@@ -142,13 +146,13 @@ extension BojiCardioMachineKind {
         case .treadmill: return 15.0
         case .stairClimber: return 20.0
         case .cycling, .elliptical: return 20.0
-        case .rowing: return 10.0
-        case .jumpRope, .swimming: return 3.0
+        case .rowing, .skiErg: return 10.0
+        case .jumpRope, .swimming, .general: return 3.0
         }
     }
     var minInclineOrLevel: Double {
         switch self {
-        case .stairClimber, .cycling, .elliptical, .rowing, .jumpRope, .swimming: return 1.0
+        case .stairClimber, .cycling, .elliptical, .rowing, .skiErg, .jumpRope, .swimming, .general: return 1.0
         case .inclineWalker, .treadmill: return 0.0
         }
     }
@@ -159,16 +163,16 @@ extension BojiCardioMachineKind {
         case .stairClimber: return 9.0
         case .cycling: return 45.0
         case .elliptical: return 16.0
-        case .rowing: return 20.0
-        case .jumpRope: return 0
+        case .rowing, .skiErg: return 20.0
+        case .jumpRope, .general: return 0
         case .swimming: return 5.0
         }
     }
     var minSpeedKMH: Double {
         switch self {
         case .cycling: return 8.0
-        case .rowing: return 4.0
-        case .jumpRope: return 0
+        case .rowing, .skiErg: return 4.0
+        case .jumpRope, .general: return 0
         case .swimming: return 0.5
         default: return 1.0
         }
@@ -176,17 +180,17 @@ extension BojiCardioMachineKind {
     var speedStep: Double {
         switch self {
         case .cycling: return 2.0
-        case .rowing: return 1.0
+        case .rowing, .skiErg: return 1.0
         case .inclineWalker, .treadmill, .elliptical: return 0.5
         case .swimming: return 0.2
-        case .stairClimber, .jumpRope: return 0
+        case .stairClimber, .jumpRope, .general: return 0
         }
     }
     var speedFineStep: Double {
         switch self {
         case .cycling: return 1.0
-        case .inclineWalker, .treadmill, .elliptical, .rowing, .swimming: return 0.1
-        case .stairClimber, .jumpRope: return 0
+        case .inclineWalker, .treadmill, .elliptical, .rowing, .skiErg, .swimming: return 0.1
+        case .stairClimber, .jumpRope, .general: return 0
         }
     }
     var inclineStep: Double { 1.0 }
@@ -198,8 +202,8 @@ extension BojiCardioMachineKind {
         case .treadmill: return [5.0, 6.5, 8.0, 10.0, 12.0]
         case .cycling: return [16, 20, 24, 28, 34]
         case .elliptical: return [4.5, 6.0, 7.5, 9.0, 11.0]
-        case .rowing: return [8.0, 10.0, 12.0, 14.0, 16.0]
-        case .stairClimber, .jumpRope, .swimming: return []
+        case .rowing, .skiErg: return [8.0, 10.0, 12.0, 14.0, 16.0]
+        case .stairClimber, .jumpRope, .swimming, .general: return []
         }
     }
     var inclinePresets: [Double] {
@@ -208,9 +212,16 @@ extension BojiCardioMachineKind {
         case .treadmill: return [0, 1, 3, 6, 10]
         case .stairClimber: return [4, 7, 10, 14, 18]
         case .cycling, .elliptical: return [3, 6, 10, 14, 18]
-        case .rowing: return [3, 5, 7, 9, 10]
-        case .jumpRope, .swimming: return [1, 2, 3]
+        case .rowing, .skiErg: return [3, 5, 7, 9, 10]
+        case .jumpRope, .swimming, .general: return [1, 2, 3]
         }
+    }
+
+    func intensityLabel(for level: Double) -> String {
+        let rounded = Int(level.rounded())
+        if rounded <= 1 { return "轻度" }
+        if rounded >= 3 { return "高强度" }
+        return "标准"
     }
 
     static func stairStepsPerMinute(level: Double) -> Double {
@@ -244,6 +255,13 @@ struct CardioSessionDetail: Codable, Equatable {
     var maxHeartRate: Int? = nil
     var heartRateSeries: [Int]? = nil
     var caloriesMeasuredByWatch: Bool? = nil
+    /// 当动作来自计划/动作库且使用通用有氧计时时保留原动作名（旧记录缺省为 nil）。
+    var customTitle: String? = nil
+
+    var displayTitle: String {
+        let trimmed = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? machine.title : trimmed
+    }
 }
 
 enum WorkoutSessionKind: String, Codable, Equatable {
@@ -291,6 +309,10 @@ enum BojiCardioPhysics {
         case .rowing:
             let netMET = max(3.0, min(12.5, 2.6 + speedKMH * 0.28 + inclineOrLevel * 0.26))
             return (netMET * 3.5 * w / 200.0) / 60.0
+        case .skiErg:
+            // 参考 Compendium 2024 滑雪机（SkiErg，已扣 1 MET 静息）：按速度与阻尼档位估算。
+            let netMET = max(3.0, min(12.5, 2.5 + speedKMH * 0.27 + inclineOrLevel * 0.25))
+            return (netMET * 3.5 * w / 200.0) / 60.0
         case .jumpRope:
             let level = Int(inclineOrLevel.rounded())
             let netMET: Double = level <= 1 ? 7.0 : (level >= 3 ? 11.0 : 9.0)
@@ -299,6 +321,11 @@ enum BojiCardioPhysics {
             // 参考 Compendium 2024 泳池游泳（扣 1 MET 静息）：轻松 ~5.5 / 标准 ~7.5 / 高强度 ~9.5。
             let level = Int(inclineOrLevel.rounded())
             let netMET: Double = level <= 1 ? 5.5 : (level >= 3 ? 9.5 : 7.5)
+            return (netMET * 3.5 * w / 200.0) / 60.0
+        case .general:
+            // 自由 / 混合有氧（扣 1 MET 静息）：轻度 ~4.0 / 标准 ~6.0 / 高强度 ~8.5。
+            let level = Int(inclineOrLevel.rounded())
+            let netMET: Double = level <= 1 ? 4.0 : (level >= 3 ? 8.5 : 6.0)
             return (netMET * 3.5 * w / 200.0) / 60.0
         }
     }
@@ -333,7 +360,7 @@ enum BojiCardioPhysics {
 
     /// 每秒累计距离（公里/秒）。
     static func distanceKMPerSecond(machine: BojiCardioMachineKind, speedKMH: Double) -> Double {
-        guard machine != .jumpRope && machine != .stairClimber else { return 0 }
+        guard machine.tracksDistance else { return 0 }
         return max(0, speedKMH) / 3600.0
     }
 }
@@ -917,6 +944,8 @@ struct Meal: Identifiable, Codable {
     var placementConfirmedAt: Date? = nil
     /// BUILD178：登记时刻。新建的餐自动带上；旧记录解码为 nil（时间轴退回按餐别估计）。
     var loggedAt: Date? = Date()
+    var eatenAt218: Date? = nil
+    var eatenMinute218: Int? = nil
     var hasNutrition: Bool { nutritionKnown != false }
 }
 
@@ -930,6 +959,10 @@ enum MealNutritionMerge {
         var result = current
         if edited.name != base.name { result.name = edited.name }
         if edited.category != base.category { result.category = edited.category }
+        if edited.eatenAt218 != base.eatenAt218 || edited.eatenMinute218 != base.eatenMinute218 {
+            result.eatenAt218 = edited.eatenAt218
+            result.eatenMinute218 = edited.eatenMinute218
+        }
         // A known/unknown change must retain that observation's nutrient values.
         let structureChanged = edited.components != base.components || edited.consumedFraction != base.consumedFraction || edited.nutritionKnown != base.nutritionKnown
         let currentStructureChanged = current.components != base.components || current.consumedFraction != base.consumedFraction || current.nutritionKnown != base.nutritionKnown
@@ -970,6 +1003,8 @@ enum MealNutritionMerge {
         var result = current
         result.name = edited.name
         result.category = edited.category
+        result.eatenAt218 = edited.eatenAt218
+        result.eatenMinute218 = edited.eatenMinute218
         result.calories = edited.calories
         result.protein = edited.protein
         result.carbs = edited.carbs
@@ -1038,6 +1073,12 @@ struct WorkoutSession: Identifiable, Codable {
     var sessionKind: WorkoutSessionKind? = nil
     var cardioDetail: CardioSessionDetail? = nil
     var watchImportID: UUID? = nil
+    /// BUILD214：事后补记的场次（不是当时实时计时的）。算训练天数、训练量和个人最佳；界面上标「补记」。旧数据为 nil。
+    var backfilledAt: Date? = nil
+    /// BUILD216：从 Apple 健康导入的外部运动原 ID（骑行、徒步、游泳等）。独立保存以防跨设备或离线时重复展示/重复导入。
+    var importedHealthWorkoutID: String? = nil
+    /// BUILD219：用户在训练页顶栏左侧自定义的本场训练标题（可选，旧数据为 nil）。
+    var customTitle: String? = nil
     func pausedSeconds(through now: Date) -> TimeInterval {
         (pauseIntervals ?? []).reduce(0) { total, interval in
             let begin = max(startedAt ?? interval.start, interval.start)
@@ -1049,6 +1090,7 @@ struct WorkoutSession: Identifiable, Codable {
 
 
 struct DayLog: Codable {
+    var diet218: DietDay218? = nil
     var _schedule_version: Int? = nil
     var _body_version: Int? = nil
     var _meal_version: Int? = nil
@@ -1066,6 +1108,7 @@ struct DayLog: Codable {
     // Optional additions keep all pre-0.13.18 records decodable.
     var workoutStartedAt: Date?
     var workoutEndedAt: Date?
+    var workoutTitle: String? = nil
     var linkedDeviceWorkoutID: String?
     var nutritionTarget: NutritionTarget?
     var bodyWeight: BodyWeightEntry?
@@ -1087,6 +1130,8 @@ struct DayLog: Codable {
     var phaseReports: [PhaseReport]? = nil
     // Boji Sense：AirPods 有氧跑姿与稳定性报告（可选字段，兼容历史存档）。
     var airpodsPostureReports: [AirPodsRunPostureReport]? = nil
+    /// BUILD214：过去某天有安排但没练，用户点了「标为没练」。日历改成灰点「没练」，不再提示待补。旧数据为 nil。
+    var missedMarkedAt: Date? = nil
     var withoutReportPrivateHealth: DayLog {
         var copy = self
         copy.health = nil
@@ -1117,16 +1162,18 @@ struct DayLog: Codable {
         // 只有所有场次都被取消了才返回空（BUILD181 防的「把历史动作重复算进当前场次」只会出现在多场次的日子，这样同样防住）。
         guard let sessions = workoutSessions, !sessions.isEmpty else { return self }
         let alive = sessions.filter { $0.cancelledAt == nil }
-        guard let active = alive.first(where: { $0.id == activeWorkoutSessionID })?.id ?? alive.last?.id else {
+        guard let activeSession = alive.first(where: { $0.id == activeWorkoutSessionID }) ?? alive.last else {
             var empty = self
             empty.exercises = []
             empty.workoutSessions = nil
             empty.activeWorkoutSessionID = nil
             return empty
         }
+        let active = activeSession.id
         var result = self
         // 还没归到任何场次的动作（刚加进来、尚未同步）也属于当前这一场。
         result.exercises = exercises.filter { $0.workoutSessionID == active || $0.workoutSessionID == nil }
+        result.workoutTitle = activeSession.customTitle ?? workoutTitle
         result.workoutSessions = nil; result.activeWorkoutSessionID = nil
         return result
     }

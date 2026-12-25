@@ -12,7 +12,7 @@ load_config
 detect_project
 
 if [[ "$MODE" == "check" ]]; then
-  log "设备 SDK 编译校验（配置 $CONFIGURATION，不签名、不上传）"
+  log "设备 SDK 编译校验（配置 ${CONFIGURATION}，不签名不上传）"
   set -o pipefail
   xcodebuild build \
     "${PROJECT_ARGS[@]}" \

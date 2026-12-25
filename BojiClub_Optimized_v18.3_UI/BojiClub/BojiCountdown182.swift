@@ -280,12 +280,26 @@ struct BojiCountdownCeremony: View {
         ZStack {
             // 跑步版背后是压暗的地图：底色留 15% 透明。
             background.opacity(style == .run ? 0.85 : 1).ignoresSafeArea()
-            // v18.13：去掉全屏离屏 Metal 纹理与 4.2x 爆显存放大，改为轻量纯 GPU opacity + 适度缩放，
-            // 并在 dissolve 阶段把所有前景（logo / GO / 标题 / 光晕）同步柔化融进纯深色底，消除最后一帧卡顿与跳闪。
-            RadialGradient(colors: [accent.opacity(0.42), accent.opacity(0)],
+
+            // 薄肌四阶冷灰蓝全屏脉冲马赛克光阵：随 3 → 2 → 1 → GO 每一拍扩散径向冲击波，与开始训练出发台一脉相承。
+            BojiBrandMosaicStage(
+                mode: .countdown(assembled),
+                appeared: true,
+                paused: dissolve,
+                forceDark: true,
+                transparentBase: true,
+                focalYFraction: 0.44
+            )
+            .scaleEffect(reduceMotion ? 1 : (dissolve ? 1.12 : (isGo ? 1.05 : 1.0)))
+            .opacity(dissolve ? 0 : (style == .run ? 0.68 : 0.90))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.36), value: isGo)
+            .ignoresSafeArea()
+
+            // v18.13：保留轻量纯 GPU 径向主光晕，改用薄肌品牌冷灰蓝色系，并在 dissolve 阶段柔和融进深底。
+            RadialGradient(colors: [BojiColor.logoRibbon.opacity(0.42), BojiColor.logoBowl.opacity(0.14), Color.clear],
                            center: .center, startRadius: 0, endRadius: 340)
                 .scaleEffect(dissolve ? 1.25 : ((isGo ? 1.32 : 1.0) + glow * 0.12))
-                .opacity(dissolve ? 0 : (isGo ? 0.92 : 0.72))
+                .opacity(dissolve ? 0 : (isGo ? 0.94 : 0.74))
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.36), value: isGo)
                 .ignoresSafeArea()
 
@@ -332,8 +346,8 @@ struct BojiCountdownCeremony: View {
                 .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.74), value: isGo)
 
                 Text(subtitle)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.6))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.68))
                     .opacity(dissolve ? 0 : 1)
                     .frame(height: 18)
             }
@@ -342,10 +356,13 @@ struct BojiCountdownCeremony: View {
                 VStack {
                     Spacer()
                     Text("轻点任意位置立即开始")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.35))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.76))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .bojiControlGlass(in: Capsule())
                         .opacity(dissolve ? 0 : 1)
-                        .padding(.bottom, 40)
+                        .padding(.bottom, 36)
                 }
             }
         }

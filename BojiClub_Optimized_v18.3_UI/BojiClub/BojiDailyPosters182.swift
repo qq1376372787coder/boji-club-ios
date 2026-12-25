@@ -68,11 +68,11 @@ struct BojiDailyShareData {
         let fallbackHour: [String: Double] = ["早餐": 8, "午餐": 12.5, "晚餐": 19, "加餐": 15.5]
         let meals = log.meals.map { meal -> BojiDailyShareMeal in
             var photo: UIImage?
-            if let url = store.photoFile(for: meal), let raw = UIImage(contentsOfFile: url.path) {
-                photo = BojiDailySharePhotos.thumbnail(raw, side: 260)
+            if let url = store.photoFile(for: meal) {
+                photo = BojiImagePipeline.shared.thumbnailSync(at: url, maxPixelSize: 260)
             }
             return BojiDailyShareMeal(
-                hour: hour(meal.loggedAt) ?? fallbackHour[meal.category] ?? 12,
+                hour: meal.eatenMinute218.map { Double($0) / 60 } ?? hour(meal.loggedAt) ?? fallbackHour[meal.category] ?? 12,
                 calories: meal.calories,
                 category: meal.category,
                 photo: photo

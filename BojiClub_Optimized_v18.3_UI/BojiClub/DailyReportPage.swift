@@ -92,7 +92,8 @@ enum DailyReportCatalog {
         if let latest, let stored = DailyReportSourceFacts.stored(in: latest.request.payload) {
             let target = store.reportNutritionTarget(on: date)
             let goalContext = ClubAIContext.make(state: store.state, start: date, end: date)
-            let current = DailyReportSourceFacts.collect(log: log, target: target, goal: goalContext)
+            let dietSlot = DietSchedule218(store.state.days).slot(date)
+            let current = DailyReportSourceFacts.collect(log: log, target: target, goal: goalContext, dietSlot: dietSlot)
             changes = DailyReportSourceFacts.changes(stored: stored, current: current)
         }
         let state: DailyReportCardModel.State
@@ -112,8 +113,8 @@ enum DailyReportCatalog {
             state = .done(jobID: job.id)
         } else if !DailyReportEligibility.hasRecords(log) {
             state = .insufficient
-        } else if calendar.isDateInToday(date), automation.settings.dailyEnabled, calendar.component(.hour, from: now) < automation.settings.dailyHour {
-            state = .scheduled(at: automation.settings.dailyHour)
+        } else if (calendar.isDateInToday(date) || calendar.isDateInYesterday(date)), automation.settings.dailyEnabled, now < automation.settings.due215(date, calendar: calendar) {
+            state = .scheduled(at: automation.settings.dailyChoice215)
         } else {
             state = .ready(canGenerate: true)
         }
@@ -158,7 +159,7 @@ enum DailyReportSourceFacts {
         case modified(String, String)
     }
 
-    static func collect(log: DayLog, target: NutritionTarget?, goal: ClubAIContext?) -> [Fact] {
+    static func collect(log: DayLog, target: NutritionTarget?, goal: ClubAIContext?, dietSlot: EatingSlot218? = nil) -> [Fact] {
         var facts: [Fact] = []
 
         // 训练：按动作记「完成组数」。删掉一个动作、加一个动作都会留下痕迹，
@@ -192,10 +193,16 @@ enum DailyReportSourceFacts {
             facts.append(Fact(key: "training.setKinds", value: "W\(warmup)/F\(failure)/D\(drop)"))
         }
 
-        // 饮食：餐数、热量、蛋白质。
+        // 饮食：餐数、热量、蛋白质、手动饮水与当日进食窗口。
         facts.append(Fact(key: "nutrition.meals", value: "\(log.meals.count)"))
         facts.append(Fact(key: "nutrition.calories", value: "\(Int(log.calories.rounded()))"))
         facts.append(Fact(key: "nutrition.protein", value: "\(Int(log.protein.rounded()))"))
+        if let waterTotal = log.diet218?.total, waterTotal > 0 {
+            facts.append(Fact(key: "nutrition.water", value: "\(waterTotal)"))
+        }
+        if let dietSlot, dietSlot.valid {
+            facts.append(Fact(key: "nutrition.window", value: dietSlot.label))
+        }
 
         // 健康：睡眠、步数、体重。数据是后台同步来的，用户改不了，
         // 但同步到新数据同样属于「记录变了」，值得提示一次。
@@ -283,6 +290,8 @@ enum DailyReportSourceFacts {
         case "nutrition.meals": return ("饮食", "记录餐数", " 餐", false)
         case "nutrition.calories": return ("饮食", "摄入热量", " kcal", false)
         case "nutrition.protein": return ("饮食", "蛋白质", " g", false)
+        case "nutrition.water": return ("饮食", "饮水量", " ml", false)
+        case "nutrition.window": return ("饮食", "进食窗口", "", false)
         case "health.sleep": return ("健康", "睡眠", " 小时", false)
         case "health.steps": return ("健康", "步数", " 步", false)
         case "health.bodyMass": return ("健康", "体重", " kg", false)
@@ -468,7 +477,7 @@ struct DailyReportCard: View {
 
     private var title: String {
         switch card.state {
-        case .scheduled(let hour): return "今天的日报 \(String(format: "%02d:00", hour)) 生成"
+        case .scheduled(let hour): return "日报将在\(ClubAutomationSettings.label215(hour)) 生成"
         case .insufficient: return "今天还没有可分析的记录"
         case .generating: return "正在生成…"
         case .failed: return "这次没有生成成功"
@@ -609,7 +618,8 @@ struct DailyReportPage: View {
         let current = DailyReportSourceFacts.collect(
             log: dayLog,
             target: store.reportNutritionTarget(on: date),
-            goal: ClubAIContext.make(state: store.state, start: date, end: date)
+            goal: ClubAIContext.make(state: store.state, start: date, end: date),
+            dietSlot: DietSchedule218(store.state.days).slot(date)
         )
         return DailyReportSourceFacts.changes(stored: stored, current: current)
     }
@@ -666,13 +676,16 @@ struct DailyReportPage: View {
                     // 每一块都是同一种实色卡 + 同一种节标题，话题颜色（训练蓝 / 饮食琥珀 / 恢复紫 / 综合绿）全页一致。
                     let target = store.reportNutritionTarget(on: date) ?? NutritionTarget.estimate(store.state.profile)
                     let chapters = BojiReportChapterItem.daily(result)
+                    let dietSchedule = DietSchedule218(store.state.days)
                     BojiReportMasthead(
                         result: result, date: date, log: dayLog, target: target, health: effectiveHealth,
                         createdAt: report?.created,
                         readingMinutes: BojiReportArticleText.readingMinutes(
                             [result.summary, result.training, result.nutrition, result.recovery, result.comprehensive]
                                 + (result.highlights ?? []).map { $0.detail }
-                        )
+                        ),
+                        waterGoal: dietSchedule.plan(date).goal,
+                        eatingSlot: dietSchedule.slot(date)
                     )
                     .b180ReportSection(BojiReportAnchor.cover)
 
@@ -685,7 +698,16 @@ struct DailyReportPage: View {
                     if !chapters.isEmpty {
                         BojiReportSectionTitle(title: "复盘", trailing: chapters.count > 1 ? "左右滑动换一节" : nil)
                             .b180ReportSection(BojiReportAnchor.review)
-                        BojiReportChapterReader(chapters: chapters, emphasis: result.emphasis ?? [], glossary: result.glossary)
+                        BojiReportChapterReader(
+                            chapters: chapters,
+                            emphasis: result.emphasis ?? [],
+                            glossary: result.glossary,
+                            onSectionSwitch: {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) {
+                                    proxy.scrollTo(BojiReportAnchor.review, anchor: .top)
+                                }
+                            }
+                        )
                     }
 
                     let steps = BojiReportStepsCard.daily(result)
@@ -861,24 +883,28 @@ struct DailyReportPage: View {
         if current != activeSection { activeSection = current }
     }
 
-    /// v11 #1：重设计日报空态 / 待生成 / 失败重试页，统一 27pt BojiCard 视觉调性，附今日数据概览与全宽主按钮。
+    /// 日报空态 / 待生成 / 失败重试页：薄肌 AI 像素光阵顶幕 + iOS 原生液态玻璃主体卡 + 统一操作胶囊。
     @ViewBuilder
     private var dailyReportEmptyOrReadyCard: some View {
         let isToday = ClubDates.calendar.isDateInToday(date)
         let failedJob = lastFailedReport
         let hasFailure = error != nil || failedJob != nil
+        let cardShape = RoundedRectangle(cornerRadius: 27, style: .continuous)
 
-        BojiCard(padding: 22) {
+        ZStack(alignment: .top) {
+            BojiBrandMosaicStage(mode: .ai, compact: true)
+                .clipShape(cardShape)
+
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 14) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(hasFailure ? BojiSemantic.warning.opacity(0.14) : BojiColor.subtleSurface)
-                            .frame(width: 48, height: 48)
                         Image(systemName: isBeforeRegistration ? "calendar.badge.clock" : (!hasSourceRecords ? "square.and.pencil" : (hasFailure ? "arrow.clockwise.circle.fill" : "sparkles")))
                             .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(hasFailure ? BojiSemantic.warning : BojiColor.textPrimary)
+                            .foregroundStyle(hasFailure ? BojiSemantic.warning : BojiColor.logoRibbon)
                     }
+                    .frame(width: 48, height: 48)
+                    .bojiControlGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
                     VStack(alignment: .leading, spacing: 3) {
                         Text(emptyCardTitle(isToday: isToday, hasFailure: hasFailure))
                             .font(.title3.weight(.semibold))
@@ -922,6 +948,7 @@ struct DailyReportPage: View {
                             }
                             .buttonStyle(.bojiTap)
                         }
+                        .clubGlassGroup(spacing: 10)
                     }
                 }
 
@@ -937,7 +964,7 @@ struct DailyReportPage: View {
                     } else {
                         Button {
                             BojiHaptics.light()
-                            generate(force: false)
+                            generate(force: hasFailure)
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: hasFailure ? "arrow.clockwise" : "sparkles")
@@ -950,7 +977,17 @@ struct DailyReportPage: View {
                     }
                 }
             }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .bojiNativeGlassCard(radius: 22, lightTint: 0.60, darkTint: 0.36)
+            .padding(14)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(cardShape)
+        .overlay(
+            cardShape.strokeBorder(BojiColor.outline.opacity(0.45), lineWidth: 0.6)
+                .allowsHitTesting(false)
+        )
     }
 
     private func emptyCardTitle(isToday: Bool, hasFailure: Bool) -> String {
@@ -1026,12 +1063,11 @@ struct DailyReportPage: View {
     private func emptyUnlockChip(icon: String, text: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 11, weight: .semibold))
-            Text(text).font(.system(size: 13, weight: .medium))
+            Text(text).font(.system(size: 13, weight: .semibold))
         }
-        .foregroundStyle(BojiColor.textSecondary)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 9)
-        .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .foregroundStyle(BojiColor.textPrimary)
+        .frame(maxWidth: .infinity, minHeight: 38)
+        .bojiControlGlass(in: Capsule(), interactive: true)
     }
 
     private func failureNoticeBanner(_ text: String) -> some View {
@@ -1099,7 +1135,7 @@ struct DailyReportPage: View {
         Task {
             let fresh = store.log(for: date)
             do {
-                let input = try ai.reportInput(date: date, log: fresh, nutritionTarget: store.reportNutritionTarget(on: date), weightHistory: store.manualReportWeightPoints(through: date), goalContext: ClubAIContext.make(state: store.state, start: date, end: date),
+                let input = try ai.reportInput(date: date, log: fresh, dietSchedule218: DietSchedule218(store.state.days), nutritionTarget: store.reportNutritionTarget(on: date), weightHistory: store.manualReportWeightPoints(through: date), goalContext: ClubAIContext.make(state: store.state, start: date, end: date),
                                                recentDays: recentReportDays(store: store, before: date),
                                                tomorrowPlan: tomorrowReportDay(store: store, after: date))
                 if let failed = lastFailedReport, let after = failed.retryAfter, after > Date() {
@@ -1270,14 +1306,15 @@ enum BojiReportInsights {
         let avgCalories: (Double?, Double?)
         let avgWeight: (Double?, Double?)
         let weightEntries: (Int, Int)
+        let avgWater: (Double?, Double?)
     }
 
     @MainActor
     static func weekCompare(store: AppStore, endingOn end: Date) -> WeekCompare {
         let calendar = ClubDates.calendar
-        func window(_ offset: Int) -> (Int, Int, Double?, Double?, Int) {
-            var trainingDays = 0, sets = 0, mealDays = 0, weightN = 0
-            var kcal = 0.0, weight = 0.0
+        func window(_ offset: Int) -> (Int, Int, Double?, Double?, Int, Double?) {
+            var trainingDays = 0, sets = 0, mealDays = 0, weightN = 0, waterN = 0
+            var kcal = 0.0, weight = 0.0, water = 0.0
             for back in 0..<7 {
                 guard let day = calendar.date(byAdding: .day, value: -(back + offset), to: end),
                       let log = store.state.days[ClubDates.key(day)] else { continue }
@@ -1286,12 +1323,20 @@ enum BojiReportInsights {
                 sets += log.exercises.filter { !$0.isCardioExercise }.flatMap(\.sets).filter { $0.validCompletion && $0.setKind != .warmup }.count
                 if !log.meals.isEmpty { mealDays += 1; kcal += log.calories }
                 if let kg = log.bodyWeight?.kilograms, kg > 0 { weightN += 1; weight += kg }
+                if let ml = log.diet218?.total, ml > 0 { waterN += 1; water += Double(ml) }
             }
-            return (trainingDays, sets, mealDays > 0 ? kcal / Double(mealDays) : nil, weightN > 0 ? weight / Double(weightN) : nil, weightN)
+            return (
+                trainingDays,
+                sets,
+                mealDays > 0 ? kcal / Double(mealDays) : nil,
+                weightN > 0 ? weight / Double(weightN) : nil,
+                weightN,
+                waterN > 0 ? water / Double(waterN) : nil
+            )
         }
         let this = window(0), last = window(7)
         return WeekCompare(trainingDays: (this.0, last.0), sets: (this.1, last.1), avgCalories: (this.2, last.2),
-                           avgWeight: (this.3, last.3), weightEntries: (this.4, last.4))
+                           avgWeight: (this.3, last.3), weightEntries: (this.4, last.4), avgWater: (this.5, last.5))
     }
 
     struct PaceResult {
@@ -1774,6 +1819,14 @@ struct BojiWeeklyInsightDeck: View {
                     compareRow("训练天数", "\(compare.trainingDays.0) 天", "\(compare.trainingDays.1) 天", better: compare.trainingDays.0 >= compare.trainingDays.1)
                     compareRow("有效组数", "\(compare.sets.0) 组", "\(compare.sets.1) 组", better: compare.sets.0 >= compare.sets.1)
                     compareRow("日均热量", compare.avgCalories.0.map { "\(Int($0.rounded()))" } ?? "—", compare.avgCalories.1.map { "\(Int($0.rounded()))" } ?? "—", better: nil)
+                    if compare.avgWater.0 != nil || compare.avgWater.1 != nil {
+                        compareRow(
+                            "日均饮水",
+                            compare.avgWater.0.map { "\(Int($0.rounded())) ml" } ?? "—",
+                            compare.avgWater.1.map { "\(Int($0.rounded())) ml" } ?? "—",
+                            better: (compare.avgWater.0 ?? 0) >= (compare.avgWater.1 ?? 0)
+                        )
+                    }
                     compareRow("体重均值", compare.avgWeight.0.map { BojiReportInsights.fmt(($0 * 10).rounded() / 10) + " kg" } ?? "—", compare.avgWeight.1.map { BojiReportInsights.fmt(($0 * 10).rounded() / 10) + " kg" } ?? "—", better: nil)
                 }
             }

@@ -20,12 +20,17 @@ struct ClubLogoutButton: View {
     @State private var confirming = false
     @State private var loggingOut = false
     @State private var confirmingAccountID: Int?
+    @State private var dialogSyncLabel = ""
     var body: some View {
         Button(loggingOut ? "正在退出…" : "退出登录", role: .destructive) {
             guard let id = account.user?.id else { return }
+            dialogSyncLabel = store.syncStatus.label
             confirmingAccountID = id; confirming = true
         }
             .buttonStyle(DestructiveButton()).disabled(loggingOut)
+            .onReceive(store.syncStatusMonitor.$status.removeDuplicates()) { status in
+                if confirming { dialogSyncLabel = status.label }
+            }
             .confirmationDialog("退出当前账号？", isPresented: $confirming, titleVisibility: .visible) {
                 Button("退出登录", role: .destructive) {
                     guard !loggingOut, confirmingAccountID != nil, confirmingAccountID == account.user?.id else { return }
@@ -34,7 +39,7 @@ struct ClubLogoutButton: View {
                 }
                 Button("继续使用", role: .cancel) { }
             } message: {
-                Text("当前同步状态：\(store.syncStatus.label)。记录会保留在本机，重新登录同一账号后可以继续同步；退出登录不会注销账号。")
+                Text("当前同步状态：\(dialogSyncLabel.isEmpty ? store.syncStatus.label : dialogSyncLabel)。记录会保留在本机，重新登录同一账号后可以继续同步；退出登录不会注销账号。")
             }
             .bojiOnChange(of: account.user?.id) { _, _ in confirming = false; confirmingAccountID = nil }
     }

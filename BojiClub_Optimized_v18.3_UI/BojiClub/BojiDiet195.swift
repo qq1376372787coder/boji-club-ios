@@ -170,46 +170,80 @@ struct BojiMealCapsule195: View {
     var compact = false
     /// v18：放在 `tabViewBottomAccessory` 里时为 true——外壳的玻璃由系统给，自己不再画底和阴影。
     var inAccessory = false
+    /// v18.5：当前饮食页选中的日期，供快捷喝水动作联动。
+    var date: Date = Date()
     let onText: () -> Void
     let onCamera: () -> Void
     /// BUILD196-fix：转写文本直接通过回调带出去，不再借全局静态变量在页面之间倒手。
-    /// 注意：参数名特意保持 `onVoice`（类型从 `() -> Void` 改为 `(String) -> Void`），
-    /// 这样挂载处仍写 `onVoice: { onRecordMeal("语音") }` 也能通过编译（Swift 允许闭包不使用参数）；
-    /// 但要让转写文本真正被上层消费，挂载处（BojiRecordsDashboard.swift:806-817）需要改成
-    /// `onVoice: { text in onRecordMeal(text.isEmpty ? "语音" : "语音:\(text)") }`，这一步本次未执行，见改动日志。
     let onVoice: (String) -> Void
+    /// v18.5：长按饮水快捷钮（或非今日轻点）打开当日饮水明细半屏。
+    var onOpenWater: (() -> Void)? = nil
 
+    @EnvironmentObject private var store: AppStore
     @StateObject private var speech = MealSpeechInput()
     @State private var voiceState: BojiMealVoiceState196 = .idle
     @State private var pressBeganAt: Date?
+    @State private var holdStartTask: Task<Void, Never>?
+    @State private var lastWaterTap = Date.distantPast
+    @State private var waterPulse = false
+    @State private var waterRippleScale: CGFloat = 0.45
+    @State private var waterRippleOpacity: Double = 0
+    @State private var recentWaterMl: Int? = nil
+    @State private var recentWaterGoalHit = false
+    @State private var waterFeedbackTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
 
     private var holding: Bool { voiceState == .recording || voiceState == .willCancel }
+    private var isVoiceActive: Bool { voiceState != .idle }
 
     var body: some View {
+        let schedule = DietSchedule218(store.state.days)
+        let plan = schedule.plan(date)
+        let waterTotal = store.log(for: date).diet218?.total ?? 0
+
         HStack(spacing: 6) {
             if !compact {
-                HStack(spacing: 10) {
-                    Image(systemName: holding ? "waveform" : "fork.knife")
-                        .font(.system(size: 15, weight: .medium))
-                        .bojiVariableColor(holding && !reduceMotion)
-                        .foregroundStyle(voiceState == .willCancel ? BojiSemantic.danger : BojiColor.textPrimary)
-                    Text(capsuleLabel)
-                        .font(.system(size: 15, weight: holding ? .semibold : .regular))
-                        .foregroundStyle(holding ? BojiColor.textPrimary : BojiColor.textSecondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
+                ZStack(alignment: .leading) {
+                    // 方案 1A：去冗余统计，只留直觉动作——左「轻点打字 / 按住说话」、中「极简 +杯量 喝水钮」、右「相机」。
+                    // 录音时仅淡出而不卸载，保证 DragGesture 不断裂。
+                    HStack(spacing: 6) {
+                        mealInputSegment
+                            .opacity(isVoiceActive ? 0 : 1)
+                            .gesture(holdGesture)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("记一餐，轻点文字输入，按住说话语音记餐")
+                            .accessibilityValue(holding ? "录音中" : "")
+                            .accessibilityAction(named: "文字记一餐") { onText() }
+                            .accessibilityAction(named: "语音记一餐") { if voiceState == .idle { beginHold() } }
+                            .accessibilityAction(named: "取消录音") { if holding { cancelHold(haptic: true) } }
+
+                        waterQuickButton(plan: plan, total: waterTotal)
+                            .opacity(isVoiceActive ? 0 : 1)
+                            .allowsHitTesting(!isVoiceActive)
+                    }
+
+                    if isVoiceActive {
+                        HStack(spacing: 10) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 15, weight: .medium))
+                                .bojiVariableColor(holding && !reduceMotion)
+                                .foregroundStyle(voiceState == .willCancel ? BojiSemantic.danger : BojiColor.emerald)
+                            Text(capsuleLabel)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(voiceState == .willCancel ? BojiSemantic.danger : BojiColor.textPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.leading, 14)
+                        .frame(maxWidth: .infinity, minHeight: inAccessory ? 42 : 48, alignment: .leading)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                    }
                 }
-                .padding(.leading, 16)
-                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-                .contentShape(Rectangle())
-                .gesture(holdGesture)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("文字记一餐，按住说话")
-                .accessibilityValue(holding ? "录音中" : "")
-                .accessibilityAction(named: "语音记一餐") { if voiceState == .idle { beginHold() } }
-                .accessibilityAction(named: "取消录音") { if holding { cancelHold(haptic: true) } }
+                .frame(maxWidth: .infinity)
             }
+
             Button {
                 BojiHaptics.tick()
                 onCamera()
@@ -217,20 +251,39 @@ struct BojiMealCapsule195: View {
                 Image(systemName: "camera.fill")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(BojiColor.textPrimary)
-                    .frame(width: inAccessory ? 40 : 46, height: inAccessory ? 40 : 46)
+                    .frame(width: inAccessory ? 38 : 44, height: inAccessory ? 38 : 44)
                     .modifier(BojiMealCameraChrome(inAccessory: inAccessory))
             }
             .buttonStyle(.bojiTap)
+            .disabled(isVoiceActive)
+            .opacity(isVoiceActive ? 0.35 : 1)
+            .contextMenu {
+                Button { onCamera() } label: { Label("拍照记一餐", systemImage: "camera.fill") }
+                Button { onText() } label: { Label("文字记一餐", systemImage: "keyboard") }
+                Button { onVoice("") } label: { Label("语音记一餐", systemImage: "mic.fill") }
+                if let onOpenWater {
+                    let isToday = ClubDates.calendar.isDateInToday(date)
+                    Button { onOpenWater() } label: { Label(isToday ? "今日饮水明细" : "当日饮水明细", systemImage: "drop.fill") }
+                }
+            }
             .accessibilityLabel("拍照记一餐")
+            .accessibilityHint("长按可选择文字记餐、语音记餐或查看饮水明细")
             .accessibilityIdentifier("records_diet_add_meal_button")
         }
         .padding(inAccessory ? 0 : 4)
         .padding(.trailing, inAccessory ? 6 : 0)
-        .frame(maxWidth: inAccessory ? .infinity : (compact ? 54 : 360))
+        .frame(maxWidth: inAccessory ? .infinity : (compact ? 54 : 368))
         .modifier(BojiMealCapsuleChrome(inAccessory: inAccessory, holding: holding))
         .scaleEffect(holding && !inAccessory ? 1.02 : 1)
         .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.75), value: compact)
         .animation(.spring(response: 0.25, dampingFraction: 0.7), value: voiceState)
+        .onDisappear {
+            holdStartTask?.cancel()
+            holdStartTask = nil
+            waterFeedbackTask?.cancel()
+            waterFeedbackTask = nil
+            if voiceState != .idle { cancelHold() }
+        }
         .overlay(alignment: .bottom) {
             // 附件位里空间只有一行，录音浮层会被系统裁掉；那里只靠胶囊里的实时转写和波形图标反馈。
             if voiceState != .idle && !inAccessory {
@@ -242,20 +295,258 @@ struct BojiMealCapsule195: View {
         }
     }
 
+    private var mealInputSegment: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "mic.fill")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(BojiColor.textPrimary)
+            Text("点此打字，或按住说话")
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(BojiColor.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, inAccessory ? 14 : 16)
+        .padding(.trailing, 2)
+        .frame(maxWidth: .infinity, minHeight: inAccessory ? 42 : 48, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private static let waterQuickPresets: [(ml: Int, title: String, symbol: String)] = [
+        (150, "一小口 150 ml", "drop"),
+        (250, "标准杯 250 ml", "drop.fill"),
+        (350, "大水杯 350 ml", "drop.circle"),
+        (500, "运动瓶 500 ml", "drop.circle.fill")
+    ]
+
+    private func waterQuickButton(plan: DietPlan218, total: Int) -> some View {
+        let isToday = ClubDates.calendar.isDateInToday(date) && !ClubDates.isFuture(date)
+        let referenceGoal = plan.goal > 0 ? plan.goal : 2000
+        let progress = min(1.0, max(0.0, Double(total) / Double(max(1, referenceGoal))))
+        let reached = plan.goal > 0 && total >= plan.goal
+        let ringTint = (recentWaterGoalHit || reached) ? BojiColor.emerald : BojiColor.timerAccent
+        let pillFillTint = recentWaterGoalHit ? BojiColor.emerald : BojiColor.timerAccentSoft
+
+        return Menu {
+            if isToday {
+                Section("选择杯量立刻记录（并设为默认）") {
+                    ForEach(Self.waterQuickPresets, id: \.ml) { preset in
+                        Button {
+                            logWater(ml: preset.ml, plan: plan, rememberDefault: true)
+                        } label: {
+                            if plan.cup == preset.ml {
+                                Label(preset.title + "（当前）", systemImage: "checkmark")
+                            } else {
+                                Label(preset.title, systemImage: preset.symbol)
+                            }
+                        }
+                    }
+                }
+                Divider()
+            }
+            if let onOpenWater {
+                Button {
+                    BojiHaptics.tick()
+                    onOpenWater()
+                } label: {
+                    Label(isToday ? "自定义容量与今日明细" : "查看或补记当日饮水", systemImage: "list.bullet.rectangle")
+                }
+            }
+        } label: {
+            ZStack {
+                if !reduceMotion && waterRippleOpacity > 0.01 {
+                    Circle()
+                        .fill(pillFillTint.opacity(waterRippleOpacity))
+                        .frame(width: 28, height: 28)
+                        .scaleEffect(waterRippleScale)
+                        .allowsHitTesting(false)
+                }
+
+                HStack(spacing: 5) {
+                    // 始终保留蓝色水滴图标（达标时外环变绿 + 右下角微徽章），一眼认出是饮水按钮
+                    ZStack {
+                        Circle()
+                            .stroke(ringTint.opacity(scheme == .dark ? 0.28 : 0.20), lineWidth: 1.8)
+                        if total > 0 {
+                            Circle()
+                                .trim(from: 0, to: progress)
+                                .stroke(ringTint, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.76), value: total)
+                        }
+                        Image(systemName: recentWaterGoalHit ? "checkmark" : "drop.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(recentWaterGoalHit ? BojiColor.emerald : BojiColor.timerAccent)
+                            .scaleEffect(waterPulse ? 1.32 : 1.0)
+                            .rotationEffect(.degrees(waterPulse ? -10 : 0))
+                    }
+                    .frame(width: 22, height: 22)
+                    .overlay(alignment: .bottomTrailing) {
+                        if reached && !recentWaterGoalHit {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(BojiColor.emerald)
+                                .background(Circle().fill(scheme == .dark ? Color.black : Color.white).padding(1))
+                                .scaleEffect(0.82)
+                                .offset(x: 3, y: 3)
+                                .accessibilityHidden(true)
+                        }
+                    }
+
+                    if let logged = recentWaterMl {
+                        Text(recentWaterGoalHit ? "已达标" : "+\(logged)")
+                            .font(.system(size: 13, weight: .bold).monospacedDigit())
+                            .foregroundStyle(recentWaterGoalHit ? BojiColor.emerald : BojiColor.timerAccent)
+                            .contentTransition(.numericText())
+                            .fixedSize()
+                    } else if isToday {
+                        HStack(alignment: .firstTextBaseline, spacing: 1) {
+                            Text("+\(plan.cup)")
+                                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(BojiColor.textPrimary)
+                                .contentTransition(.numericText())
+                            Text("ml")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(BojiColor.textSecondary)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(BojiColor.textTertiary)
+                                .scaleEffect(0.68)
+                                .padding(.leading, 1)
+                        }
+                        .fixedSize()
+                    } else {
+                        Text("饮水")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .fixedSize()
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: inAccessory ? 34 : 36)
+            }
+            .background(pillFillTint.opacity(scheme == .dark ? (waterPulse ? 0.30 : 0.18) : (waterPulse ? 0.22 : 0.11)), in: Capsule())
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(pillFillTint.opacity(scheme == .dark ? 0.32 : 0.24), lineWidth: 0.6)
+                    .allowsHitTesting(false)
+            )
+            .scaleEffect(waterPulse ? 1.07 : 1.0)
+            .padding(.vertical, 4)
+            .contentShape(Capsule())
+        } primaryAction: {
+            logWater(ml: plan.cup, plan: plan, rememberDefault: false)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel({
+            let dayPrefix = ClubDates.calendar.isDateInToday(date) ? "今日" : "当日"
+            return total > 0
+                ? "\(dayPrefix)已饮水 \(total) 毫升" + (plan.goal > 0 ? "，目标 \(plan.goal) 毫升" : "")
+                : "快捷记饮水，\(dayPrefix)暂未记录"
+        }())
+        .accessibilityHint("轻点快速加 \(plan.cup) 毫升，长按切换杯量或查看明细")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: "查看饮水明细") { onOpenWater?() }
+    }
+
+    private func logWater(ml: Int, plan: DietPlan218, rememberDefault: Bool) {
+        let isToday = ClubDates.calendar.isDateInToday(date) && !ClubDates.isFuture(date)
+        guard isToday, let owner = store.editingAccountID else {
+            BojiHaptics.tick()
+            onOpenWater?()
+            return
+        }
+        let now = Date()
+        guard abs(now.timeIntervalSince(lastWaterTap)) > 0.38 else { return }
+        lastWaterTap = now
+        let previousTotal = store.log(for: date).diet218?.total ?? 0
+        let cup = Water218(ml: ml, time: now)
+        if store.recordWater218(cup, on: date, owner: owner) {
+            if rememberDefault && ml != plan.cup {
+                _ = store.updateDefaultWaterCup218(ml, owner: owner)
+            }
+            let newTotal = store.log(for: date).diet218?.total ?? (previousTotal + ml)
+            let justReached = plan.goal > 0 && previousTotal < plan.goal && newTotal >= plan.goal
+            BojiHaptics.waterDrop(reachedGoal: justReached)
+
+            waterFeedbackTask?.cancel()
+            withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.56)) {
+                recentWaterMl = ml
+                recentWaterGoalHit = justReached
+                waterPulse = !reduceMotion
+            }
+            if !reduceMotion {
+                waterRippleScale = 0.45
+                waterRippleOpacity = 0.48
+                withAnimation(.easeOut(duration: 0.46)) {
+                    waterRippleScale = 2.8
+                    waterRippleOpacity = 0
+                }
+            }
+            waterFeedbackTask = Task { @MainActor in
+                if !reduceMotion {
+                    try? await Task.sleep(for: .milliseconds(210))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.72)) {
+                        waterPulse = false
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(820))
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                    recentWaterMl = nil
+                    recentWaterGoalHit = false
+                }
+            }
+
+            let targetText = plan.goal > 0 ? "今日 \(newTotal) / \(plan.goal) ml" : "今日共 \(newTotal) ml"
+            let day = date
+            BojiToastCenter.shared.show(
+                justReached ? "饮水达标！+\(ml) ml" : "已记饮水 +\(ml) ml",
+                detail: rememberDefault && ml != plan.cup ? "\(targetText)，默认已切至 \(ml) ml" : targetText,
+                kind: .success,
+                duration: 3.0,
+                actionTitle: "撤销",
+                action: { [weak store] in
+                    Task { @MainActor in
+                        guard let store else { return }
+                        var removed = cup
+                        removed.deleted = true
+                        if store.recordWater218(removed, on: day, owner: owner, replacing: cup) {
+                            BojiHaptics.selection()
+                        }
+                    }
+                }
+            )
+        } else {
+            BojiToastCenter.shared.show(store.message ?? "记录饮水失败，请重试", kind: .warning)
+        }
+    }
+
     private var capsuleLabel: String {
         switch voiceState {
-        case .idle: return "按住说话记一餐"
+        case .idle: return "点此打字，或按住说话"
         case .willCancel: return "松手取消"
         case .finishing: return "整理中…"
         case .recording: return speech.transcript.isEmpty ? "在听，松手结束" : String(speech.transcript.suffix(18))
         }
     }
 
-    /// 单一状态机：抬手时长 < 0.3s 且没有明显上滑，判定为「点击」走文字入口；否则就是一次真正的按住说话。
+    /// 单一状态机：按下不足 0.28s 抬手 = 轻点走文字记一餐（不启动麦克风）；按住满 0.28s 进入实时语音记餐，上滑取消。
     private var holdGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
-                if voiceState == .idle { beginHold() }
+                if pressBeganAt == nil && voiceState == .idle {
+                    pressBeganAt = Date()
+                    holdStartTask?.cancel()
+                    holdStartTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(280))
+                        guard !Task.isCancelled, pressBeganAt != nil, voiceState == .idle else { return }
+                        beginHold()
+                    }
+                }
                 guard voiceState == .recording || voiceState == .willCancel else { return }
                 let shouldCancel = value.translation.height < -80
                 if shouldCancel != (voiceState == .willCancel) {
@@ -264,15 +555,17 @@ struct BojiMealCapsule195: View {
                 }
             }
             .onEnded { value in
-                guard voiceState != .idle, voiceState != .finishing else { return }
-                let duration = Date().timeIntervalSince(pressBeganAt ?? Date())
-                if duration < 0.3 && value.translation.height > -80 {
-                    // 抬手很快、也没有上滑：当作一次点击，走文字记一餐，不启动识别、不弹确认卡。
-                    cancelHold()
-                    BojiHaptics.tick()
-                    onText()
+                holdStartTask?.cancel()
+                holdStartTask = nil
+                if voiceState == .idle {
+                    pressBeganAt = nil
+                    if abs(value.translation.width) < 28 && abs(value.translation.height) < 28 {
+                        BojiHaptics.tick()
+                        onText()
+                    }
                     return
                 }
+                guard voiceState != .finishing else { return }
                 if voiceState == .willCancel {
                     cancelHold(haptic: true)
                 } else {
@@ -282,13 +575,14 @@ struct BojiMealCapsule195: View {
     }
 
     private func beginHold() {
-        pressBeganAt = Date()
         voiceState = .recording
         BojiHaptics.latch()
         Task { await speech.start() }
     }
 
     private func cancelHold(haptic: Bool = false) {
+        holdStartTask?.cancel()
+        holdStartTask = nil
         speech.stop()
         voiceState = .idle
         pressBeganAt = nil

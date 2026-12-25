@@ -1,13 +1,46 @@
 import SwiftUI
 
-// MARK: - BUILD185 #15：三个 Tab 页统一的顶部
-//
-// 原来记录页是自己画的顶部（标题和右边按钮在同一行、固定不收起），训练页、我的页用系统大标题，
-// 滚动时收成小标题——三个 Tab 来回切，顶部高度和按钮位置都不一样。
-// 现在统一成记录页的样子：左边 28pt 粗体标题，右边 36pt 圆形按钮；上边距、高度和记录页一致；
-// 固定在页面顶部不收起，内容在它下面滚动；滚过 8pt 时换成材质背景，下沿出现一条发丝线。
+// MARK: - BUILD219：全 App 统一的顶部渐隐毛玻璃页头（彻底消除硬切线与实心底）
+
+/// 顶部渐隐雾化毛玻璃衬托：内容滚过顶栏后柔和虚化透出，底部自然羽化透明，无生硬 0.5pt 横线。
+struct BojiProgressiveTopFade: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0.0),
+                            .init(color: .black, location: 0.60),
+                            .init(color: .black.opacity(0.68), location: 0.82),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            LinearGradient(
+                stops: [
+                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.92 : 0.90), location: 0.0),
+                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.72 : 0.68), location: 0.54),
+                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.28 : 0.24), location: 0.82),
+                    .init(color: Color.appBackground.opacity(0.0), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .ignoresSafeArea(edges: .top)
+        .allowsHitTesting(false)
+    }
+}
 
 struct BojiTabHeader<Trailing: View>: View {
+    static var contentTopInset: CGFloat { 68 }
+
     let title: String
     var scrolled: Bool = false
     @ViewBuilder var trailing: () -> Trailing
@@ -22,30 +55,17 @@ struct BojiTabHeader<Trailing: View>: View {
             trailing()
         }
         .padding(.horizontal, 16)
-        // 和记录页对齐：上 10 + 6，标题下面记录页有 8pt 的短横线位置，这里用下边距补齐，内容起点一致。
-        .padding(.top, 16)
-        .padding(.bottom, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 18)
         .frame(maxWidth: .infinity)
-        // 没滚动时和页面同色；往上滚超过 8pt 后换成材质背景（内容从下面透过来一点），下沿一条发丝线。
         .background {
-            ZStack {
-                Color.appBackground
-                Rectangle().fill(.bar).opacity(scrolled ? 1 : 0)
-            }
-            .ignoresSafeArea(edges: .top)
-            .animation(.easeOut(duration: 0.2), value: scrolled)
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(BojiColor.divider)
-                .frame(height: 0.5)
-                .opacity(scrolled ? 1 : 0)
-                .animation(.easeOut(duration: 0.2), value: scrolled)
+            BojiProgressiveTopFade()
+                .padding(.bottom, -10)
         }
     }
 }
 
-/// 顶部右边的 36pt 圆形图标按钮（训练页「+」、我的页「设置」共用这一种样子）。
+/// 顶部右边的 36pt 液态玻璃圆形图标按钮（训练页「+」、我的页「设置」保持完全一致的 iOS 26 质感）。
 struct BojiTabHeaderIcon: View {
     let symbol: String
 
@@ -54,7 +74,7 @@ struct BojiTabHeaderIcon: View {
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(BojiColor.textPrimary)
             .frame(width: 36, height: 36)
-            .background(BojiColor.subtleSurface, in: Circle())
+            .bojiLiquidGlass(in: Circle(), interactive: true)
             .contentShape(Circle())
     }
 }

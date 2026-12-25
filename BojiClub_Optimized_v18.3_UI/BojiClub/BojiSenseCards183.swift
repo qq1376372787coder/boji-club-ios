@@ -146,16 +146,23 @@ struct B183AirPodsSenseCard: View {
     @EnvironmentObject private var airpods: BojiAirPodsMotionService
 
     var body: some View {
-        let online = airpods.isHeadphoneConnected
+        let motionReady = airpods.isMotionHeadphoneConnected || airpods.isStreamingHeadMotion
+        let nonMotion = airpods.isHeadphoneRouteActive && airpods.hasConfirmedNonMotionHeadphone
+        let online = motionReady || (airpods.isHeadphoneRouteActive && !nonMotion)
+        let statusText: String = {
+            if nonMotion { return "普通耳机，不支持点头" }
+            if online { return "点头确认  " + (airpods.nodConfirmEnabled ? "已开" : "已关") }
+            return "戴上 AirPods"
+        }()
         B183SenseCardChrome(
             title: "AirPods",
             online: online,
-            status: online ? "点头确认  " + (airpods.nodConfirmEnabled ? "已开" : "已关") : "戴上 AirPods"
+            status: statusText
         ) {
-            B183HeadRing(active: online)
+            B183HeadRing(active: motionReady)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("AirPods，" + (online ? "已连接，点头确认" + (airpods.nodConfirmEnabled ? "已开" : "已关") : "未连接"))
+        .accessibilityLabel("AirPods，" + statusText)
     }
 }
 

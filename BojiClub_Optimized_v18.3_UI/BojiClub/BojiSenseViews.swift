@@ -344,67 +344,84 @@ struct BojiFiveDayHabitsCard: View {
     }
 }
 
-// MARK: - 3. WorkoutView：8 秒自动记组确认横幅 + AirPods 有氧跑姿追踪卡
+// MARK: - 3. WorkoutView：10 秒自动记组确认横幅 + AirPods 有氧跑姿追踪卡
 
 struct BojiSenseSetConfirmationBanner: View {
     @ObservedObject var airpods: BojiAirPodsMotionService
 
     var body: some View {
         if let pending = airpods.pendingConfirmation {
-            TimelineView(.periodic(from: .now, by: 0.5)) { context in
-                let remaining = max(0, Int(ceil(pending.expiresAt.timeIntervalSince(context.date))))
-                BojiGlassCard(radius: 20, padding: 14) {
-                    HStack(spacing: 8) {
-                        Text(pending.sourceBadge)
-                            .font(.system(size: 11, weight: .bold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .foregroundStyle(BojiColor.invertedInk)
-                            .background(ClubBrand.accent, in: Capsule())
-                        Text(pending.title)
-                            .font(.caption.weight(.bold))
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(remaining)s")
-                            .font(.caption.weight(.black).monospacedDigit())
-                            .foregroundStyle(ClubBrand.accent)
-                    }
-
-                    Text(pending.subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(BojiColor.textSecondary)
-
-                    if let hint = airpods.lastGestureStatus {
-                        let isWarning = airpods.pendingConfirmationExpired
-                        Label(hint, systemImage: isWarning ? "exclamationmark.circle" : "airpodspro")
-                            .font(.caption2)
-                            .foregroundStyle(isWarning ? BojiColor.textSecondary : BojiColor.emerald)
-                    }
-
-                    HStack(spacing: 8) {
-                        Button {
-                            airpods.confirmPendingNow()
-                        } label: {
-                            Text("立即确认完成")
-                                .font(.caption.weight(.bold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
+            TimelineView(.periodic(from: .now, by: 0.2)) { context in
+                let total = max(1.0, pending.expiresAt.timeIntervalSince(pending.openedAt))
+                let remExact = max(0.0, pending.expiresAt.timeIntervalSince(context.date))
+                let remaining = Int(ceil(remExact))
+                let progress = max(0.0, min(1.0, remExact / total))
+                BojiGlassCard(radius: 22, padding: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Text(pending.sourceBadge)
+                                .font(.system(size: 11, weight: .bold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
                                 .foregroundStyle(BojiColor.invertedInk)
-                                .background(BojiColor.inkPrimary, in: Capsule())
-                        }
-                        .buttonStyle(.bojiTap)
-
-                        Button {
-                            airpods.rejectPendingNow()
-                        } label: {
-                            Text("修改数值")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
+                                .background(ClubBrand.accent, in: Capsule())
+                            Text(pending.title)
+                                .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(BojiColor.textPrimary)
-                                .background(BojiColor.cardSurface, in: Capsule())
+                                .lineLimit(1)
+                            Spacer()
+                            Text(remaining > 0 ? "\(remaining)s" : "已超时")
+                                .font(.system(size: 13, weight: .bold).monospacedDigit())
+                                .foregroundStyle(remaining > 0 ? ClubBrand.accent : BojiColor.textTertiary)
                         }
-                        .buttonStyle(.bojiTap)
+
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(BojiColor.inputSurface)
+                                Capsule()
+                                    .fill(remaining > 0 ? BojiColor.emerald : BojiColor.textTertiary.opacity(0.4))
+                                    .frame(width: max(0, geo.size.width * progress))
+                            }
+                        }
+                        .frame(height: 4)
+
+                        Text(pending.subtitle)
+                            .font(.system(size: 13))
+                            .foregroundStyle(BojiColor.textSecondary)
+
+                        if let hint = airpods.lastGestureStatus {
+                            let isWarning = airpods.pendingConfirmationExpired || !airpods.canDetectHeadGestures
+                            Label(hint, systemImage: isWarning ? "exclamationmark.circle" : "airpodspro")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(isWarning ? BojiColor.textSecondary : BojiColor.emerald)
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                airpods.confirmPendingNow()
+                            } label: {
+                                Text("立即确认完成")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .foregroundStyle(BojiColor.invertedInk)
+                                    .background(BojiColor.inkPrimary, in: Capsule())
+                            }
+                            .buttonStyle(.bojiTap)
+
+                            Button {
+                                airpods.rejectPendingNow()
+                            } label: {
+                                Text("修改数值")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .foregroundStyle(BojiColor.textPrimary)
+                                    .background(BojiColor.cardSurface, in: Capsule())
+                            }
+                            .buttonStyle(.bojiTap)
+                        }
                     }
                 }
             }

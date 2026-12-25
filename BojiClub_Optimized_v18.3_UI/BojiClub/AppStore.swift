@@ -5,6 +5,7 @@ import CryptoKit
 import UserNotifications
 import WidgetKit
 import ImageIO
+import UIKit
 
 
 struct ClubNotificationRoute: Identifiable, Equatable {
@@ -114,6 +115,9 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
     func activate(_ id: Int?) {
         if accountID != id {
             cancelRestReminder()
+            habitLogs = [:]
+            habitPlans = [:]
+            habitProfile = nil
             lastHabitSignature = nil
         }
         accountID = id
@@ -138,6 +142,7 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
             pendingRoute = nil
         }
         if route?.accountID != id { route = nil }
+        rebuildHabitReminders()
     }
     /// BUILD169：App 在前台时也显示通知横幅（原来没实现这个回调，前台收到的日报 / 周报 / 远程推送全部被系统吞掉）。
     /// 组间休息提醒在训练页前台时由页面自己震动提示，不再重复弹横幅。
@@ -272,7 +277,7 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
     }
 
     private struct HabitNote {
-        enum Kind: Int { case training = 0, dinner = 1, breakfast = 2, lunch = 3 }
+        enum Kind: Int { case training = 0, dinner = 1, breakfast = 2, lunch = 3, water218 = 4, start218 = 5, end218 = 6 }
         var kind: Kind
         var fire: Date
         var title: String
@@ -315,7 +320,37 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
             }
         }
         let cap = dailyReportEnabled ? 2 : 3
-        let kept = Self.budget(notes, cap: cap)
+        var kept = Self.budget(notes, cap: cap)
+        if authorized && accountID != nil && habitRemindersAllowed {
+            let logs = habitLogs.isEmpty ? habitPlans : habitLogs
+            let schedule = DietSchedule218(logs)
+            let plan = schedule.plan(now)
+            let today = calendar.startOfDay(for: now)
+            let limit = calendar.date(byAdding: .day, value: 7, to: today) ?? now
+            func appendDiet(_ kind: HabitNote.Kind, _ fire: Date, _ title: String, _ body: String) {
+                guard fire > now, fire < limit,
+                      !kept.contains(where: { abs($0.fire.timeIntervalSince(fire)) < 600 }) else { return }
+                kept.append(HabitNote(kind: kind, fire: fire, title: title, body: body, route: "diet218"))
+            }
+            if plan.remindStart || plan.remindEnd {
+                for interval in schedule.intervals(from: today, through: 7) {
+                    if plan.remindStart { appendDiet(.start218, interval.start, "进食窗口开始", "可在饮食页查看今天的时间安排。") }
+                    if plan.remindEnd { appendDiet(.end218, interval.end, "进食窗口结束", "如有需要，仍可正常记录餐食。") }
+                }
+            }
+            if plan.remindWater {
+                for index in 0..<7 {
+                    guard let day = calendar.date(byAdding: .day, value: index, to: today),
+                          let fire = DietClock218.time(plan.reminderMinute, on: day) else { continue }
+                    let total = logs[ClubDates.key(day)]?.diet218?.total ?? 0
+                    if plan.goal == 0 || total < plan.goal {
+                        appendDiet(.water218, fire, "饮水提醒", "点这里查看或记录饮水。")
+                    }
+                }
+            }
+            kept.sort { $0.fire < $1.fire }
+        }
+        let scheduled218 = Array(kept.prefix(40))
         let owner = accountID
         let signature = "\(owner ?? 0):\(trainingOn):\(mealsOn):\(cap):\(TimeZone.current.identifier):\(kept.map { "\($0.kind.rawValue)@\($0.fire.timeIntervalSince1970)" }.joined(separator: ","))"
         guard signature != lastHabitSignature else { return }
@@ -326,10 +361,10 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
         Task {
             let pending = await center.pendingNotificationRequests()
             guard ticket == habitGeneration else { return }
-            let stale = pending.map(\.identifier).filter { $0.hasPrefix("boji.training.gen.") || $0.hasPrefix("boji.meal.gen.") }
+            let stale = pending.map(\.identifier).filter { $0.hasPrefix("boji.training.gen.") || ($0.hasPrefix("boji.meal.gen.") || $0.hasPrefix("boji.diet218.gen.")) }
             center.removePendingNotificationRequests(withIdentifiers: legacyIDs + stale)
-            guard trainingOn || mealsOn else { return }
-            for (index, note) in kept.prefix(40).enumerated() {
+            guard !scheduled218.isEmpty else { return }
+            for (index, note) in scheduled218.enumerated() {
                 guard ticket == habitGeneration else { return }
                 let id = "boji.\(note.route).gen.\(ticket.uuidString).\(index)"
                 let content = UNMutableNotificationContent()
@@ -626,9 +661,31 @@ struct TrainingDeletionUndo {
     let expires: Date
 }
 
+struct CloudSyncStatusView<Content: View>: View {
+    @ObservedObject var monitor: CloudSyncStatusMonitor
+    @ViewBuilder let content: (CloudSyncStatus) -> Content
+    var body: some View { content(monitor.status) }
+}
+
+private struct WidgetSnapshotWork: @unchecked Sendable {
+    let state: SavedState
+    let target: NutritionTarget
+    let today: Date
+    let todayLedgerBudget: Double
+}
+
 @MainActor
 final class AppStore: ObservableObject {
-    @Published var trainingInterfacePresented = false
+    private static let sharedEncoder = JSONEncoder()
+    private static let sharedDecoder = JSONDecoder()
+    @Published var trainingInterfacePresented = false {
+        didSet {
+            // 结束或退出训练页时，如有未上传改动，立即缩短防抖并同步到云端。
+            if oldValue && !trainingInterfacePresented && dirty {
+                scheduleSync(after: 1.0)
+            }
+        }
+    }
     @Published var clubAIInterfacePresented = false
     @Published private(set) var state = SavedState() {
         // BUILD178g：每次记录有任何变化就加一，用来给「派生统计」做缓存失效（不发布、不触发界面刷新）。
@@ -642,13 +699,37 @@ final class AppStore: ObservableObject {
     }
     /// 记录版本号。只在 `state` 被改写时递增；界面用它判断「缓存的统计还能不能用」。
     private(set) var stateVersion = 0
+    // 单一账号、版本、当地日期和时区内共享。翻页保留少量最近的日期，避免滚动时反复扫描历史。
+    private var calendarIndex217: PlanCalendarIndex?
+    private var calendarVersion217 = -1
+    private var calendarOwner217: Int?
+    private var calendarToday217 = ""
+    private var calendarInfo217: [String: PlanCalendarDay] = [:]
+
+    func calendarDay217(_ date: Date) -> PlanCalendarDay {
+        let today = ClubDates.key(Date()) + TimeZone.current.identifier
+        if calendarVersion217 != stateVersion || calendarToday217 != today || calendarOwner217 != editingAccountID {
+            calendarVersion217 = stateVersion
+            calendarOwner217 = editingAccountID
+            calendarToday217 = today
+            calendarIndex217 = PlanCalendarIndex(days: state.days)
+            calendarInfo217.removeAll(keepingCapacity: true)
+        }
+        let key = ClubDates.key(date)
+        if let value = calendarInfo217[key] { return value }
+        let info = PlanCalendarDay(date: date, state: state, index: calendarIndex217 ?? PlanCalendarIndex(days: state.days))
+        if calendarInfo217.count >= 128 { calendarInfo217.removeAll(keepingCapacity: true) }
+        calendarInfo217[key] = info
+        return info
+    }
+
     private var derivedCache: DerivedStats?
 
     /// BUILD178g：首页、「我的」、记录页原来在每次刷新时遍历全部历史日算这些数
     /// （每天还要复制并过滤一次训练日志），现在按记录版本缓存，记录没变就直接取。
     struct DerivedStats {
         let version: Int
-        /// 有已确认训练（或有完成组）的日期键。
+        /// 至少有一场已确认且有实际完成组的日期键。
         let trainedDayKeys: Set<String>
         /// 最早有任何记录的日期键（yyyy-MM-dd）。
         let earliestDayKey: String?
@@ -674,7 +755,7 @@ final class AppStore: ObservableObject {
         var latestBody: BodyWeightEntry?
         for (key, log) in state.days {
             if earliest == nil || key < earliest! { earliest = key }
-            if log.hasConfirmedTraining || log.trainingLog.completedSets > 0 { trained.insert(key) }
+            if log.hasConfirmedTraining { trained.insert(key) }
             if let entry = log.bodyWeight {
                 bodyCount += 1
                 if latestBody == nil || entry.updatedAt > latestBody!.updatedAt { latestBody = entry }
@@ -689,17 +770,39 @@ final class AppStore: ObservableObject {
         return value
     }
     @Published var message: String?
-    @Published private(set) var syncStatus: CloudSyncStatus = .idle
+    /// BUILD219 性能优化：把 syncStatus 拆到独立轻量可观察对象，避免每次 idle↔pending↔syncing↔synced
+    /// 都触发全 App 179 处 @EnvironmentObject AppStore 视图集体雪崩重绘。
+    let syncStatusMonitor = CloudSyncStatusMonitor()
+    private(set) var syncStatus: CloudSyncStatus {
+        get { syncStatusMonitor.status }
+        set {
+            guard syncStatusMonitor.status != newValue else { return }
+            syncStatusMonitor.status = newValue
+        }
+    }
     private var fileURL: URL
     private let directory: URL
     @Published private(set) var localRecovery: LocalRecoverySummary?
+    /// BUILD216：设备锁屏后台唤醒时因文件保护暂不可读的静默等待标记（不弹窗报「损坏」、不刷空小组件/手表，解锁后自动自愈）。
+    @Published private(set) var awaitingProtectedDataUnlock = false
+    /// BUILD216：本机记录从锁屏等待/读取受限态成功自愈时递增，供顶层生命周期可靠补发手表同步与云端同步（避免通知先后竞态）。
+    @Published private(set) var protectedDataRecoveryRevision = 0
+    nonisolated(unsafe) private var protectedDataObserver: NSObjectProtocol?
+
+    deinit {
+        if let observer = protectedDataObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
     @Published private(set) var photoSyncIssues: [PhotoSyncIssue] = []
     @Published private(set) var exportNotice: String?
     @Published private(set) var mediaCleanupNotice: String?
     private var recoveryCandidate: SavedState?
     private var recoverySequence = 0
     private var photoRetryDates: [String: Date] = [:]
-    private var canSave = true
+    private var photoSilentRetries: [String: Int] = [:]
+    private var mediaRetryTask: Task<Void, Never>?
+    private(set) var canSave = true
     private var activeAccountID: Int?
     var editingAccountID: Int? { activeAccountID }
     /// Non-members can look around. Writes, cloud sync and habit reminders stay closed until access is granted.
@@ -747,27 +850,49 @@ final class AppStore: ObservableObject {
     /// 原来对「全部历史日」排序，并对每一天做两次日期解析（DateFormatter），记录越多越慢，
     /// 每次记录变动 / 同步都会让主线程卡几十毫秒。现在只挑出需要的日期，且全程用 yyyy-MM-dd 字符串比较
     /// （这种格式按字典序就是时间顺序），输出内容与原来逐字相同。
+    private var trainingScheduleSigCache: (version: Int, day: String, accountID: Int?, value: String)?
+    private var mealReminderSigCache: (version: Int, day: String, accountID: Int?, value: String)?
+
     var trainingScheduleSignature: String {
         let today = ClubDates.key(Date())
+        if let cached = trainingScheduleSigCache,
+           cached.version == stateVersion,
+           cached.day == today,
+           cached.accountID == activeAccountID {
+            return cached.value
+        }
         var rows: [(key: String, text: String)] = []
         for (key, log) in state.days where key >= today {
             rows.append((key, key + "/" + log.exercises.map { $0.id.uuidString }.joined(separator: ",") + "/" + String(describing: log.workoutSavedAt)))
         }
         rows.sort { $0.key < $1.key }
-        return "\(activeAccountID ?? 0):" + rows.map(\.text).joined(separator: ";")
+        let value = "\(activeAccountID ?? 0):" + rows.map(\.text).joined(separator: ";")
+        trainingScheduleSigCache = (stateVersion, today, activeAccountID, value)
+        return value
     }
     /// A5：餐次提醒重排签名——记录/删除餐食后取消或恢复对应提醒。
     var mealReminderSignature: String {
         let calendar = ClubDates.calendar
         let today = calendar.startOfDay(for: Date())
+        let todayKey218 = ClubDates.key(today)
+        if let cached = mealReminderSigCache,
+           cached.version == stateVersion,
+           cached.day == todayKey218,
+           cached.accountID == activeAccountID {
+            return cached.value
+        }
         let startKey = ClubDates.key(calendar.date(byAdding: .day, value: -1, to: today) ?? today)
         let endKey = ClubDates.key(calendar.date(byAdding: .day, value: 7, to: today) ?? today)
         var rows: [(key: String, text: String)] = []
         for (key, log) in state.days where key >= startKey && key <= endKey {
-            rows.append((key, key + "/" + log.meals.map { $0.category }.sorted().joined(separator: ",")))
+            let diet = String(log.diet218?.total ?? 0) + (log.hasConfirmedTraining || !PlanCalendarDay.liveExercises(log).isEmpty ? "T" : "R")
+            rows.append((key, key + diet + "/" + log.meals.map { $0.category }.sorted().joined(separator: ",")))
         }
         rows.sort { $0.key < $1.key }
-        return "\(activeAccountID ?? 0):" + rows.map(\.text).joined(separator: ";")
+        let latest = state.days.lazy.filter { $0.value.diet218?.plan != nil && $0.key <= todayKey218 }.max { $0.key < $1.key }
+        let value = "\(activeAccountID ?? 0):" + (latest?.value.diet218?.plan?.revision.uuidString ?? "-") + rows.map(\.text).joined(separator: ";")
+        mealReminderSigCache = (stateVersion, todayKey218, activeAccountID, value)
+        return value
     }
     private var journalURL: URL { fileURL.appendingPathExtension("journal") }
 
@@ -794,6 +919,37 @@ final class AppStore: ObservableObject {
         directory.appendingPathComponent("media-user-\(activeAccountID ?? 0)", isDirectory: true)
     }
 
+    /// BUILD216：区分「设备锁屏导致的文件保护权限受限」与「真实文件损坏」。
+    static func isFileProtectionLockedError(_ error: Error, protectedDataAvailable: Bool = UIApplication.shared.isProtectedDataAvailable) -> Bool {
+        if !protectedDataAvailable { return true }
+        var current: NSError? = error as NSError
+        var hops = 0
+        while let ns = current, hops < 6 {
+            if ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.fileReadNoPermission.rawValue {
+                return true
+            }
+            if ns.domain == NSPOSIXErrorDomain && (ns.code == Int(POSIXErrorCode.EPERM.rawValue) || ns.code == Int(POSIXErrorCode.EACCES.rawValue)) {
+                return true
+            }
+            current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+            hops += 1
+        }
+        return false
+    }
+
+    /// BUILD216：把存量 `.complete` 保护等级平滑升级为 `.completeUntilFirstUserAuthentication`，
+    /// 与 Keychain 的 AfterFirstUnlock 对齐，杜绝后台唤醒（手表/推送/后台刷新）时被锁屏阻断读取。
+    private func migrateCoreStorageProtectionIfNeeded() {
+        let targets = [fileURL, journalURL, domainCommandFileURL]
+        let fm = FileManager.default
+        for url in targets where fm.fileExists(atPath: url.path) {
+            if let current = (try? fm.attributesOfItem(atPath: url.path)[.protectionKey]) as? FileProtectionType,
+               current == .complete {
+                try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
+            }
+        }
+    }
+
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         directory = base.appendingPathComponent("BojiClub", isDirectory: true)
@@ -802,7 +958,24 @@ final class AppStore: ObservableObject {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             var folder = directory; var values = URLResourceValues(); values.isExcludedFromBackup = true; try folder.setResourceValues(values)
             try loadCurrentFile()
-        } catch { canSave = false; message = "本地记录读取失败，原文件已保留。\n\(AppErrorText.message(error))" }
+            migrateCoreStorageProtectionIfNeeded()
+        } catch {
+            canSave = false
+            if Self.isFileProtectionLockedError(error) {
+                awaitingProtectedDataUnlock = true
+            } else {
+                message = "本地记录读取失败，原文件已保留。\n\(AppErrorText.message(error))"
+            }
+        }
+        protectedDataObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                _ = self?.retryLocalRecordsIfNeeded()
+            }
+        }
         networkMonitor.pathUpdateHandler = { [weak self] path in
             let satisfied = path.status == .satisfied
             Task { @MainActor [weak self] in
@@ -818,6 +991,7 @@ final class AppStore: ObservableObject {
     }
 
     func activateAccount(_ id: Int, profile: MemberProfile? = nil) {
+        if activeAccountID != id { WaterHealth218.shared.detach() }
         guard activeAccountID != id else { return }
         resetSync()
         activeAccountID = id
@@ -828,10 +1002,19 @@ final class AppStore: ObservableObject {
         B180BodyInsightsStore.shared.reset()
         BojiRecordsRevealSession.shared.reset()
         fileURL = directory.appendingPathComponent("records-user-\(id)-v1.json")
-        state = SavedState(); canSave = true; freshInstall = true
-        do { try loadCurrentFile() }
-        catch {
+        state = SavedState(); canSave = true; freshInstall = true; awaitingProtectedDataUnlock = false
+        do {
+            try loadCurrentFile()
+            migrateCoreStorageProtectionIfNeeded()
+        } catch {
             canSave = false; freshInstall = false
+            if Self.isFileProtectionLockedError(error) {
+                // BUILD216：设备锁屏后台唤醒时暂不可读，进入静默等待态，不误报「文件损坏」，也不向小组件/手表刷空数据。
+                awaitingProtectedDataUnlock = true
+                localRecovery = nil
+                message = nil
+                return
+            }
             if localRecovery == nil { localRecovery = LocalRecoverySummary(readableEntries: 0, unreadableEntries: 1, snapshotReadable: false, detail: "本机文件暂时无法读取，可能是文件损坏或设备尚未解锁。原文件已保留，请解锁后重试或导出原文件。") }
             message = "这个账号的本地记录读取失败，原文件已保留。"
         }
@@ -842,8 +1025,12 @@ final class AppStore: ObservableObject {
         #if DEBUG
         if ProcessInfo.processInfo.environment["BOJI_UI_TEST_SEED"] == "1" { seedUITestState() }
         #endif
-        do { try prepareMediaDirectory(); if canSave { cleanupUnreferencedMealPhotos() } } catch { message = "本机照片保护升级未完成，请解锁设备后重试。" }
-        publishWidgetSnapshot()
+        do { try prepareMediaDirectory(); if canSave { cleanupUnreferencedMealPhotos() } } catch {
+            if !Self.isFileProtectionLockedError(error) {
+                message = "本机照片保护升级未完成，请解锁设备后重试。"
+            }
+        }
+        if canSave { publishWidgetSnapshot() }
     }
 
     #if DEBUG
@@ -922,6 +1109,7 @@ final class AppStore: ObservableObject {
     #endif
 
     func deactivateAccount() {
+        WaterHealth218.shared.detach()
         resetSync()
         accountService = nil; aiService = nil; activeAccountID = nil
         BojiStrengthEnergy.activeOwner = nil
@@ -936,13 +1124,16 @@ final class AppStore: ObservableObject {
         // v28: Flush widget snapshot synchronously on logout so sensitive data disappears immediately.
         widgetSnapshotTask?.cancel()
         widgetSnapshotTask = nil
-        writeWidgetSnapshot()
+        photoCleanupTask?.cancel()
+        photoCleanupTask = nil
+        clearWidgetSnapshotImmediately()
         TrainingActivityService.shared.end()
     }
 
     @discardableResult
     func eraseAccountData(_ id: Int) -> Bool {
         AccountDiagnostics130.erase(owner: id)
+        WaterHealth218.shared.erase(id)
         UserDefaults.standard.removeObject(forKey: "boji.sense.watch.processedEventIDs.\(id)")
         UserDefaults.standard.removeObject(forKey: "boji.health.energyWritten.\(id)")
         UserDefaults.standard.removeObject(forKey: "boji.bodyWeight.ignored.\(id)")
@@ -990,10 +1181,10 @@ final class AppStore: ObservableObject {
         generation = UUID(); snapshotWriteGeneration = UUID(); localEditRevision = UUID()
         syncTask?.cancel(); syncTask = nil
         domainRetryTask?.cancel(); domainRetryTask = nil
-        mediaSyncTask?.cancel(); mediaSyncTask = nil; mediaSyncMessage = nil
+        mediaSyncTask?.cancel(); mediaSyncTask = nil; mediaRetryTask?.cancel(); mediaRetryTask = nil; mediaSyncMessage = nil
         syncInProgress = false; needsAnotherSync = false
         finishSyncWaiters(completed: false)
-        conflictNotice = nil; exportedMonth = nil; localRecovery = nil; recoveryCandidate = nil; photoSyncIssues = []; photoRetryDates = [:]; exportNotice = nil; mediaCleanupNotice = nil
+        conflictNotice = nil; exportedMonth = nil; localRecovery = nil; awaitingProtectedDataUnlock = false; recoveryCandidate = nil; photoSyncIssues = []; photoRetryDates = [:]; photoSilentRetries = [:]; exportNotice = nil; mediaCleanupNotice = nil
         cloudBase = nil; cloudRevision = nil; cloudPartitionCache = CloudPartitionCache(); dirty = true; journalSequence = 0; acknowledgedAIChange = nil; photosNeedDownload = true; syncStatus = .idle
     }
 
@@ -1143,7 +1334,7 @@ final class AppStore: ObservableObject {
               account.user?.id == userID else { return }
         let ticket = generation
         syncInProgress = true; needsAnotherSync = false; syncStatus = .syncing
-        var retryDelay = 1.2
+        var retryDelay = 2.0
         photoSyncIssues.removeAll { issue in state.days[issue.dateKey]?.meals.contains(where: { $0.id == issue.mealID && $0.photoFilename != nil }) != true }
         defer {
             if generation == ticket {
@@ -1188,17 +1379,26 @@ final class AppStore: ObservableObject {
                 }
                 if let remote = envelope.state {
                     photosNeedDownload = true
+                    let localBeforeMerge = snapshot()
                     let computation = try await mergeCloudSnapshot(remote, base: cloudBase, ticket: ticket, userID: userID)
                     if let backup = computation.conflictBackup {
-                        try backup.write(to: fileURL.appendingPathExtension("conflict"), options: [.atomic,.completeFileProtection])
+                        let conflictURL = fileURL.appendingPathExtension("conflict")
+                        try await Task.detached(priority: .utility) {
+                            try backup.write(to: conflictURL, options: [.atomic, .completeFileProtection])
+                        }.value
+                        try checkContext(ticket, userID)
                         conflictNotice = "其他设备同时修改了 \(computation.conflicts) 处记录，合并时保留了本机修改。另一份记录已保存在本机，可在“导出与备份”中导出核对。"
                     }
                     let merged = computation.state
-                    applyCloudRecordsKeepingLocalHealth(merged)
-                    ensureNutritionTarget()
-                    if let ai = aiService, !ai.replaceCloudJobs(merged.aiJobs ?? []) { throw CloudSyncError.message("分析记录未能在本机保存，已暂停上传；云端原报告保留。") }
-                    aiService?.pruneArchivedJobs(Set(merged.deletedAIJobIDs ?? []))
-                    aiService?.invalidateDomainQueries()
+                    let mergeUnchanged = (try? await CloudBackgroundWork.same(.init(left: localBeforeMerge, right: merged))) ?? false
+                    try checkContext(ticket, userID)
+                    if !mergeUnchanged {
+                        applyCloudRecordsKeepingLocalHealth(merged)
+                        ensureNutritionTarget()
+                        if let ai = aiService, !ai.replaceCloudJobs(merged.aiJobs ?? []) { throw CloudSyncError.message("分析记录未能在本机保存，已暂停上传；云端原报告保留。") }
+                        aiService?.pruneArchivedJobs(Set(merged.deletedAIJobIDs ?? []))
+                        aiService?.invalidateDomainQueries()
+                    }
                     cloudBase = remote
                 }
                 // BUILD178：被拒的改动不再卡住整个同步。原来只要有一笔被拒，每次同步都在这里报错退出，
@@ -1234,14 +1434,30 @@ final class AppStore: ObservableObject {
                     guard result.statusCode == 200 else { throw cloudError(result.http) }
                     guard let acknowledgment = result.envelope else { throw CloudSyncError.message("云端保存结果尚未确认，请重试；本机原记录保留。") }
                     guard let canonical = acknowledgment.state else { throw CloudSyncError.message("云端保存状态尚未确认，请重试同步；本机记录仍保留。") }
+                    guard sent.days.allSatisfy({ key, day in
+                        guard let expected = day.diet218 else { return true }
+                        guard let got = canonical.days[key]?.diet218 else { return false }
+                        return DietDay218.merged([expected, got], key: key) == DietDay218.merged([got], key: key)
+                    }) else {
+                        throw CloudSyncError.message("云端尚未确认饮水或进食计划。本机已保留记录，请稍后重试。")
+                    }
                     acceptedRevision = acknowledgment.revision
                     acceptedState = canonical
-                    let updatedComputation = try await mergeCloudSnapshot(canonical, base: sent, ticket: ticket, userID: userID)
-                    let updated = updatedComputation.state
-                    applyCloudRecordsKeepingLocalHealth(updated)
-                    ensureNutritionTarget()
-                    if let ai = aiService, !ai.replaceCloudJobs(updated.aiJobs ?? []) { throw CloudSyncError.message("云端已接收记录，本机分析缓存未保存成功，将在恢复后继续同步。") }
-                    aiService?.pruneArchivedJobs(Set(updated.deletedAIJobIDs ?? []))
+                    // BUILD219 性能优化：commit 走的是 base_revision 乐观锁（有并发改动服务器会直接 409）。
+                    // 写入期间本机没有新的编辑、且天数未变化时，本机 state 已是最新完整状态，
+                    // 无需把刚传上去的数据再回写覆盖 state 触发 179 处全局重绘与全缓存失效。
+                    let cleanDuringWrite = revisionBeforeWrite == localEditRevision && jobsBeforeWrite == aiService?.cloudChangeID
+                    let sameCollectionCounts = canonical.days.count == sent.days.count
+                        && (canonical.aiJobs?.count ?? 0) == (sent.aiJobs?.count ?? 0)
+                        && (canonical.deletedMediaIDs?.count ?? 0) == (sent.deletedMediaIDs?.count ?? 0)
+                    if !cleanDuringWrite || !sameCollectionCounts {
+                        let updatedComputation = try await mergeCloudSnapshot(canonical, base: sent, ticket: ticket, userID: userID)
+                        let updated = updatedComputation.state
+                        applyCloudRecordsKeepingLocalHealth(updated)
+                        ensureNutritionTarget()
+                        if let ai = aiService, !ai.replaceCloudJobs(updated.aiJobs ?? []) { throw CloudSyncError.message("云端已接收记录，本机分析缓存未保存成功，将在恢复后继续同步。") }
+                        aiService?.pruneArchivedJobs(Set(updated.deletedAIJobIDs ?? []))
+                    }
                 }
                 // Server normalization and edits made during the upload must both survive.
                 cloudBase = acceptedState; cloudRevision = acceptedRevision
@@ -1525,7 +1741,7 @@ final class AppStore: ObservableObject {
         }
         state = loaded
         if state.importedPlan.count > 16000 {
-            try data.write(to: fileURL.appendingPathExtension("before-text-limit"), options: [.atomic,.completeFileProtection])
+            try data.write(to: fileURL.appendingPathExtension("before-text-limit"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             state.importedPlan = String(state.importedPlan.prefix(16000))
             message = "旧计划文字超过 16000 字，完整原文件已在本机备份。当前保留前 16000 字，请分段导入。"
         }
@@ -1539,13 +1755,149 @@ final class AppStore: ObservableObject {
     func saveHealth(_ summary: HealthDay, on date: Date) -> Bool {
         guard summary.date == ClubDates.key(date) else { return false }
         let shared = summary.sharingSummary
-        return mutate(date) {
+        let saved = mutate(date) {
             $0.health = shared
             Self.mergeHealthMeasurements(shared, into: &$0)
-            if let linked = $0.linkedDeviceWorkoutID, !shared.workouts.contains(where: { $0.id == linked }) {
+            if let linked = $0.linkedDeviceWorkoutID,
+               $0.workoutSessions?.contains(where: { $0.importedHealthWorkoutID == linked }) != true,
+               !shared.workouts.contains(where: { $0.id == linked }) {
                 $0.linkedDeviceWorkoutID = nil
             }
         }
+        if saved {
+            autoImportEligibleHealthWorkouts(on: date)
+        }
+        return saved
+    }
+
+    /// BUILD216：判断某条 Apple 健康外部运动是否已被导入到当天正式运动记录中。
+    func isExternalHealthWorkoutImported(_ workoutID: String, on date: Date) -> Bool {
+        let day = log(for: date)
+        if day.linkedDeviceWorkoutID == workoutID { return true }
+        return day.workoutSessions?.contains(where: {
+            $0.cancelledAt == nil && ($0.importedHealthWorkoutID == workoutID || $0.linkedDeviceWorkoutID == workoutID)
+        }) == true
+    }
+
+    /// BUILD216：将 Apple 健康中的外部运动（如手表自带体能训练记的骑行、徒步、游泳、瑜伽等）导入为当天独立已确认场次。
+    /// - 不覆盖/不顶掉当天力量计划；
+    /// - 绑定 importedHealthWorkoutID + linkedDeviceWorkoutID，自动去重、不二次回写 Apple 健康、不重复计算热量。
+    @discardableResult
+    func importExternalHealthWorkout(_ workout: DeviceWorkout, on date: Date, isAuto: Bool = false) -> Bool {
+        guard !ClubDates.isFuture(date), canSave, workout.minutes >= 1 else { return false }
+        if isAuto {
+            guard memberWritesAllowed else { return false }
+        } else {
+            guard requireMemberWrite(.startWorkout, retry: { [weak self] in
+                _ = self?.importExternalHealthWorkout(workout, on: date, isAuto: false)
+            }) else { return false }
+        }
+        if isExternalHealthWorkoutImported(workout.id, on: date) { return true }
+
+        let sessionID = BojiExternalWorkouts.importedSessionID(for: workout.id)
+        let exerciseID = BojiExternalWorkouts.importedExerciseID(for: workout.id)
+        let setID = BojiExternalWorkouts.importedSetID(for: workout.id)
+
+        if isAuto {
+            let deletedSessions = Set((log(for: date).deletedWorkoutSessionIDs ?? []).map { $0.lowercased() })
+            if deletedSessions.contains(sessionID.uuidString.lowercased()) { return false }
+            if BojiExternalWorkouts.isDismissedFromAutoImport(workout.id) { return false }
+        }
+
+        let durationSeconds = min(RecordLimits.maximumSeconds, max(60, Int((workout.minutes * 60).rounded())))
+        let completedSet = TrainingSet(
+            id: setID,
+            weight: 0,
+            reps: 0,
+            completed: true,
+            durationSeconds: durationSeconds,
+            distanceKM: workout.distanceKM.flatMap { $0 > 0 ? $0 : nil },
+            cardioCalories: workout.calories.flatMap { $0 > 0 ? $0 : nil },
+            avgHeartRate: workout.averageHeartRate.flatMap { $0 > 0 ? Int($0.rounded()) : nil },
+            elevationGainMeters: workout.elevationGainMeters.flatMap { $0 > 0 ? $0 : nil },
+            actualEntered: true,
+            completedAt: workout.end
+        )
+        let displayTitle = workout.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "户外运动" : workout.name
+        let importedExercise = Exercise(
+            id: exerciseID,
+            name: displayTitle,
+            muscle: "有氧",
+            sets: [completedSet],
+            workoutSessionID: sessionID,
+            customUnit: "秒",
+            kind: .cardio,
+            origin: .imported
+        )
+
+        let saved = mutate(date) { day in
+            if !day.exercises.isEmpty { WorkoutSessions.initialize(&day) }
+            if day.workoutSessions?.isEmpty == false {
+                WorkoutSessions.synchronize(&day)
+            }
+            let previousActive = day.activeWorkoutSessionID
+            let keepPreviousActive: Bool = {
+                guard let previousActive,
+                      let existing = day.workoutSessions?.first(where: { $0.id == previousActive && $0.cancelledAt == nil }) else {
+                    return false
+                }
+                let hasExercises = day.exercises.contains(where: { $0.workoutSessionID == previousActive })
+                return hasExercises && existing.savedAt == nil
+            }()
+
+            if !isAuto {
+                day.deletedWorkoutSessionIDs?.removeAll { $0.caseInsensitiveCompare(sessionID.uuidString) == .orderedSame }
+                self.state.deletedExerciseIDs?.removeAll { $0.caseInsensitiveCompare(exerciseID.uuidString) == .orderedSame }
+            }
+
+            if day.workoutSessions == nil { day.workoutSessions = [] }
+            day.workoutSessions?.removeAll { $0.id == sessionID }
+            let importedSession = WorkoutSession(
+                id: sessionID,
+                startedAt: workout.start,
+                endedAt: workout.end,
+                savedAt: workout.end,
+                linkedDeviceWorkoutID: workout.id,
+                importedHealthWorkoutID: workout.id
+            )
+            day.workoutSessions?.append(importedSession)
+            day.exercises.removeAll { $0.id == exerciseID }
+            day.exercises.append(importedExercise)
+            day.plannedMoveDestination = nil
+            day.trainingClearedAt = nil
+            day.missedMarkedAt = nil
+            if keepPreviousActive {
+                day.activeWorkoutSessionID = previousActive
+                WorkoutSessions.restoreActiveFields(&day)
+            } else {
+                day.activeWorkoutSessionID = sessionID
+                WorkoutSessions.restoreActiveFields(&day)
+            }
+            WorkoutSessions.synchronize(&day)
+        }
+        if saved && !isAuto {
+            BojiExternalWorkouts.clearDismissedFromAutoImport(workout.id)
+        }
+        return saved
+    }
+
+    /// BUILD216：当用户开启「自动将 Apple 健康运动计入当日训练」后，自动按所选运动类型与最短时长幂等导入。
+    @discardableResult
+    func autoImportEligibleHealthWorkouts(on date: Date) -> Int {
+        guard BojiExternalWorkouts.autoImportEnabled, memberWritesAllowed, canSave, !ClubDates.isFuture(date) else {
+            return 0
+        }
+        let defaults = UserDefaults.standard
+        let hiddenIDs = defaults.string(forKey: BojiExternalWorkouts.hiddenIDsKey) ?? ""
+        let hiddenKinds = defaults.string(forKey: BojiExternalWorkouts.hiddenKindsKey) ?? ""
+        let candidates = BojiExternalWorkouts.visible(in: log(for: date), hiddenIDs: hiddenIDs, hiddenKinds: hiddenKinds)
+        var importedCount = 0
+        for workout in candidates where BojiExternalWorkouts.shouldAutoImport(workout) {
+            if importExternalHealthWorkout(workout, on: date, isAuto: true) {
+                importedCount += 1
+            }
+        }
+        return importedCount
     }
 
     /// 与 `saveHealth` 等价，但在健康数据没有变化时直接返回。    /// 切回首页场景会反复拉取同一天的摘要，若每次都走 mutate，
@@ -1558,7 +1910,12 @@ final class AppStore: ObservableObject {
         // 比较时忽略 updatedAt 时间戳，避免每次回前台刷新都误判变更并触发 155 处视图重绘与云同步风暴。
         existing?.updatedAt = .distantPast
         shared.updatedAt = .distantPast
-        if HealthShareConsent.encoded(existing) == HealthShareConsent.encoded(shared) { return true }
+        if HealthShareConsent.encoded(existing) == HealthShareConsent.encoded(shared) {
+            if BojiExternalWorkouts.autoImportEnabled {
+                _ = autoImportEligibleHealthWorkouts(on: date)
+            }
+            return true
+        }
         return saveHealth(summary, on: date)
     }
 
@@ -1739,6 +2096,7 @@ final class AppStore: ObservableObject {
             succeeded = mutate(date) {
                 Self.isolateFromSavedSessionIfNeeded(&$0, onlyWhenCardio: true)
                 let owner = PlanManagementRules.ownerForAddition($0)
+                $0.plannedMoveDestination = nil
                 $0.trainingClearedAt = nil
                 $0.workoutSavedAt = nil
                 for item in library {
@@ -1762,27 +2120,25 @@ final class AppStore: ObservableObject {
         guard log(for: date).exercises.count < 30 else { message = "一天最多安排 30 个动作。"; return false }
         let trimmed = String(name.prefix(100))
         let lower = trimmed.lowercased()
-        let isStair = trimmed.contains("爬楼") || trimmed.contains("楼梯") || trimmed.contains("登山")
-        let isCycle = trimmed.contains("单车") || trimmed.contains("骑行") || lower.contains("cycle") || lower.contains("bike")
-        let isRow = trimmed.contains("划船") || lower.contains("row")
-        let isRope = trimmed.contains("跳绳") || lower.contains("rope")
+        let isOutdoorRun = trimmed.contains("户外跑") || trimmed == "跑步" || trimmed.contains("慢跑") || lower == "outdoor run"
+        let machine = BojiCardioMachineKind.infer(from: trimmed)
+        let isStair = !isOutdoorRun && machine == .stairClimber
         let libraryID: String
         let equipment: String
-        if isStair {
-            libraryID = "boji-cardio-stairs"
-            equipment = "楼梯/登山机"
-        } else if isCycle {
-            libraryID = "boji-cardio-cycle"
-            equipment = "动感单车"
-        } else if isRow {
-            libraryID = "boji-cardio-row"
-            equipment = "划船机"
-        } else if isRope {
-            libraryID = "boji-cardio-rope"
-            equipment = "跳绳"
-        } else {
+        let tracksDistance: Bool
+        if isOutdoorRun {
             libraryID = "boji-cardio-run"
-            equipment = "户外 GPS / 跑步机"
+            equipment = "户外 GPS"
+            tracksDistance = true
+        } else {
+            libraryID = machine.libraryID
+            switch machine {
+            case .stairClimber: equipment = "楼梯/登山机"
+            case .jumpRope: equipment = "跳绳"
+            case .general: equipment = trimmed.isEmpty ? machine.title : trimmed
+            default: equipment = machine.title
+            }
+            tracksDistance = machine.tracksDistance
         }
         let targetSeconds = max(60, minutes * 60)
         let initialSet = TrainingSet(
@@ -1790,12 +2146,13 @@ final class AppStore: ObservableObject {
             reps: 0,
             completed: false,
             durationSeconds: targetSeconds,
-            distanceKM: isStair ? nil : 0,
+            distanceKM: (!isStair && tracksDistance) ? 0 : nil,
             floors: isStair ? 0 : nil
         )
         return mutate(date) {
             Self.isolateFromSavedSessionIfNeeded(&$0, onlyWhenCardio: true)
             let owner = PlanManagementRules.ownerForAddition($0)
+            $0.plannedMoveDestination = nil
             $0.workoutSavedAt = nil
             $0.exercises.append(
                 Exercise(
@@ -1833,6 +2190,7 @@ final class AppStore: ObservableObject {
             : nil
         let doneSet = detail.completedSet
         let ok = mutate(date) { day in
+            day.plannedMoveDestination = nil
             if let targetID = targetExerciseID,
                let idx = day.exercises.firstIndex(where: { $0.id == targetID }) {
                 // v28 P0-7：「再练一段」追加新一组而不是覆盖上一组；仅首次替换未完成占位组。
@@ -1911,11 +2269,11 @@ final class AppStore: ObservableObject {
             }
             day.exercises.append(
                 Exercise(
-                    name: detail.machine.title,
+                    name: detail.displayTitle,
                     muscle: "有氧",
                     sets: [doneSet],
                     libraryID: detail.machine.libraryID,
-                    equipment: detail.machine.title,
+                    equipment: detail.displayTitle,
                     workoutSessionID: newSessionID
                 )
             )
@@ -1940,6 +2298,7 @@ final class AppStore: ObservableObject {
         let newID = UUID()
         let ok = mutate(date) {
             let owner = PlanManagementRules.ownerForAddition($0)
+            $0.plannedMoveDestination = nil
             $0.workoutSavedAt = nil
             let placeholder = TrainingSet(
                 weight: 0,
@@ -2197,15 +2556,23 @@ final class AppStore: ObservableObject {
             log.workoutSavedAt = nil
             let ex = log.exercises[index]
             let previous = ex.sets.last
-            var next = TrainingSet(weight: previous?.weight ?? 0, reps: previous?.reps ?? 10, durationSeconds: previous?.durationSeconds, actualEntered: false)
+            // BUILD216 #13：实时训练中在已完成组后追加新组时，不把上一组重量/次数直接写进新组默认字段，
+            // 由 WorkoutView 的「仅下一组预填」负责给紧邻的下一组预显，避免连点「添加一组」时后续多组被整列预填。
+            let avoidMultiPrefill = (previous?.validCompletion == true) && !ClubDates.isFuture(date)
+            var next = TrainingSet(
+                weight: avoidMultiPrefill ? 0 : (previous?.weight ?? 0),
+                reps: avoidMultiPrefill ? 0 : (previous?.reps ?? 10),
+                durationSeconds: previous?.durationSeconds,
+                actualEntered: false
+            )
             if ex.effectiveUnilateral {
                 next.unilateral = true
                 if ex.effectiveSplitSides && next.durationSeconds == nil {
                     next.splitSides = true
-                    next.leftWeight = previous?.leftWeight ?? previous?.weight ?? 0
-                    next.leftReps = previous?.leftReps ?? previous?.reps ?? 10
-                    next.rightWeight = previous?.rightWeight ?? previous?.weight ?? 0
-                    next.rightReps = previous?.rightReps ?? previous?.reps ?? 10
+                    next.leftWeight = avoidMultiPrefill ? 0 : (previous?.leftWeight ?? previous?.weight ?? 0)
+                    next.leftReps = avoidMultiPrefill ? 0 : (previous?.leftReps ?? previous?.reps ?? 10)
+                    next.rightWeight = avoidMultiPrefill ? 0 : (previous?.rightWeight ?? previous?.weight ?? 0)
+                    next.rightReps = avoidMultiPrefill ? 0 : (previous?.rightReps ?? previous?.reps ?? 10)
                     next.leftCompleted = false
                     next.rightCompleted = false
                 }
@@ -2364,6 +2731,7 @@ final class AppStore: ObservableObject {
         let clampedStart = min(startedAt, now)
         var newlyStarted = false
         let saved = mutate(date) { day in
+            day.plannedMoveDestination = nil
             if !day.exercises.isEmpty { WorkoutSessions.initialize(&day) }
             WorkoutSessions.synchronize(&day)
             let matchedSessionID = sessionID.flatMap { id in
@@ -2464,6 +2832,7 @@ final class AppStore: ObservableObject {
         let clampedStart = min(draft.startedAt, Date())
         var resolvedID: UUID?
         let saved = mutate(date) { day in
+            day.plannedMoveDestination = nil
             if !day.exercises.isEmpty { WorkoutSessions.initialize(&day) }
             WorkoutSessions.synchronize(&day)
             if var sessions = day.workoutSessions,
@@ -2543,6 +2912,34 @@ final class AppStore: ObservableObject {
         var day = log(for: date)
         if day.workoutSessions?.contains(where: { $0.watchImportID == result.id }) == true { return true }
         guard day.mergeWatchIndoorCardio(result) else { return false }
+        return mutate(date) { $0 = day }
+    }
+
+    /// BUILD213 #4：手表的室内有氧结果已经先入账、手机有氧页（手表主导）后收尾时，
+    /// 把手机上调的坡度 / 速度分段和算出的爬升、距离补进那一条记录。还没入账的不用管，结果到达时会自己并进去。
+    @discardableResult
+    func applyWatchCardioOverlay(_ overlay: BojiWatchCardioOverlay, on date: Date) -> Bool {
+        guard !ClubDates.isFuture(date), memberWritesAllowed else { return false }
+        var day = log(for: date)
+        let ids: Set<UUID> = [overlay.sessionID, overlay.draftID]
+        guard var sessions = day.workoutSessions,
+              let index = sessions.firstIndex(where: { ids.contains($0.id) && $0.watchImportID != nil && $0.cancelledAt == nil }),
+              let detail = sessions[index].cardioDetail else { return false }
+        let merged = overlay.applied(to: detail)
+        guard merged != detail else { return false }
+        let sessionID = sessions[index].id
+        sessions[index].cardioDetail = merged
+        day.workoutSessions = sessions
+        if let ex = day.exercises.firstIndex(where: { exercise in
+            exercise.workoutSessionID == sessionID && exercise.sets.count == 1
+                && exercise.sets[0].cardioMachine == overlay.machine.rawValue
+        }) {
+            let old = day.exercises[ex].sets[0]
+            var set = merged.completedSet
+            set.id = old.id
+            set.completedAt = old.completedAt
+            day.exercises[ex].sets = [set]
+        }
         return mutate(date) { $0 = day }
     }
 
@@ -3304,6 +3701,43 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// BUILD216 #10：是否存在被用户删除的系统官方训练包（供 UI 显示「恢复默认官方训练包」）。
+    var hasDeletedPresetPlanPacks: Bool {
+        let deleted = Set(state.deletedPlanTemplateIDs ?? [])
+        guard !deleted.isEmpty else { return false }
+        return BojiPlanPackEngine.presets().contains { preset in
+            let id = preset.stableID
+            return deleted.contains(id.uuidString.lowercased()) || deleted.contains(id.uuidString)
+        }
+    }
+
+    /// BUILD216 #10：恢复已被删除的系统官方精选训练包。
+    @discardableResult
+    func restoreDeletedPresetPlanPacks() -> Bool {
+        let presetIDs = Set(BojiPlanPackEngine.presets().flatMap { [$0.stableID.uuidString.lowercased(), $0.stableID.uuidString] })
+        let before = state.deletedPlanTemplateIDs ?? []
+        let filtered = before.filter { !presetIDs.contains($0) }
+        guard filtered.count != before.count else {
+            ensurePresetPlanPacks()
+            return true
+        }
+        let previous = state
+        state.deletedPlanTemplateIDs = filtered.isEmpty ? nil : filtered
+        if var records = state.planTemplates {
+            for index in records.indices where presetIDs.contains(records[index].id.uuidString.lowercased()) {
+                records[index].deleted = false
+                records[index].updatedAt = Date()
+            }
+            state.planTemplates = records
+        }
+        ensurePresetPlanPacks()
+        guard persist(changedDates: []) else {
+            state = previous
+            return false
+        }
+        return true
+    }
+
     @discardableResult
     func applyPlanPack(_ template: ManualPlanTemplate, on date: Date, mode: BojiPlanPackMode) -> Bool {
         let movements = BojiPlanPackEngine.movements(from: template)
@@ -3349,10 +3783,12 @@ final class AppStore: ObservableObject {
                 : nil
             var tagged = incoming
             if assignDayOwner {
-                let owner = PlanManagementRules.ownerForAddition(day)
+                let temporary = ClubDates.calendar.isDateInToday(date) && self.calendarDay217(date).status == .restDay
+                let owner = temporary ? nil : PlanManagementRules.ownerForAddition(day)
                 tagged = incoming.map { exercise in
                     var copy = exercise
                     if copy.planID == nil { copy.planID = owner }
+                    if copy.origin == nil { copy.origin = owner == nil ? .adhoc : .plan }
                     return copy
                 }
             }
@@ -3689,7 +4125,7 @@ final class AppStore: ObservableObject {
         let active = destination.trainingLog
         let running = active.workoutStartedAt != nil && active.workoutEndedAt == nil && active.workoutSavedAt == nil
         let sourceStarted = source.workoutSessions?.contains { $0.startedAt != nil || $0.savedAt != nil } == true
-        guard !source.exercises.isEmpty, !WorkoutEditing.isProtected(source), !sourceStarted, !destination.hasUnconfirmedTraining, !running else {
+        guard AdvanceRules217.canMove(source), !sourceStarted, !running, AdvanceRules217.canReceiveToday(state) else {
             message = "原训练已开始，或今天还有未确认的训练；请先保留当前记录。"; return false
         }
         guard destination.exercises.isEmpty || asSeparateSession,
@@ -3701,6 +4137,10 @@ final class AppStore: ObservableObject {
         let oldIDs = source.exercises.map { $0.id.uuidString }
         let copies = source.exercises.map { exercise -> Exercise in
             var copy = exercise; copy.id = UUID(); copy.workoutSessionID = nil; copy.deletedSetIDs = nil
+            if copy.origin == nil {
+                copy.origin = PlanMembership.isPlanned(exercise, day: source, dateKey: sourceKey) ? .plan :
+                    (copy.planID?.hasPrefix("pack-") == true ? .pack : .adhoc)
+            }
             copy.sets = exercise.sets.map { set in var value = set; value.id = UUID(); value.completed = false; value.actualEntered = false; return value }
             return copy
         }
@@ -3715,6 +4155,9 @@ final class AppStore: ObservableObject {
             WorkoutSessions.restoreActiveFields(&destination)
         }
         destination.movedFromDate = sourceKey
+        destination.plannedMoveDestination = nil
+        destination.trainingClearedAt = nil
+        destination.missedMarkedAt = nil
         source.exercises = []
         // Keep even unstarted session IDs: cloud sync must not drop metadata.
         WorkoutSessions.synchronize(&source)
@@ -3725,7 +4168,11 @@ final class AppStore: ObservableObject {
         for original in [source.planCycle, destination.planCycle].compactMap({ $0 }) {
             var cycle = original
             cycle.plannedDates = cycle.dates.filter { !(state.days[$0]?.exercises.isEmpty ?? true) }
-            for key in cycle.dates { state.days[key, default: DayLog()].planCycle = cycle; changed.insert(key) }
+            for key in cycle.dates {
+                if let owner = state.days[key]?.planCycle, owner.start != cycle.start { continue }
+                state.days[key, default: DayLog()].planCycle = cycle
+                changed.insert(key)
+            }
         }
         if persist(changedDates: Array(changed)) { return true }
         state = previous; return false
@@ -3832,6 +4279,7 @@ final class AppStore: ObservableObject {
                       day.health == nil || day.health?.date == date,
                       day.weeklyReviews.allSatisfy({ $0.date == date }),
                       day.exercises.count <= 30, day.meals.count <= 50,
+                      day.diet218?.valid(date) != false,
                       day.bodyWeight?.isValid != false,
                       Set(day.exercises.map(\.id)).count == day.exercises.count,
                       Set(day.meals.map(\.id)).count == day.meals.count,
@@ -3854,7 +4302,21 @@ final class AppStore: ObservableObject {
             restoredCustom = recovered.count - (state.customExercises?.count ?? 0)
             guard recovered.count <= 200 else { throw CloudSyncError.message("恢复后个人动作将超过 200 项，请先整理动作库。原记录已保留。") }
             if restoredCustom > 0 { state.customExercises = recovered }
-            for date in backup.records.days.keys.sorted() where state.days[date] == nil {
+            for date in backup.records.days.keys.sorted() {
+                if let existing = state.days[date] {
+                    if let restored = backup.records.days[date]?.diet218 {
+                        var data = existing.diet218 ?? DietDay218()
+                        let ids = Set(data.entries.map(\.id))
+                        data.entries += restored.entries.filter { !ids.contains($0.id) }
+                        if data.plan == nil { data.plan = restored.plan }
+                        data.entries.sort { $0.id.uuidString < $1.id.uuidString }
+                        if existing.diet218 != data {
+                            state.days[date]?.diet218 = data
+                            added.append(date)
+                        }
+                    }
+                    continue
+                }
                 guard var day = backup.records.days[date] else { continue }
                 day.exercises.removeAll { deletedExercises.contains($0.id.uuidString) }
                 day.meals.removeAll { deletedMeals.contains($0.id.uuidString) }
@@ -4017,21 +4479,55 @@ final class AppStore: ObservableObject {
         return false
     }
 
+    private var photoCleanupTask: Task<Void, Never>?
+
     private func cleanupUnreferencedMealPhotos() {
         guard canSave else { return }
-        guard FileManager.default.fileExists(atPath: mediaDirectory.path) else { mediaCleanupNotice = nil; return }
-        let references = Set(state.days.values.flatMap(\.meals).flatMap { [$0.photoFilename, $0.photoRemoteID].compactMap { $0?.lowercased() } })
-        do {
-            let files = try FileManager.default.contentsOfDirectory(at: mediaDirectory, includingPropertiesForKeys: [.isRegularFileKey])
-            var failed = 0
-            for file in files where validMediaID(file.lastPathComponent) && !references.contains(file.lastPathComponent.lowercased()) {
+        let dir = mediaDirectory
+        let ticket = generation
+        let editSnapshot = localEditRevision
+        let initialRefs = Set(state.days.values.flatMap(\.meals).flatMap { [$0.photoFilename, $0.photoRemoteID].compactMap { $0?.lowercased() } })
+        photoCleanupTask?.cancel()
+        photoCleanupTask = Task { @MainActor [weak self] in
+            // 第一阶段：后台枚举目录，找到候选未引用文件（主线程零磁盘扫描）。
+            let scanResult: Result<[URL], Error> = await Task.detached(priority: .utility) {
+                guard FileManager.default.fileExists(atPath: dir.path) else { return .success([]) }
                 do {
-                    guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
-                    try FileManager.default.removeItem(at: file)
-                } catch { failed += 1 }
+                    let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey])
+                    let candidates = files.filter { file in
+                        let name = file.lastPathComponent
+                        guard Self.isValidMediaID(name), !initialRefs.contains(name.lowercased()) else { return false }
+                        return (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                    }
+                    return .success(candidates)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            guard let self, !Task.isCancelled, self.generation == ticket, self.canSave else { return }
+            switch scanResult {
+            case .failure:
+                self.mediaCleanupNotice = "本机照片清理暂未完成，记录保留。请解锁设备后重试。"
+            case .success(let candidates):
+                guard !candidates.isEmpty else { self.mediaCleanupNotice = nil; return }
+                // 若扫描期间用户有新编辑（如刚拍新餐写盘），以最新引用表二次复核，杜绝误删新图。
+                let liveRefs: Set<String> = self.localEditRevision == editSnapshot
+                    ? initialRefs
+                    : Set(self.state.days.values.flatMap(\.meals).flatMap { [$0.photoFilename, $0.photoRemoteID].compactMap { $0?.lowercased() } })
+                let verified = candidates.filter { !liveRefs.contains($0.lastPathComponent.lowercased()) }
+                guard !verified.isEmpty else { self.mediaCleanupNotice = nil; return }
+                let failed = await Task.detached(priority: .utility) {
+                    var count = 0
+                    for file in verified {
+                        do { try FileManager.default.removeItem(at: file) }
+                        catch { count += 1 }
+                    }
+                    return count
+                }.value
+                guard !Task.isCancelled, self.generation == ticket else { return }
+                self.mediaCleanupNotice = failed > 0 ? "有 \(failed) 张已移除的附件尚未从本机清理。请解锁设备后重试。" : nil
             }
-            mediaCleanupNotice = failed > 0 ? "有 \(failed) 张已移除的附件尚未从本机清理。请解锁设备后重试。" : nil
-        } catch { mediaCleanupNotice = "本机照片清理暂未完成，记录保留。请解锁设备后重试。" }
+        }
     }
     private func cleanupDeletedPhotos() { cleanupUnreferencedMealPhotos() }
     func retryPhotoCleanup() { cleanupUnreferencedMealPhotos() }
@@ -4043,19 +4539,19 @@ final class AppStore: ObservableObject {
     }
     func photoExists(for meal: Meal) -> Bool { photoFile(for: meal).map { RecordPhoto.isValidJPEG(at: $0) } ?? false }
     private func prepareMediaDirectory() throws {
-        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
-        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: mediaDirectory.path)
+        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: mediaDirectory.path)
         var folder = mediaDirectory; var values = URLResourceValues(); values.isExcludedFromBackup = true; try folder.setResourceValues(values)
-        let marker = mediaDirectory.appendingPathComponent(".protection-v4-complete")
+        let marker = mediaDirectory.appendingPathComponent(".protection-v5-afua")
         guard !FileManager.default.fileExists(atPath: marker.path) else { return }
-        for location in [mediaDirectory,directory] {
-            for file in try FileManager.default.contentsOfDirectory(at: location, includingPropertiesForKeys: [.isRegularFileKey,.isSymbolicLinkKey]) where validMediaID(file.lastPathComponent) {
-                let properties = try file.resourceValues(forKeys: [.isRegularFileKey,.isSymbolicLinkKey])
+        for location in [mediaDirectory, directory] {
+            for file in try FileManager.default.contentsOfDirectory(at: location, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]) where validMediaID(file.lastPathComponent) {
+                let properties = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 guard properties.isRegularFile == true, properties.isSymbolicLink != true else { continue }
-                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: file.path)
+                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: file.path)
             }
         }
-        try Data("v4".utf8).write(to: marker, options: [.atomic,.completeFileProtection])
+        try Data("v5".utf8).write(to: marker, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     func photoData(for meal: Meal) -> Data? {
@@ -4069,6 +4565,10 @@ final class AppStore: ObservableObject {
     /// sync or another device) is preserved instead of replaced by a stale
     /// whole-meal snapshot. Passing nil keeps the legacy whole-record behavior.
     func updateMealNutrition(_ edited: Meal, base: Meal? = nil, on date: Date) -> Bool {
+        if let time = edited.eatenAt218, base?.eatenAt218 != time, time > Date() || !ClubDates.calendar.isDate(time, inSameDayAs: date) {
+            message = "请选择当天已过去的用餐时间。"
+            return false
+        }
         let key = ClubDates.key(date)
         guard RecordLimits.valid(edited) else { message = "营养数值不正确，请检查后保存。"; return false }
         guard !edited.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, edited.name.count <= 100 else { message = "餐食名称需为 1 至 100 字。"; return false }
@@ -4201,7 +4701,9 @@ final class AppStore: ObservableObject {
             localEditRevision = UUID()
             dirty = true; publishWidgetSnapshot()
             aiService?.invalidateDomainQueries()
-            scheduleSync(after: 1.2)
+            // 训练进行中连续勾组/改重量时合并为 8 秒批同步，减少高频网络唤醒与并发冲突；
+            // 非训练态保持 2.5 秒及时同步，退出训练页时 didSet 立刻 1 秒冲刷。
+            scheduleSync(after: trainingInterfacePresented ? 8.0 : 2.5)
             return true
         } catch {
             // Keep history transactional with the record edit; callers restore
@@ -4245,17 +4747,19 @@ final class AppStore: ObservableObject {
         mediaSyncMessage = "记录与照片分开同步，还有 \(pending) 张照片待处理"
         mediaSyncTask = Task { [weak self] in
             guard let self else { return }
+            var uploadedCount = 0
             defer {
                 if self.generation == ticket {
                     self.mediaSyncTask = nil
-                    // BUILD181：移除「照片同步结束 → 再排一轮全量同步」的自持回路。
-                    // 照片上传成功后会把 photoRemoteID 写进 state 并记入 journal，
-                    // 下一次任何真实的本机改动 / 网络恢复 / 手动同步都会自然带上它；
-                    // 这里再排一次只会和 syncNow defer 叠加，形成每 1.2 秒的状态闪烁。
+                    // BUILD219 修复：仅当本轮确实新上传成功了照片（uploadedCount > 0）才排程一次同步，
+                    // 把新的 photoRemoteID 写回云端餐食记录；无新上传绝不排程，避免循环闪烁。
+                    if uploadedCount > 0 {
+                        self.scheduleSync(after: 1.5)
+                    }
                 }
             }
             do {
-                try await self.uploadPendingPhotos(account, userID: userID, ticket: ticket)
+                uploadedCount = try await self.uploadPendingPhotos(account, userID: userID, ticket: ticket)
                 try self.checkContext(ticket, userID)
                 try await self.downloadMissingPhotos(account, userID: userID, ticket: ticket)
                 try self.checkContext(ticket, userID)
@@ -4273,6 +4777,11 @@ final class AppStore: ObservableObject {
 
     private func applyCloudRecordsKeepingLocalHealth(_ incoming: CloudState) {
         var restored = incoming.savedState()
+        for (key, day) in state.days where day.diet218 != nil {
+            if let diet = DietDay218.merged([day.diet218, restored.days[key]?.diet218], key: key) {
+                restored.days[key, default: DayLog()].diet218 = diet
+            }
+        }
         for (key, local) in state.days {
             // 云端没有这一天、但本地有 Apple 健康汇总或关联运动时，保留本地健康，避免下拉同步清掉健康日数据。
             if restored.days[key] == nil {
@@ -4305,7 +4814,7 @@ final class AppStore: ObservableObject {
                 let localSessions = local.workoutSessions ?? []
                 day.workoutSessions = sessions.map { session in
                     var value = session
-                    value.linkedDeviceWorkoutID = localSessions.first { $0.id == session.id }?.linkedDeviceWorkoutID
+                    value.linkedDeviceWorkoutID = localSessions.first { $0.id == session.id }?.linkedDeviceWorkoutID ?? value.importedHealthWorkoutID
                     return value
                 }
             }
@@ -4353,9 +4862,9 @@ final class AppStore: ObservableObject {
         var fragment = state
         fragment.days = Dictionary(uniqueKeysWithValues: Set(changedDates).map { ($0, state.days[$0] ?? DayLog()) })
         let entry = JournalEntry(sequence: journalSequence + 1, state: fragment)
-        var data = try JSONEncoder().encode(entry); data.append(10)
+        var data = try Self.sharedEncoder.encode(entry); data.append(10)
         if !FileManager.default.fileExists(atPath: journalURL.path) {
-            guard FileManager.default.createFile(atPath: journalURL.path, contents: nil, attributes: [.protectionKey: FileProtectionType.complete]) else { throw CloudSyncError.message("记录文件无法创建。") }
+            guard FileManager.default.createFile(atPath: journalURL.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else { throw CloudSyncError.message("记录文件无法创建。") }
         }
         var journal = journalURL; var values = URLResourceValues(); values.isExcludedFromBackup = true; try journal.setResourceValues(values)
         let handle = try FileHandle(forWritingTo: journalURL); defer { try? handle.close() }
@@ -4394,7 +4903,7 @@ final class AppStore: ObservableObject {
         }
         if scanned.hasIncompleteTail {
             let backup = journalURL.appendingPathExtension("interrupted-" + UUID().uuidString)
-            try data.write(to: backup, options: [.atomic, .completeFileProtection])
+            try data.write(to: backup, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             let handle = try FileHandle(forWritingTo: journalURL); defer { try? handle.close() }
             try handle.truncate(atOffset: UInt64(scanned.committedBytes)); try handle.synchronize()
             message = "上次保存被打断，已保留原文件并恢复此前记录。请核对最后一次修改。"
@@ -4403,13 +4912,71 @@ final class AppStore: ObservableObject {
         if last > sequence { freshInstall = false; dirty = true }
     }
 
-    func retryLocalRecords() -> Bool {
+    /// BUILD216：设备解锁或回到前台时自动静默重试，消除「锁屏后台唤醒误报损坏、手动点重新读取才好」的问题。
+    @discardableResult
+    func retryLocalRecordsIfNeeded() -> Bool {
         guard activeAccountID != nil else { return false }
+        guard awaitingProtectedDataUnlock || (!canSave && localRecovery != nil && localRecovery?.snapshotReadable == false) else {
+            return false
+        }
+        guard UIApplication.shared.isProtectedDataAvailable else { return false }
+        return retryLocalRecords(silent: true)
+    }
+
+    func retryLocalRecords() -> Bool {
+        retryLocalRecords(silent: false)
+    }
+
+    private func retryLocalRecords(silent: Bool) -> Bool {
+        guard activeAccountID != nil else { return false }
+        let wasBlocked = awaitingProtectedDataUnlock || !canSave
         do {
-            canSave = true; try loadCurrentFile()
+            canSave = true
+            try loadCurrentFile()
             guard canSave else { return false }
-            message = nil; publishWidgetSnapshot(); scheduleCloudSync(); return true
-        } catch { canSave = false; message = "仍无法读取，原文件已保留。请先导出或选择恢复方式。"; return false }
+            awaitingProtectedDataUnlock = false
+            migrateCoreStorageProtectionIfNeeded()
+            ensureNutritionTarget()
+            ensurePresetPlanPacks()
+            loadDomainCommands()
+            do {
+                try prepareMediaDirectory()
+                cleanupUnreferencedMealPhotos()
+            } catch {
+                if !silent && !Self.isFileProtectionLockedError(error) {
+                    message = "本机照片保护升级未完成，请解锁设备后重试。"
+                }
+            }
+            message = nil
+            publishWidgetSnapshot()
+            scheduleCloudSync()
+            if wasBlocked {
+                protectedDataRecoveryRevision += 1
+            }
+            return true
+        } catch {
+            canSave = false
+            if Self.isFileProtectionLockedError(error) {
+                awaitingProtectedDataUnlock = true
+                if !silent {
+                    message = "设备暂未完成解锁，原文件已保留，请解锁后再试。"
+                }
+                return false
+            }
+            awaitingProtectedDataUnlock = false
+            if localRecovery == nil {
+                localRecovery = LocalRecoverySummary(
+                    readableEntries: 0,
+                    unreadableEntries: 1,
+                    snapshotReadable: false,
+                    detail: "本机文件暂时无法读取，原文件已保留。可以先导出原文件，再重新读取或使用云端副本恢复。"
+                )
+            }
+            if !silent {
+                message = "仍无法读取，原文件已保留。请先导出或选择恢复方式。"
+            }
+            return false
+        }
     }
 
     func exportRecoveryFiles() throws -> URL {
@@ -4457,11 +5024,33 @@ final class AppStore: ObservableObject {
     private func checkpoint(ticket: UUID, userID: Int) async throws {
         let sequence = journalSequence
         let writeTicket = snapshotWriteGeneration
+        let targetURL = fileURL
+        let stagedURL = targetURL.appendingPathExtension("ckpt-" + UUID().uuidString)
         let saved = LocalSyncEnvelope(state: state, base: cloudBase, cloudRevision: cloudRevision, journalSequence: sequence)
-        let data = try await Task.detached(priority: .utility) { try JSONEncoder().encode(saved) }.value
-        try checkContext(ticket, userID)
-        guard writeTicket == snapshotWriteGeneration else { needsAnotherSync = true; return }
-        try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        try await Task.detached(priority: .utility) {
+            let data = try JSONEncoder().encode(saved)
+            try data.write(to: stagedURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var excluded = stagedURL
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? excluded.setResourceValues(values)
+        }.value
+        do {
+            try checkContext(ticket, userID)
+            guard writeTicket == snapshotWriteGeneration else {
+                Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: stagedURL) }
+                needsAnotherSync = true
+                return
+            }
+            if FileManager.default.fileExists(atPath: targetURL.path) {
+                _ = try FileManager.default.replaceItemAt(targetURL, withItemAt: stagedURL)
+            } else {
+                try FileManager.default.moveItem(at: stagedURL, to: targetURL)
+            }
+        } catch {
+            Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: stagedURL) }
+            throw error
+        }
         // Edits made while encoding remain in the journal and are replayed after this checkpoint.
         if journalSequence == sequence, FileManager.default.fileExists(atPath: journalURL.path) {
             let handle = try FileHandle(forWritingTo: journalURL); defer { try? handle.close() }
@@ -4473,7 +5062,7 @@ final class AppStore: ObservableObject {
     private func persistLocalOnly() throws {
         guard canSave else { throw CloudSyncError.message("本地记录不可用，暂时无法同步。") }
         let envelope = LocalSyncEnvelope(state: state, base: cloudBase, cloudRevision: cloudRevision, journalSequence: journalSequence)
-        try JSONEncoder().encode(envelope).write(to: fileURL, options: [.atomic, .completeFileProtection])
+        try JSONEncoder().encode(envelope).write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         snapshotWriteGeneration = UUID()
         publishWidgetSnapshot()
     }
@@ -4486,143 +5075,166 @@ final class AppStore: ObservableObject {
         widgetSnapshotTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(320))
             guard !Task.isCancelled, let self else { return }
-            self.writeWidgetSnapshot(now: Date())
+            await self.writeWidgetSnapshot(now: Date())
         }
     }
 
-    private func writeWidgetSnapshot(now: Date = Date()) {
+    private func clearWidgetSnapshotImmediately() {
         let shared = UserDefaults(suiteName: "group.com.bojiclub.shared")
-        guard activeAccountID != nil else {
-            shared?.removeObject(forKey: "training.snapshot")
-            shared?.removeObject(forKey: "training.snapshots.v2")
-            WidgetCenter.shared.reloadAllTimelines()
-            return
-        }
-        let old = shared?.data(forKey: "training.snapshots.v2").flatMap { try? JSONDecoder().decode(TrainingWidgetCache.self, from: $0) }
-        let today = now
-        let calendar = ClubDates.calendar
-        let target = reportNutritionTarget(on: today) ?? NutritionTarget.estimate(state.profile)
-
-        // 计算本周周一到周日的 7 天出勤标记
-        let weekday = (calendar.component(.weekday, from: today) + 5) % 7 // 0 = 周一 ... 6 = 周日
-        let monday = calendar.date(byAdding: .day, value: -weekday, to: calendar.startOfDay(for: today)) ?? today
-        let weeklyFlags: [Bool] = (0..<7).map { offset in
-            guard let d = calendar.date(byAdding: .day, value: offset, to: monday) else { return false }
-            let dayLog = state.days[ClubDates.key(d)]
-            return (dayLog?.hasConfirmedTraining == true) || ((dayLog?.trainingLog.completedSets ?? 0) > 0)
-        }
-        let weeklyTrained = weeklyFlags.filter { $0 }.count
-        // BUILD185 #11：本周每天的训练容量（已确认的按确认值，进行中的按已完成组）。
-        let weeklyVolumes: [Double] = (0..<7).map { offset in
-            guard let d = calendar.date(byAdding: .day, value: offset, to: monday),
-                  let dayLog = state.days[ClubDates.key(d)] else { return 0 }
-            let confirmed = dayLog.confirmedTraining.volume
-            return confirmed > 0 ? confirmed : dayLog.volume
-        }
-        let weeklyGoal = max(1, state.profile.daysPerWeek)
-
-        // 计算连续打卡天数（训练或饮食记录）
-        var streak = 0
-        var cursor = calendar.startOfDay(for: today)
-        let todayLog = state.days[ClubDates.key(cursor)]
-        let hasTodayActivity = (todayLog?.hasConfirmedTraining == true) || ((todayLog?.trainingLog.completedSets ?? 0) > 0) || !(todayLog?.meals.isEmpty ?? true)
-        if !hasTodayActivity, let yesterday = calendar.date(byAdding: .day, value: -1, to: cursor) {
-            cursor = yesterday
-        }
-        for _ in 0..<365 {
-            guard let dLog = state.days[ClubDates.key(cursor)],
-                  dLog.hasConfirmedTraining || dLog.trainingLog.completedSets > 0 || !dLog.meals.isEmpty else { break }
-            streak += 1
-            guard let prev = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
-            cursor = prev
-        }
-
-        let snapshots = (0..<8).compactMap { offset -> TrainingWidgetSnapshot? in
-            guard let dayDate = calendar.date(byAdding: .day, value: offset, to: today) else { return nil }
-            let date = ClubDates.key(dayDate)
-            let day = state.days[date] ?? DayLog()
-            // v28 P0-5 + P2-3：聚合全天已确认场次与当前场次，避免新增第 2 场空白训练把第 1 场已练进度清零；<60s 有氧不再地板除归零。
-            let training = day.trainingLog
-            let confirmedExercises = day.confirmedTraining.exercises
-            let confirmedIDs = Set(confirmedExercises.map(\.id))
-            let combinedExercises = confirmedExercises + training.exercises.filter { !confirmedIDs.contains($0.id) }
-            let isFutureDay = ClubDates.isFuture(dayDate, now: today)
-            let exerciseNames = combinedExercises.prefix(5).map(\.displayName)
-            let cardioDoneSets = combinedExercises.filter(\.isCardioExercise).flatMap(\.sets).filter(\.validCompletion)
-            let cardioTotalSecs = cardioDoneSets.reduce(0) { $0 + ($1.durationSeconds ?? 0) }
-            let cardioMins = cardioTotalSecs > 0 ? max(1, (cardioTotalSecs + 30) / 60) : 0
-            let cardioDist = cardioDoneSets.reduce(0.0) { $0 + ($1.distanceKM ?? 0) }
-            let cardioElev = Int(cardioDoneSets.reduce(0.0) { $0 + ($1.elevationGainMeters ?? 0) }.rounded())
-            let strengthExercises = combinedExercises.filter { !$0.isCardioExercise }
-            let strengthTotal = strengthExercises.reduce(0) { $0 + $1.sets.count }
-            let strengthDone = strengthExercises.flatMap(\.sets).filter(\.validCompletion).count
-            let shownExercises = Array(combinedExercises.prefix(5))
-            let totalCompletedSets = combinedExercises.flatMap(\.sets).filter(\.validCompletion).count
-            let totalPlannedSets = combinedExercises.reduce(0) { $0 + $1.sets.count }
-            let restDay = PlanDayStatus.resolve(date: dayDate, state: state) == .restDay
-            let focus = B184DayFocus.title(combinedExercises.filter { !$0.sets.isEmpty })
-            let ledgerBudget: Double = {
-                guard !isFutureDay, target.generalGuidanceOnly != true else { return target.targetCaloriesMid }
-                return BojiEnergyLedgerEngine.ledger(store: self, health: BojiAppModel.shared.health, target: target, date: dayDate).budget
-            }()
-            var value = TrainingWidgetSnapshot(
-                date: date,
-                workoutName: combinedExercises.first?.displayName ?? (isFutureDay ? "暂无训练安排" : "今天还没有训练计划"),
-                completedSets: totalCompletedSets,
-                totalSets: totalPlannedSets,
-                calories: day.calories,
-                protein: day.protein,
-                mealCount: day.meals.count,
-                updatedAt: today,
-                knownMealCount: day.knownMeals.count,
-                carbs: day.carbs,
-                fat: day.fat,
-                calorieTarget: ledgerBudget,
-                proteinTarget: target.targetProteinGrams,
-                carbsTarget: target.targetCarbsGrams,
-                fatTarget: target.targetFatGrams,
-                weeklyTrainedDays: weeklyTrained,
-                weeklyTargetDays: weeklyGoal,
-                weeklyFlags: weeklyFlags,
-                streakDays: streak,
-                exerciseNames: exerciseNames.isEmpty ? nil : exerciseNames,
-                steps: day.health?.steps.map { Int($0.value.rounded()) },
-                sleepHours: (day.health?.nightSleep ?? day.health?.sleep)?.value,
-                cardioMinutes: cardioMins > 0 ? cardioMins : nil,
-                cardioDistanceKM: cardioDist > 0 ? (cardioDist * 100).rounded() / 100 : nil,
-                cardioElevationMeters: cardioElev > 0 ? cardioElev : nil,
-                strengthTotalSets: strengthTotal,
-                strengthCompletedSets: strengthDone
-            )
-            value.weeklyVolumes = weeklyVolumes
-            value.exerciseDone = shownExercises.isEmpty ? nil : shownExercises.map { $0.sets.filter(\.validCompletion).count }
-            value.exerciseTotal = shownExercises.isEmpty ? nil : shownExercises.map { $0.sets.count }
-            value.focusTitle = focus.isEmpty ? nil : focus
-            value.isRestDay = restDay
-            if isFutureDay { value.exerciseDone = value.exerciseDone.map { $0.map { _ in 0 } } }
-            if isFutureDay {
-                value.completedSets = 0; value.calories = 0; value.protein = 0
-                value.carbs = 0; value.fat = 0; value.mealCount = 0; value.knownMealCount = 0
-            }
-            if let previous = old?.snapshots.first(where: { $0.date == date }) {
-                value.updatedAt = previous.updatedAt
-                if value != previous { value.updatedAt = today }
-            }
-            return value
-        }
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(TrainingWidgetCache(snapshots: snapshots)),
-              data != shared?.data(forKey: "training.snapshots.v2") else { return }
-        shared?.set(data, forKey: "training.snapshots.v2")
-        if let current = snapshots.first, let legacy = try? encoder.encode(current) {
-            shared?.set(legacy, forKey: "training.snapshot")
-        }
+        shared?.removeObject(forKey: "training.snapshot")
+        shared?.removeObject(forKey: "training.snapshots.v2")
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    private func validMediaID(_ value: String) -> Bool {
+    private func writeWidgetSnapshot(now: Date = Date()) async {
+        guard activeAccountID != nil else {
+            let worker = Task.detached(priority: .utility) {
+                guard !Task.isCancelled else { return }
+                let shared = UserDefaults(suiteName: "group.com.bojiclub.shared")
+                shared?.removeObject(forKey: "training.snapshot")
+                shared?.removeObject(forKey: "training.snapshots.v2")
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+            return
+        }
+        let target = reportNutritionTarget(on: now) ?? NutritionTarget.estimate(state.profile)
+        let todayLedgerBudget: Double = target.generalGuidanceOnly != true
+            ? BojiEnergyLedgerEngine.ledger(store: self, health: BojiAppModel.shared.health, target: target, date: now).budget
+            : target.targetCaloriesMid
+        let work = WidgetSnapshotWork(state: state, target: target, today: now, todayLedgerBudget: todayLedgerBudget)
+        let worker = Task.detached(priority: .utility) {
+            guard !Task.isCancelled else { return }
+            let shared = UserDefaults(suiteName: "group.com.bojiclub.shared")
+            let old = shared?.data(forKey: "training.snapshots.v2").flatMap { try? JSONDecoder().decode(TrainingWidgetCache.self, from: $0) }
+            let today = work.today
+            let state = work.state
+            let target = work.target
+            let calendar = ClubDates.calendar
+            let planIndex = PlanCalendarIndex(days: state.days)
+
+            // 计算本周周一到周日的 7 天出勤标记
+            let weekday = (calendar.component(.weekday, from: today) + 5) % 7 // 0 = 周一 ... 6 = 周日
+            let monday = calendar.date(byAdding: .day, value: -weekday, to: calendar.startOfDay(for: today)) ?? today
+            let weeklyFlags: [Bool] = (0..<7).map { offset in
+                guard let d = calendar.date(byAdding: .day, value: offset, to: monday) else { return false }
+                let dayLog = state.days[ClubDates.key(d)]
+                return (dayLog?.hasConfirmedTraining == true) || ((dayLog?.trainingLog.completedSets ?? 0) > 0)
+            }
+            let weeklyTrained = weeklyFlags.filter { $0 }.count
+            // BUILD185 #11：本周每天的训练容量（已确认的按确认值，进行中的按已完成组）。
+            let weeklyVolumes: [Double] = (0..<7).map { offset in
+                guard let d = calendar.date(byAdding: .day, value: offset, to: monday),
+                      let dayLog = state.days[ClubDates.key(d)] else { return 0 }
+                let confirmed = dayLog.confirmedTraining.volume
+                return confirmed > 0 ? confirmed : dayLog.volume
+            }
+            let weeklyGoal = max(1, state.profile.daysPerWeek)
+
+            // 计算连续打卡天数（训练或饮食记录）
+            var streak = 0
+            var cursor = calendar.startOfDay(for: today)
+            let todayLog = state.days[ClubDates.key(cursor)]
+            let hasTodayActivity = (todayLog?.hasConfirmedTraining == true) || ((todayLog?.trainingLog.completedSets ?? 0) > 0) || !(todayLog?.meals.isEmpty ?? true)
+            if !hasTodayActivity, let yesterday = calendar.date(byAdding: .day, value: -1, to: cursor) {
+                cursor = yesterday
+            }
+            for _ in 0..<365 {
+                guard let dLog = state.days[ClubDates.key(cursor)],
+                      dLog.hasConfirmedTraining || dLog.trainingLog.completedSets > 0 || !dLog.meals.isEmpty else { break }
+                streak += 1
+                guard let prev = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
+                cursor = prev
+            }
+
+            let snapshots = (0..<8).compactMap { offset -> TrainingWidgetSnapshot? in
+                guard let dayDate = calendar.date(byAdding: .day, value: offset, to: today) else { return nil }
+                let date = ClubDates.key(dayDate)
+                let day = state.days[date] ?? DayLog()
+                // v28 P0-5 + P2-3：聚合全天已确认场次与当前场次，避免新增第 2 场空白训练把第 1 场已练进度清零；<60s 有氧不再地板除归零。
+                let training = day.trainingLog
+                let confirmedExercises = day.confirmedTraining.exercises
+                let confirmedIDs = Set(confirmedExercises.map(\.id))
+                let combinedExercises = confirmedExercises + training.exercises.filter { !confirmedIDs.contains($0.id) }
+                let isFutureDay = ClubDates.isFuture(dayDate, now: today)
+                let exerciseNames = combinedExercises.prefix(5).map(\.displayName)
+                let cardioDoneSets = combinedExercises.filter(\.isCardioExercise).flatMap(\.sets).filter(\.validCompletion)
+                let cardioTotalSecs = cardioDoneSets.reduce(0) { $0 + ($1.durationSeconds ?? 0) }
+                let cardioMins = cardioTotalSecs > 0 ? max(1, (cardioTotalSecs + 30) / 60) : 0
+                let cardioDist = cardioDoneSets.reduce(0.0) { $0 + ($1.distanceKM ?? 0) }
+                let cardioElev = Int(cardioDoneSets.reduce(0.0) { $0 + ($1.elevationGainMeters ?? 0) }.rounded())
+                let strengthExercises = combinedExercises.filter { !$0.isCardioExercise }
+                let strengthTotal = strengthExercises.reduce(0) { $0 + $1.sets.count }
+                let strengthDone = strengthExercises.flatMap(\.sets).filter(\.validCompletion).count
+                let shownExercises = Array(combinedExercises.prefix(5))
+                let totalCompletedSets = combinedExercises.flatMap(\.sets).filter(\.validCompletion).count
+                let totalPlannedSets = combinedExercises.reduce(0) { $0 + $1.sets.count }
+                let restDay = PlanDayStatus.resolve(date: dayDate, state: state, index: planIndex) == .restDay
+                let focus = B184DayFocus.title(combinedExercises.filter { !$0.sets.isEmpty })
+                let ledgerBudget: Double = isFutureDay ? target.targetCaloriesMid : work.todayLedgerBudget
+                var value = TrainingWidgetSnapshot(
+                    date: date,
+                    workoutName: combinedExercises.first?.displayName ?? (isFutureDay ? "暂无训练安排" : "今天还没有训练计划"),
+                    completedSets: totalCompletedSets,
+                    totalSets: totalPlannedSets,
+                    calories: day.calories,
+                    protein: day.protein,
+                    mealCount: day.meals.count,
+                    updatedAt: today,
+                    knownMealCount: day.knownMeals.count,
+                    carbs: day.carbs,
+                    fat: day.fat,
+                    calorieTarget: ledgerBudget,
+                    proteinTarget: target.targetProteinGrams,
+                    carbsTarget: target.targetCarbsGrams,
+                    fatTarget: target.targetFatGrams,
+                    weeklyTrainedDays: weeklyTrained,
+                    weeklyTargetDays: weeklyGoal,
+                    weeklyFlags: weeklyFlags,
+                    streakDays: streak,
+                    exerciseNames: exerciseNames.isEmpty ? nil : exerciseNames,
+                    steps: day.health?.steps.map { Int($0.value.rounded()) },
+                    sleepHours: (day.health?.nightSleep ?? day.health?.sleep)?.value,
+                    cardioMinutes: cardioMins > 0 ? cardioMins : nil,
+                    cardioDistanceKM: cardioDist > 0 ? (cardioDist * 100).rounded() / 100 : nil,
+                    cardioElevationMeters: cardioElev > 0 ? cardioElev : nil,
+                    strengthTotalSets: strengthTotal,
+                    strengthCompletedSets: strengthDone
+                )
+                value.weeklyVolumes = weeklyVolumes
+                value.exerciseDone = shownExercises.isEmpty ? nil : shownExercises.map { $0.sets.filter(\.validCompletion).count }
+                value.exerciseTotal = shownExercises.isEmpty ? nil : shownExercises.map { $0.sets.count }
+                value.focusTitle = focus.isEmpty ? nil : focus
+                value.isRestDay = restDay
+                if isFutureDay { value.exerciseDone = value.exerciseDone.map { $0.map { _ in 0 } } }
+                if isFutureDay {
+                    value.completedSets = 0; value.calories = 0; value.protein = 0
+                    value.carbs = 0; value.fat = 0; value.mealCount = 0; value.knownMealCount = 0
+                }
+                if let previous = old?.snapshots.first(where: { $0.date == date }) {
+                    value.updatedAt = previous.updatedAt
+                    if value != previous { value.updatedAt = today }
+                }
+                return value
+            }
+            guard !Task.isCancelled else { return }
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            guard let data = try? encoder.encode(TrainingWidgetCache(snapshots: snapshots)),
+                  data != shared?.data(forKey: "training.snapshots.v2") else { return }
+            guard !Task.isCancelled else { return }
+            shared?.set(data, forKey: "training.snapshots.v2")
+            if let current = snapshots.first, let legacy = try? encoder.encode(current) {
+                shared?.set(legacy, forKey: "training.snapshot")
+            }
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+    }
+
+    nonisolated private static func isValidMediaID(_ value: String) -> Bool {
         value.range(of: #"^[0-9a-fA-F-]{36}\.jpg$"#, options: .regularExpression) != nil
     }
+    private func validMediaID(_ value: String) -> Bool { Self.isValidMediaID(value) }
 
     private func notePhotoIssue(_ day: String, _ meal: Meal, _ detail: String) {
         let issue = PhotoSyncIssue(dateKey: day, mealID: meal.id, mealName: meal.name, detail: detail)
@@ -4631,13 +5243,52 @@ final class AppStore: ObservableObject {
     }
     private func clearPhotoIssue(_ day: String, _ meal: Meal) {
         let key = day + "/" + meal.id.uuidString
-        photoSyncIssues.removeAll { $0.id == key }; photoRetryDates.removeValue(forKey: key)
+        photoSyncIssues.removeAll { $0.id == key }; photoRetryDates.removeValue(forKey: key); photoSilentRetries.removeValue(forKey: key)
+    }
+    private func isTransientPhotoError(_ error: Error) -> Bool {
+        if let network = error as? URLError {
+            return [.timedOut, .networkConnectionLost, .notConnectedToInternet,
+                    .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                    .internationalRoamingOff, .dataNotAllowed].contains(network.code)
+        }
+        let text = error.localizedDescription
+        return text.contains("（502）") || text.contains("（503）") || text.contains("（504）") || text.contains("（429）")
+    }
+    private func scheduleSilentMediaRetry(_ account: AccountService, userID: Int, ticket: UUID, after delay: TimeInterval) {
+        mediaRetryTask?.cancel()
+        mediaRetryTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(max(1, delay) * 1_000_000_000)) }
+            catch { return }
+            guard let self, !Task.isCancelled, self.generation == ticket, self.activeAccountID == userID else { return }
+            self.mediaRetryTask = nil
+            if self.mediaSyncTask == nil {
+                self.scheduleMediaSync(account, userID: userID, ticket: ticket)
+            }
+        }
+    }
+    /// 瞬态网络/超时错误先静默退避重传 2 次（3s → 10s），不立即弹出全屏警告横幅；仅真失败或文件损坏才上报。
+    private func handlePhotoTransferFailure(_ account: AccountService, userID: Int, ticket: UUID, day: String, meal: Meal, key: String, error: Error, baseDelay: TimeInterval? = nil) {
+        if isTransientPhotoError(error) {
+            let attempts = (photoSilentRetries[key] ?? 0) + 1
+            photoSilentRetries[key] = attempts
+            if attempts <= 2 {
+                let delay = baseDelay ?? (attempts == 1 ? 3.0 : 10.0)
+                photoRetryDates[key] = Date().addingTimeInterval(delay)
+                let offline = (error as? URLError)?.code == .notConnectedToInternet
+                if !offline {
+                    scheduleSilentMediaRetry(account, userID: userID, ticket: ticket, after: delay + 0.3)
+                }
+                return
+            }
+        }
+        notePhotoIssue(day, meal, AppErrorText.message(error))
     }
     /// BUILD181：返回是否真的排入了重试。同步进行中时不静默丢弃，交由 needsAnotherSync
     /// 在本轮结束后执行，让调用方能给出准确反馈（原来无论是否排上都提示「已安排重试」）。
     @discardableResult
     func retryPhotos() -> Bool {
-        photoRetryDates = [:]; photosNeedDownload = true
+        mediaRetryTask?.cancel(); mediaRetryTask = nil
+        photoRetryDates = [:]; photoSilentRetries = [:]; photosNeedDownload = true
         if syncInProgress {
             needsAnotherSync = true
             autoResyncCount = 0 // 用户主动重试，重置自动重排计数
@@ -4656,7 +5307,7 @@ final class AppStore: ObservableObject {
             state.deletedMediaIDs = Array(Set((state.deletedMediaIDs ?? []) + [remote]))
         }
         guard persist(changedDates: [issue.dateKey]) else { state = old; return false }
-        photoSyncIssues.removeAll { $0.id == issue.id }; photoRetryDates.removeValue(forKey: issue.id)
+        photoSyncIssues.removeAll { $0.id == issue.id }; photoRetryDates.removeValue(forKey: issue.id); photoSilentRetries.removeValue(forKey: issue.id)
         cleanupUnreferencedMealPhotos(); photoChangeID = UUID(); return true
     }
     func replaceBrokenPhoto(_ issue: PhotoSyncIssue, data: Data) async throws {
@@ -4673,10 +5324,11 @@ final class AppStore: ObservableObject {
         state.days[issue.dateKey]?.meals[index].photoFilename = name; state.days[issue.dateKey]?.meals[index].photoRemoteID = nil
         if let remote, !state.days.values.contains(where: { $0.meals.contains(where: { $0.photoRemoteID == remote }) }) { state.deletedMediaIDs = Array(Set((state.deletedMediaIDs ?? []) + [remote])) }
         guard persist(changedDates: [issue.dateKey]) else { state = old; try? FileManager.default.removeItem(at: file); throw CloudSyncError.message(takeMessage()) }
-        photoSyncIssues.removeAll { $0.id == issue.id }; photoRetryDates.removeValue(forKey: issue.id)
+        photoSyncIssues.removeAll { $0.id == issue.id }; photoRetryDates.removeValue(forKey: issue.id); photoSilentRetries.removeValue(forKey: issue.id)
         cleanupUnreferencedMealPhotos(); photoChangeID = UUID()
     }
-    private func uploadPendingPhotos(_ account: AccountService, userID: Int, ticket: UUID) async throws {
+    private func uploadPendingPhotos(_ account: AccountService, userID: Int, ticket: UUID) async throws -> Int {
+        var uploadedCount = 0
         let photos = state.days.flatMap { date, log in log.meals.map { (date, $0) } }
         for (day, meal) in photos {
             try checkContext(ticket, userID)
@@ -4688,31 +5340,35 @@ final class AppStore: ObservableObject {
                 guard photo.count <= 4 * 1024 * 1024, photo.starts(with: [0xff,0xd8,0xff]), RecordPhoto.isValidJPEG(photo) else { throw CloudSyncError.message("照片过大或损坏，请重新选图；选择后会自动压缩。") }
                 let response = try await account.cloudRequest(path: "/me/media/\(filename.lowercased())", method: "PUT", body: photo, contentType: "image/jpeg", expectedUserID: userID)
                 try checkContext(ticket, userID)
-                if response.statusCode == 429 { notePhotoIssue(day, meal, "照片上传较密集，稍后重试；文字记录会继续同步。"); return }
+                if response.statusCode == 429 {
+                    handlePhotoTransferFailure(account, userID: userID, ticket: ticket, day: day, meal: meal, key: key, error: CloudSyncError.message("照片上传较密集，稍后重试；文字记录会继续同步。（429）"), baseDelay: 8.0)
+                    return uploadedCount
+                }
                 guard response.statusCode == 200 else { throw cloudError(response) }
                 if let index = state.days[day]?.meals.firstIndex(where: { $0.id == meal.id }), state.days[day]?.meals[index].photoFilename == filename, state.days[day]?.meals[index].photoRemoteID == nil {
                     let previous = state
                     state.days[day]?.meals[index].photoRemoteID = filename.lowercased()
-                    do { try appendJournal(changedDates: [day]); dirty = true }
-                    catch { state = previous; throw error }
-                    clearPhotoIssue(day, meal)
-                    // BUILD181：同步更新 cloudBase 里对应的 photoRemoteID，避免下一次 cloudMatches
-                    // 把「本机已上传」误判成待同步；同时刷新照片 UI（原来只有下载路径更新了它，
-                    // 上传成功页不刷新，看起来像「刷新没反应」）。
-                    if var base = cloudBase, var baseDay = base.days[day],
-                       let baseIndex = baseDay.meals.firstIndex(where: { $0.id == meal.id }) {
-                        baseDay.meals[baseIndex].photoRemoteID = filename.lowercased()
-                        base.days[day] = baseDay
-                        cloudBase = base
+                    do {
+                        try appendJournal(changedDates: [day])
+                        localEditRevision = UUID()
+                        dirty = true
+                        uploadedCount += 1
+                    } catch {
+                        state = previous; throw error
                     }
+                    clearPhotoIssue(day, meal)
+                    // BUILD219：不再伪造修改 cloudBase（cloudBase 必须反映云端真实状态），
+                    // 让随后的补同步正常 diff 并把 photoRemoteID 持久化到云端餐食记录。
                     photoChangeID = UUID()
                 }
             } catch is CancellationError { throw CancellationError() }
               catch {
-                  try checkContext(ticket, userID); notePhotoIssue(day, meal, AppErrorText.message(error))
-                  if let network = error as? URLError, [.notConnectedToInternet, .networkConnectionLost, .timedOut].contains(network.code) { return }
+                  try checkContext(ticket, userID)
+                  handlePhotoTransferFailure(account, userID: userID, ticket: ticket, day: day, meal: meal, key: key, error: error)
+                  if let network = error as? URLError, [.notConnectedToInternet, .networkConnectionLost, .timedOut].contains(network.code) { return uploadedCount }
               }
         }
+        return uploadedCount
     }
     private func downloadMissingPhotos(_ account: AccountService, userID: Int, ticket: UUID) async throws {
         try prepareMediaDirectory()
@@ -4733,7 +5389,8 @@ final class AppStore: ObservableObject {
                 clearPhotoIssue(day, meal); photoChangeID = UUID()
             } catch is CancellationError { throw CancellationError() }
               catch {
-                  try checkContext(ticket, userID); notePhotoIssue(day, meal, AppErrorText.message(error))
+                  try checkContext(ticket, userID)
+                  handlePhotoTransferFailure(account, userID: userID, ticket: ticket, day: day, meal: meal, key: key, error: error)
                   if let network = error as? URLError, [.notConnectedToInternet, .networkConnectionLost, .timedOut].contains(network.code) { return }
               }
         }
@@ -4776,7 +5433,7 @@ final class AppStore: ObservableObject {
         guard let owner = activeAccountID, canSave else { return }
         let store = DomainCommandStore(pending: pendingDomainCommands, confirmedFinishSessions: confirmedFinishSessions.sorted())
         guard let data = try? JSONEncoder().encode(store) else { return }
-        do { try data.write(to: domainCommandFileURL, options: [.atomic, .completeFileProtection]) }
+        do { try data.write(to: domainCommandFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
         catch { message = "有一笔操作尚未可靠入队，请保持 App 打开重试。" }
     }
 
@@ -4962,6 +5619,9 @@ final class AppStore: ObservableObject {
             try JSONEncoder().encode(state).write(to: backup, options: [.atomic, .completeFileProtection])
             let previous = state
             state.days[date] = remote.savedState().days[date]
+            if let diet = DietDay218.merged([previous.days[date]?.diet218, state.days[date]?.diet218], key: date) {
+                state.days[date, default: DayLog()].diet218 = diet
+            }
             guard persist(changedDates: [date]) else { state = previous; return }
             pendingDomainCommands.removeAll { $0.owner == owner && $0.payload["date"]?.string == date }
             persistDomainCommands(); message = "已采用云端记录，本机冲突内容保留在恢复备份中。"; scheduleCloudSync()
@@ -5005,8 +5665,32 @@ final class AppStore: ObservableObject {
         guard domainDirectRecordsEnabled, let owner = activeAccountID, accountService?.isPreviewAccount == false else { return }
         let intent = "meal/create/" + meal.id.uuidString.lowercased()
         let identity = DomainCommands.identity(owner: owner, intent: intent)
-        var item: [String: JSONValue] = ["entry_id": .string(meal.id.uuidString.lowercased()), "name": .string(meal.name), "category": .string(meal.category), "calories": .number(meal.calories), "protein": .number(meal.protein), "carbs": .number(meal.carbs), "fat": .number(meal.fat), "estimated": .bool(meal.estimated ?? false)]
+        var item: [String: JSONValue] = [
+            "entry_id": .string(meal.id.uuidString.lowercased()),
+            "name": .string(meal.name),
+            "category": .string(meal.category),
+            "calories": .number(meal.calories),
+            "protein": .number(meal.protein),
+            "carbs": .number(meal.carbs),
+            "fat": .number(meal.fat),
+            "estimated": .bool(meal.estimated ?? false),
+            "nutritionKnown": .bool(meal.hasNutrition)
+        ]
         if let source = meal.sourceAIJobID { item["sourceAIJobID"] = .string(source) }
+        if let portion = meal.portion, !portion.isEmpty { item["portion"] = .string(portion) }
+        if let confidence = meal.recognitionConfidence { item["confidence"] = .number(confidence) }
+        if let requiresReview = meal.requiresReview { item["requiresReview"] = .bool(requiresReview) }
+        if let sources = meal.nutritionSources, !sources.isEmpty { item["nutritionSources"] = .array(sources.map { .string($0) }) }
+        if let notes = meal.estimateNotes, !notes.isEmpty { item["estimateNotes"] = .array(notes.map { .string($0) }) }
+        if let fraction = meal.consumedFraction { item["consumedFraction"] = .number(fraction) }
+        if let loggedAt = meal.loggedAt { item["loggedAt"] = .number(loggedAt.timeIntervalSinceReferenceDate) }
+        if let eatenAt = meal.eatenAt218 { item["eatenAt218"] = .number(eatenAt.timeIntervalSinceReferenceDate) }
+        if let eatenMin = meal.eatenMinute218 { item["eatenMinute218"] = .number(Double(eatenMin)) }
+        if let photo = meal.photoFilename, !photo.isEmpty { item["photoFilename"] = .string(photo) }
+        if let remote = meal.photoRemoteID, !remote.isEmpty { item["photoRemoteID"] = .string(remote) }
+        if let components = meal.components, !components.isEmpty, let encoded = try? JSONValue.encode(components) {
+            item["components"] = encoded
+        }
         enqueueDomainCommand(PendingDomainCommand(commandID: identity.command, type: DomainCommandType.mealCreateDirect, payload: ["date": .string(ClubDates.key(date)), "meals": .array([.object(item)]), "idempotency_key": .string(identity.key)], intent: intent, owner: owner, attempts: 0, createdAt: Date()))
     }
     private func enqueueSetRecord(_ set: TrainingSet, exerciseID: UUID, date: Date, original: TrainingSet, correcting: Bool) {
@@ -5373,6 +6057,22 @@ extension AppStore {
     }
 
     @discardableResult
+    func setWorkoutTitle(_ rawTitle: String, on date: Date) -> Bool {
+        let trimmed = String(rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+        let nextTitle: String? = trimmed.isEmpty ? nil : trimmed
+        return mutate(date) { day in
+            day.workoutTitle = nextTitle
+            if var sessions = day.workoutSessions, !sessions.isEmpty {
+                let targetID = day.activeWorkoutSessionID ?? sessions.first(where: { $0.cancelledAt == nil })?.id
+                if let targetID, let idx = sessions.firstIndex(where: { $0.id == targetID }) {
+                    sessions[idx].customTitle = nextTitle
+                    day.workoutSessions = sessions
+                }
+            }
+        }
+    }
+
+    @discardableResult
     func deleteWorkoutSession(_ id: UUID, on date: Date) -> Bool {
         let key = ClubDates.key(date)
         var probed = log(for: date)
@@ -5381,6 +6081,7 @@ extension AppStore {
             message = "这次训练已变化，请重新打开。"; return false
         }
         let snapshot = state.days[key] ?? DayLog()
+        let deletedImportedHealthID = probed.workoutSessions?.first(where: { $0.id == id })?.importedHealthWorkoutID
         let exerciseIDs = probed.exercises.filter { $0.workoutSessionID == id }.map(\.id.uuidString)
         let runTrackIDs = probed.exercises.filter { $0.workoutSessionID == id }.flatMap(\.sets).compactMap(\.runTrackID)
         let removingActive = ActiveWorkoutRules.snapshot(state: state)?.sessionID == id
@@ -5407,6 +6108,9 @@ extension AppStore {
             }
         }
         guard saved else { return false }
+        if let deletedImportedHealthID {
+            BojiExternalWorkouts.markDismissedFromAutoImport(deletedImportedHealthID)
+        }
         for tid in runTrackIDs { BojiRunTrackStore.shared.deleteRecord(id: tid) }
         if removingActive { TrainingActivityService.shared.end() }
         // BUILD188 #2：删除前已经二次确认过，不再提供撤销（原来的撤销胶囊压在卡片按钮上，容易误触）。
@@ -5421,6 +6125,7 @@ extension AppStore {
         var probed = log(for: date)
         WorkoutSessions.initialize(&probed)
         let snapshot = state.days[key] ?? DayLog()
+        let deletedImportedHealthIDs = (probed.workoutSessions ?? []).compactMap(\.importedHealthWorkoutID)
         let exerciseIDs = probed.exercises.map(\.id.uuidString)
         let runTrackIDs = probed.exercises.flatMap(\.sets).compactMap(\.runTrackID)
         let sessionIDs = (probed.workoutSessions ?? []).map { $0.id.uuidString.lowercased() }
@@ -5442,6 +6147,9 @@ extension AppStore {
             day.trainingClearedAt = Date()
         }
         guard saved else { return false }
+        for extID in deletedImportedHealthIDs {
+            BojiExternalWorkouts.markDismissedFromAutoImport(extID)
+        }
         for tid in runTrackIDs { BojiRunTrackStore.shared.deleteRecord(id: tid) }
         if removingActive { TrainingActivityService.shared.end() }
         // BUILD188 #2：删除前已经二次确认过，不再提供撤销。
@@ -5892,6 +6600,12 @@ extension AppStore {
         guard currentDate == destination || (state.days[destination]?.meals.count ?? 0) < 50 else { message = "这一天已有 50 餐，请选择正确日期后再处理。"; return false }
         let previous = state
         var resolved = meal; resolved.placementConflictDates = nil; resolved.placementConfirmedAt = Date()
+        if let minute = resolved.eatenMinute218, currentDate != destination {
+            guard let time = DietClock218.time(minute, on: date), time <= Date() else {
+                message = "目标日期的用餐时间尚未到达，请先修改时间。"; return false
+            }
+            resolved.eatenAt218 = time
+        }
         state.days[currentDate]?.meals.removeAll { $0.id == id }
         var day = state.days[destination] ?? DayLog()
         day.meals.append(resolved); day.mealCompletion = nil
@@ -5916,10 +6630,16 @@ extension AppStore {
         // 1) 源日可移动；默认只允许未来，日历内单日调整允许今天尚未开始的安排。
         for (source, _) in moves {
             guard let date = ClubDates.date(fromKey: source),
-                  allowTodaySource ? ClubDates.key(date) >= ClubDates.key(Date()) : ClubDates.isFuture(date) else {
+                  (allowTodaySource ? (ClubDates.key(date) >= ClubDates.key(Date()) || (reason == "resume_missed" && source == moves.first?.0 && moves.first?.1 == ClubDates.key(Date()))) : ClubDates.isFuture(date)) else {
                 message = "只能顺延尚未开始的未来安排。"; return false
             }
             let day = state.days[source] ?? DayLog()
+            if reason == "resume_missed" {
+                guard !PlanAdoptionRules.isProtected(day), day.movedFromDate == nil, day.plannedMoveDestination == nil,
+                      day.exercises.allSatisfy({ $0.planID != nil && !$0.sets.contains(where: { $0.actualEntered == true }) }) else {
+                    message = "原训练已变化，请重新查看。"; return false
+                }
+            }
             guard !day.exercises.isEmpty, !WorkoutEditing.isProtected(day), !day.hasUnconfirmedTraining else {
                 message = "所选范围包含已开始或未确认的训练，请缩小范围后重试。"; return false
             }
@@ -5977,6 +6697,7 @@ extension AppStore {
             // 源日转恢复，不残留另一份待练。周期标记保留，下一步统一重算。
             sourceDay.exercises = []
             WorkoutSessions.synchronize(&sourceDay)
+            WorkoutSessions.pruneEmptyUnstarted(&sourceDay)
             sourceDay.plannedMoveDestination = target
             deletedIDs += oldIDs
             state.days[source] = sourceDay
@@ -6150,10 +6871,11 @@ extension AppStore {
             let ownedIDs = (clearsFuture && isFutureOrToday && !isProtected)
                 ? exercises(in: day, ownedBy: plan, expected: planExpected).map { $0.id.uuidString }
                 : []
+            let cycleOwner = day.planCycle?.sourceJobID
             let shouldClearCycle = clearsFuture && isFutureOrToday && !isProtected && (
-                day.planCycle?.sourceJobID == id
+                cycleOwner == id
                 || (id.hasPrefix("legacy-plan-") && day.planCycle?.start == plan.version.start)
-                || (day.planCycle != nil && (day.planCycle?.sourceJobID == nil || planDateSet.contains(key)))
+                || (day.planCycle != nil && cycleOwner == nil && planDateSet.contains(key))
             )
             if action == "deleted", !ownedIDs.isEmpty || shouldClearCycle {
                 let endEvent = PlanLifecycleAction(
@@ -6178,12 +6900,14 @@ extension AppStore {
             if clearsFuture && isFutureOrToday && !isProtected {
                 PlanManagementRules.reconcile(&day)
                 removedExerciseIDs.append(contentsOf: ownedIDs)
-                if day.exercises.isEmpty {
+                if day.exercises.isEmpty && (!ownedIDs.isEmpty || shouldClearCycle) {
                     if shouldClearCycle { day.planCycle = nil }
                     day.plannedMoveDestination = nil
                     day.movedFromDate = nil
                     day.workoutSavedAt = nil
                     day.trainingClearedAt = Date()
+                    // BUILD216 #4：彻底清理未开始的空壳场次，避免结束后空日被后续排期误判为忙碌。
+                    WorkoutSessions.pruneEmptyUnstarted(&day)
                     if day.workoutSessions?.isEmpty == false {
                         WorkoutSessions.synchronize(&day)
                     }
@@ -6267,22 +6991,67 @@ extension AppStore {
     /// 动作的 planID 就是这个版本的 id，所以进度、结束、修改都和 AI / 自建计划一样。
     /// （来源标签按 planPattern == "square" 显示为「计划广场」。）
     @discardableResult
-    func recordSquarePlan195(versionID: String, title: String, start: Date, weeks: Int, notes: String?) -> Bool {
+    func recordSquarePlan195(versionID: String, title: String, start: Date, weeks: Int, notes: String?, schedule215: BojiPlanApplier190.Schedule215? = nil, entries215: [String:[Exercise]] = [:]) -> Bool {
         let previous = state
+        var touched215 = Set<String>()
+        var replacedExerciseIDs: [String] = []
+        if let draft = schedule215 {
+            guard canSave else { message = "当前账号暂不可写入日历，请先检查登录或会员状态。"; return false }
+            guard editingAccountID != nil else { message = "账号状态尚未就绪，请稍后重试。"; return false }
+            guard !entries215.isEmpty else { message = "排期预览中没有可写入的训练日。"; return false }
+            touched215 = draft.remove.union(entries215.keys)
+            for key in touched215 {
+                var log = state.days[key] ?? DayLog()
+                // BUILD216 #4：允许覆盖空壳场次，但绝不覆盖已开始/已保存/有真实训练记录的日期。
+                guard !PlanAdoptionRules.isProtected(log),
+                      !WorkoutSessions.hasLiveSession(log) || draft.remove.contains(key),
+                      draft.remove.contains(key) || log.exercises.isEmpty else {
+                    state = previous
+                    message = "\(key) 的安排刚发生变化，请重新打开加入确认。"
+                    return false
+                }
+                if !log.exercises.isEmpty {
+                    // BUILD216 #4：写入删除墓碑，杜绝云同步合并时把被替换的旧计划动作复活回来。
+                    replacedExerciseIDs.append(contentsOf: log.exercises.map { $0.id.uuidString })
+                }
+                let nextExercises = entries215[key] ?? []
+                log.exercises = nextExercises
+                log.planCycle = nil
+                log.plannedMoveDestination = nil
+                log.movedFromDate = nil
+                log.workoutSavedAt = nil
+                if nextExercises.isEmpty {
+                    log.trainingClearedAt = Date()
+                    WorkoutSessions.pruneEmptyUnstarted(&log)
+                } else {
+                    log.trainingClearedAt = nil
+                    WorkoutSessions.pruneEmptyUnstarted(&log)
+                }
+                state.days[key] = log
+            }
+            if !replacedExerciseIDs.isEmpty {
+                state.deletedExerciseIDs = Array(Set((state.deletedExerciseIDs ?? []) + replacedExerciseIDs)).sorted()
+            }
+        }
         let calendar = ClubDates.calendar
         let firstDate = calendar.startOfDay(for: start)
-        let totalDays = max(7, min(84, max(1, weeks) * 7))
+        let totalDays = schedule215?.rows.count ?? max(7, min(84, max(1, weeks) * 7))
         let allScopeDates: [String] = (0..<totalDays).compactMap { offset in
             calendar.date(byAdding: .day, value: offset, to: firstDate).map(ClubDates.key)
         }
         let first = allScopeDates.first ?? ClubDates.key(firstDate)
         let sessions = allScopeDates.compactMap { key -> AIPlanSession? in
+            if schedule215 != nil && entries215[key] == nil { return nil }
             let owned = (state.days[key]?.exercises ?? []).filter { $0.planID == versionID }
             return owned.isEmpty ? nil : AIPlanSession(date: key, label: "训练", exercises: ClubPlanChangeRules.snapshot(owned))
         }
-        guard !sessions.isEmpty else { return false }
+        guard !sessions.isEmpty else {
+            state = previous
+            message = "计划里没有可写入的训练安排。"
+            return false
+        }
         // 同一份广场计划重新加入：拿掉旧的版本记录，只留这一次的。
-        var changed = Set<String>()
+        var changed = touched215
         for (key, day) in state.days where (day.planVersions ?? []).contains(where: { $0.id == versionID }) {
             var copy = day
             copy.planVersions = (copy.planVersions ?? []).filter { $0.id != versionID }
@@ -6295,6 +7064,7 @@ extension AppStore {
             guard let date = calendar.date(byAdding: .day, value: offset, to: firstDate) else { continue }
             let key = ClubDates.key(date)
             var dayLog = state.days[key] ?? DayLog()
+            if schedule215?.rows.indices.contains(offset) == true, schedule215?.rows[offset].busy == true { continue }
             if PlanAdoptionRules.isProtected(dayLog) && !trainingKeySet.contains(key) { continue }
             let weekOffset = (offset / 7) * 7
             let weekStart = calendar.date(byAdding: .day, value: weekOffset, to: firstDate) ?? firstDate
@@ -6322,15 +7092,17 @@ extension AppStore {
         changed.insert(first)
         if persist(changedDates: changed.sorted()) { return true }
         state = previous
+        if message == nil { message = "本机保存未成功，请检查可用存储空间后重试。" }
         return false
     }
 
-    /// BUILD195 #3：同一时间只有一个进行中的计划。加入新计划并选择「从这天起替换」时，
-    /// 把其它进行中的计划从这天起结束（已经练过的保留）。
+    /// BUILD195 #3 + BUILD216 #4：同一时间只有一个进行中的计划。加入新计划并选择「从这天起替换」时，
+    /// 把其它进行中的计划全部结束（已练过的记录完整保留，即使剩余只有休息日也会收尾，不再遗留双活跃计划）。
     func endOtherPlans195(except keepID: String) {
         let today = ClubDates.key(Date())
         for plan in managedPlans where plan.id != keepID && !planIsEnded(plan.id) && !planIsArchived(plan.id) {
-            guard plan.dates.contains(where: { $0 >= today }), !cancellableDates(for: plan).isEmpty else { continue }
+            let hasFutureScope = plan.dates.contains(where: { $0 >= today }) || !cancellableDates(for: plan).isEmpty
+            guard hasFutureScope else { continue }
             _ = managePlan(plan.id, action: "ended")
         }
     }
@@ -6436,12 +7208,16 @@ extension DayLog {
 
         let seconds = max(1, result.elapsedSeconds)
         let distance = max(0, result.distanceKM)
-        let detail = CardioSessionDetail(
+        var detail = CardioSessionDetail(
             machine: machine, elapsedSeconds: seconds, distanceKM: distance, elevationGainMeters: 0,
             floors: 0, avgSpeedKMH: distance * 3600 / Double(seconds), avgInclinePercent: 0,
             estimatedCalories: max(0, result.energyKcal), avgHeartRate: result.averageHeartRate,
             caloriesMeasuredByWatch: result.energyKcal > 0
         )
+        // BUILD213 #4：手机有氧页在「手表主导」时调过的坡度 / 速度和按它们算出的爬升、距离并进同一条记录。
+        if let overlay = BojiWatchCardioOverlayStore.overlay(for: result.id) ?? BojiWatchCardioOverlayStore.overlay(for: result.sessionID) {
+            detail = overlay.applied(to: detail)
+        }
         let pauses = (result.pauseIntervals ?? []).compactMap { interval -> WorkoutPauseInterval? in
             let start = max(result.startedAt, interval.start)
             let stop = min(end, interval.end)
@@ -6471,5 +7247,278 @@ extension DayLog {
         if activeWorkoutSessionID == nil { activeWorkoutSessionID = result.id }
         WorkoutSessions.restoreActiveFields(&self)
         return true
+    }
+}
+
+
+// MARK: - BUILD214：补记、标为没练
+
+/// 补记页里勾选的一组（重量统一按 kg 存）。
+struct BojiBackfillSetInput: Equatable {
+    let exerciseID: UUID
+    let setID: UUID
+    var done: Bool
+    var weightKG: Double
+    var reps: Int
+    var seconds: Int?
+}
+
+extension AppStore {
+    /// 过去某天有安排但没练：标为没练 / 撤销。只改一个标记，不删安排，之后仍可补记。
+    @discardableResult
+    func setMissedMark(_ marked: Bool, on date: Date) -> Bool {
+        guard ClubDates.key(date) < ClubDates.key(Date()) else { return false }
+        return mutate(date) { $0.missedMarkedAt = marked ? Date() : nil }
+    }
+
+    /// 这一天当前这场是不是补记的。
+    func isBackfilledSession(on date: Date, sessionID: UUID? = nil) -> Bool {
+        let day = log(for: date)
+        guard let id = sessionID ?? day.activeWorkoutSessionID else { return false }
+        return day.workoutSessions?.first(where: { $0.id == id })?.backfilledAt != nil
+    }
+
+    /// BUILD217：整个草稿先在副本上校验，唯一一次落盘成功后再通知同步层。
+    func saveBackfill(_ inputs: [BojiBackfillSetInput], exercises: [Exercise],
+                      baseline: DayLog, owner: Int, separate: Bool,
+                      on date: Date, start: Date, minutes: Int) -> Bool {
+        guard editingAccountID == owner, canSave else { message = "账号已切换或暂时无法保存。"; return false }
+        let original = log(for: date)
+        guard BackfillTransaction.matches(baseline, original) else {
+            message = "当天训练已经变化，请重新打开补记，已有记录未改动。"; return false
+        }
+        guard requireMemberWrite(.startWorkout, retry: {}) else { return false }
+        if separate && !requireMemberWrite(.addWorkout, retry: {}) { return false }
+        if exercises.contains(where: { ex in !original.exercises.contains { $0.id == ex.id } }),
+           !requireMemberWrite(.addToPlan, retry: {}) { return false }
+        do {
+            let result = try BackfillTransaction.prepare(original: original, exercises: exercises,
+                inputs: inputs, separate: separate, date: date, start: start, minutes: minutes)
+            guard mutate(date, edit: { $0 = result.day }) else { return false }
+            for change in result.changes {
+                enqueueSetRecord(change.new, exerciseID: change.exercise, date: date,
+                                 original: change.old, correcting: false)
+            }
+            enqueueTrainingFinishIfNeeded(for: date, now: result.end)
+            return true
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+    }
+}
+
+enum BackfillTransaction {
+    struct Failure: LocalizedError {
+        let reason: String
+        var errorDescription: String? { reason }
+    }
+    struct Result {
+        let day: DayLog
+        let end: Date
+        let changes: [(exercise: UUID, old: TrainingSet, new: TrainingSet)]
+    }
+
+    static func matches(_ before: DayLog, _ current: DayLog) -> Bool {
+        // 饮食或体重同步不应使训练草稿失效。提交从最新的整日记录开始。
+        before.activeWorkoutSessionID == current.activeWorkoutSessionID &&
+        before.workoutSavedAt == current.workoutSavedAt &&
+        before.workoutStartedAt == current.workoutStartedAt &&
+        before.workoutEndedAt == current.workoutEndedAt &&
+        before.trainingClearedAt == current.trainingClearedAt &&
+        before.missedMarkedAt == current.missedMarkedAt &&
+        before.plannedMoveDestination == current.plannedMoveDestination &&
+        before._schedule_version == current._schedule_version &&
+        (try? CloudMerge.same(before.workoutSessions, current.workoutSessions)) == true &&
+        (try? CloudMerge.same(before.exercises, current.exercises)) == true
+    }
+
+    static func needsNewSession(_ day: DayLog, requested: Bool) -> Bool {
+        let sessions = day.workoutSessions ?? []
+        if sessions.isEmpty { return day.workoutSavedAt != nil || (requested && !day.exercises.isEmpty) }
+        guard let active = sessions.first(where: { $0.id == day.activeWorkoutSessionID && $0.cancelledAt == nil })
+        else { return true }
+        return requested || active.savedAt != nil || day.workoutSavedAt != nil
+    }
+
+    static func prepare(original: DayLog, exercises: [Exercise], inputs: [BojiBackfillSetInput],
+                        separate: Bool, date: Date, start: Date, minutes: Int, now: Date = Date()) throws -> Result {
+        let calendar = ClubDates.calendar
+        let floor = calendar.startOfDay(for: date)
+        guard floor < calendar.startOfDay(for: now),
+              let next = calendar.date(byAdding: .day, value: 1, to: floor) else {
+            throw Failure(reason: "只能补记过去日期。")
+        }
+        let doneCount = inputs.filter(\.done).count
+        guard doneCount > 0 else { throw Failure(reason: "至少勾选一组实际做过的训练。") }
+        guard !original.hasUnconfirmedTraining,
+              !(original.workoutStartedAt != nil && original.workoutSavedAt == nil && !original.trainingLog.exercises.isEmpty),
+              !(original.workoutSessions ?? []).contains(where: { $0.cancelledAt == nil && $0.startedAt != nil && $0.savedAt == nil }) else {
+            throw Failure(reason: "请先完成或确认当天的训练。")
+        }
+        guard separate == needsNewSession(original, requested: separate) else {
+            throw Failure(reason: "已有记录需要另开一场补记。")
+        }
+        var day = original
+        WorkoutSessions.initialize(&day)
+        if separate {
+            guard (day.workoutSessions?.count ?? 0) < 8 else { throw Failure(reason: "一天最多记录 8 场训练。") }
+            let id = UUID()
+            day.workoutSessions?.append(WorkoutSession(id: id))
+            day.activeWorkoutSessionID = id
+            day.linkedDeviceWorkoutID = nil
+        }
+        guard let session = day.activeWorkoutSessionID,
+              let index = day.workoutSessions?.firstIndex(where: { $0.id == session && $0.cancelledAt == nil && $0.savedAt == nil }) else {
+            throw Failure(reason: "训练场次已变化，请重新打开补记。")
+        }
+        let previous = separate ? [] : original.trainingLog.exercises
+        let oldIDs = Set(previous.map(\.id))
+        let allIDs = Set(original.exercises.map(\.id))
+        let ids = Set(exercises.map(\.id))
+        let setIDs = exercises.flatMap { $0.sets.map(\.id) }
+        guard ids.count == exercises.count, ids.intersection(allIDs) == oldIDs,
+              Set(setIDs).count == setIDs.count, setIDs.count == inputs.count,
+              Set(inputs.map(\.setID)) == Set(setIDs),
+              original.exercises.count - previous.count + exercises.count <= 30 else {
+            throw Failure(reason: "请检查重复或缺失的动作和组，一天最多 30 个动作。")
+        }
+        let table = Dictionary(uniqueKeysWithValues: inputs.map { ($0.setID, $0) })
+        let limit = next.addingTimeInterval(-60)
+        let begin = min(max(start, floor), limit.addingTimeInterval(-60))
+        let end = min(begin.addingTimeInterval(TimeInterval(max(1, min(720, minutes)) * 60)), limit)
+        let step = end.timeIntervalSince(begin) / Double(doneCount + 1)
+        var changes: [(exercise: UUID, old: TrainingSet, new: TrainingSet)] = []
+        var order = 0
+        for var exercise in exercises {
+            if let old = previous.first(where: { $0.id == exercise.id }),
+               !exercise.sets.map(\.id).starts(with: old.sets.map(\.id)) {
+                throw Failure(reason: "原训练组已变化，请重新打开补记。")
+            }
+            guard exercise.sets.count <= 50 else { throw Failure(reason: "每个动作最多 50 组。") }
+            exercise.workoutSessionID = session
+            if !oldIDs.contains(exercise.id), exercise.origin == nil {
+                exercise.origin = exercise.planID?.hasPrefix("pack-") == true ? .pack : .adhoc
+            }
+            for j in exercise.sets.indices {
+                let old = exercise.sets[j]
+                guard let input = table[old.id], input.exerciseID == exercise.id else {
+                    throw Failure(reason: "动作与训练组不匹配。")
+                }
+                var set = old
+                if input.done {
+                    order += 1
+                    if old.durationSeconds != nil {
+                        guard let seconds = input.seconds, seconds > 0 else { throw Failure(reason: "请填写有效时长。") }
+                        set.durationSeconds = seconds
+                        set.reps = 0
+                    } else {
+                        guard input.reps > 0 else { throw Failure(reason: "请填写有效次数。") }
+                        set.reps = input.reps
+                        set.weight = input.weightKG
+                        if set.isSplitSides {
+                            set.leftWeight = input.weightKG; set.rightWeight = input.weightKG
+                            set.leftReps = input.reps; set.rightReps = input.reps
+                            set.leftCompleted = true; set.rightCompleted = true
+                        }
+                    }
+                    set.completed = true
+                    set.actualEntered = true
+                    set.completedAt = begin.addingTimeInterval(step * Double(order))
+                } else if set.completed {
+                    set.completed = false
+                    set.completedAt = nil
+                    set.activeWorkSeconds = nil
+                    set.actualRestSeconds = nil
+                }
+                guard RecordLimits.valid(set), set.validCompletion == input.done else {
+                    throw Failure(reason: "训练数值超出记录范围，请检查重量、次数或时长。")
+                }
+                if set != old { changes.append((exercise.id, old, set)) }
+                exercise.sets[j] = set
+            }
+            if let i = day.exercises.firstIndex(where: { $0.id == exercise.id }) {
+                day.exercises[i] = exercise
+            } else { day.exercises.append(exercise) }
+        }
+        day.workoutStartedAt = begin
+        day.workoutEndedAt = end
+        day.workoutSavedAt = end
+        day.workoutSessions?[index].pauseIntervals = nil
+        day.workoutSessions?[index].backfilledAt = now
+        day.trainingClearedAt = nil
+        day.missedMarkedAt = nil
+        WorkoutSessions.synchronize(&day)
+        guard day.activeWorkoutSessionID == session, day.workoutSavedAt != nil,
+              day.trainingLog.completedSets == doneCount else {
+            throw Failure(reason: "场次校验未通过，原记录已保留。")
+        }
+        return Result(day: day, end: end, changes: changes)
+    }
+}
+
+extension AppStore {
+    /// 先在局部副本变更，再由原有日志、备份及云同步链路一次提交。
+    private func updateDiet218(_ date: Date, owner: Int, edit: (inout DietDay218) -> Bool) -> Bool {
+        guard editingAccountID == owner, canSave, !ClubDates.isFuture(date) else {
+            message = "账号或日期已变化，未保存。"; return false
+        }
+        guard requireMemberWrite(.logMeal, retry: {}) else { return false }
+        let key = ClubDates.key(date)
+        var data = state.days[key]?.diet218 ?? DietDay218()
+        guard edit(&data), data.valid(key) else { message = "这条记录已变化或时间无效，请重新核对。"; return false }
+        data.entries.sort { $0.id.uuidString < $1.id.uuidString }
+        let previous = state
+        state.days[key, default: DayLog()].diet218 = data
+        guard persist(changedDates: [key]) else { state = previous; return false }
+        WaterHealth218.shared.refresh(self)
+        return true
+    }
+    func recordWater218(_ entry: Water218, on date: Date, owner: Int, replacing before: Water218? = nil) -> Bool {
+        guard entry.deleted || (entry.time <= Date() && ClubDates.calendar.isDate(entry.time, inSameDayAs: date)) else {
+            message = "请核对饮水时间，不能记录将来的时间。"; return false
+        }
+        return updateDiet218(date, owner: owner) { data in
+            if let index = data.entries.firstIndex(where: { $0.id == entry.id }) {
+                guard let before, data.entries[index] == before, !before.deleted else { return false }
+                var changed = entry
+                changed.updated = max(Date(), before.updated.addingTimeInterval(0.001))
+                changed.revision = UUID()
+                data.entries[index] = changed
+            } else {
+                guard before == nil, !entry.deleted else { return false }
+                data.entries.append(entry)
+            }
+            return true
+        }
+    }
+    func saveDietPlan218(_ proposed: DietPlan218, owner: Int, original: UUID?, day: String) -> Bool {
+        let now = Date()
+        let previous = state.days.filter { $0.key <= day && $0.value.diet218?.plan != nil }.max { $0.key < $1.key }?.value.diet218?.plan
+        guard proposed.valid, day == ClubDates.key(now), previous?.revision == original else {
+            message = "日期或计划已变化，或起止时间相同，请重新核对。"; return false
+        }
+        let saved = updateDiet218(now, owner: owner) { data in
+            var plan = proposed
+            plan.updated = max(now, (previous?.updated ?? .distantPast).addingTimeInterval(0.001))
+            plan.revision = UUID()
+            plan.zone = TimeZone.current.identifier
+            data.plan = plan
+            return true
+        }
+        return saved
+    }
+    /// 方案 A：在快捷饮水菜单选择新杯量时，同步记住为默认快捷杯量，保留全部其他计划与提醒设置不变。
+    @discardableResult
+    func updateDefaultWaterCup218(_ ml: Int, owner: Int) -> Bool {
+        guard (1...9999).contains(ml) else { return false }
+        let today = ClubDates.key(Date())
+        let latest = state.days
+            .filter { $0.key <= today && $0.value.diet218?.plan != nil }
+            .max { $0.key < $1.key }?.value.diet218?.plan
+        var draft = (latest?.valid == true ? latest : nil) ?? DietPlan218()
+        if draft.cup == ml { return true }
+        draft.cup = ml
+        return saveDietPlan218(draft, owner: owner, original: latest?.revision, day: today)
     }
 }

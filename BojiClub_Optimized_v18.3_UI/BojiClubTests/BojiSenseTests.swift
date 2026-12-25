@@ -509,7 +509,7 @@ final class BojiSenseTests: XCTestCase {
 extension BojiSenseTests {
     func testWatchCardioWireFormatAndMenu() throws {
         let menu = BojiCardioMachineKind.indoorMenu
-        XCTAssertEqual(menu.map(\.title), ["跑步机", "爬坡机", "楼梯机", "动感单车", "椭圆机", "划船机", "跳绳燃脂", "游泳"])
+        XCTAssertEqual(menu.map(\.title), ["跑步机", "爬坡机", "楼梯机", "动感单车", "椭圆机", "划船机", "滑雪机", "跳绳燃脂", "游泳", "自由有氧"])
         XCTAssertEqual(Set(menu), Set(BojiCardioMachineKind.allCases))
         let kinds: [BojiWatchRunKind] = [.indoor, .outdoor] + menu.map { BojiWatchRunKind.machine($0) }
         for kind in kinds {

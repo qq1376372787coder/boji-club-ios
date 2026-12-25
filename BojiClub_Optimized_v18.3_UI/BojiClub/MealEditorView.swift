@@ -138,111 +138,146 @@ private struct MealMacroQuickEditSheet: View {
     var onCommit: () -> Void
     @Environment(\.dismiss) private var dismiss
 
-    @State private var draftCalories: Double = 0
-    @State private var draftCarbs: Double = 0
-    @State private var draftFat: Double = 0
-    @State private var draftProtein: Double = 0
+    private enum MacroField: Hashable { case calories, carbs, fat, protein }
+    @FocusState private var focusedField: MacroField?
+
+    @State private var caloriesText: String = ""
+    @State private var carbsText: String = ""
+    @State private var fatText: String = ""
+    @State private var proteinText: String = ""
 
     var body: some View {
-        VStack(spacing: 16) {
-            ZStack(alignment: .top) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.18))
-                    .frame(width: 38, height: 5)
-                    .padding(.top, 10)
-                HStack {
-                    Spacer()
-                    Button("完成") {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: BojiDS3.Space.gap) {
+                    BojiCard(padding: 0) {
+                        VStack(spacing: 0) {
+                            macroInputRow(
+                                field: .calories,
+                                emoji: "🔥",
+                                title: "食物热量",
+                                text: $caloriesText,
+                                unit: "kcal",
+                                allowDecimal: false
+                            )
+                            Divider().padding(.leading, 56)
+                            macroInputRow(
+                                field: .carbs,
+                                emoji: "🌾",
+                                title: "碳水",
+                                text: $carbsText,
+                                unit: "g",
+                                allowDecimal: true
+                            )
+                            Divider().padding(.leading, 56)
+                            macroInputRow(
+                                field: .fat,
+                                emoji: "🥑",
+                                title: "脂肪",
+                                text: $fatText,
+                                unit: "g",
+                                allowDecimal: true
+                            )
+                            Divider().padding(.leading, 56)
+                            macroInputRow(
+                                field: .protein,
+                                emoji: "🥚",
+                                title: "蛋白质",
+                                text: $proteinText,
+                                unit: "g",
+                                allowDecimal: true
+                            )
+                        }
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(BojiColor.textSecondary)
-                    .padding(.trailing, 20)
+
+                    if let note {
+                        Text(note)
+                            .font(.footnote)
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 4)
+                    }
+                }
+                .padding(.horizontal, BojiDS3.Space.page)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Color.appBackground.ignoresSafeArea())
+            .navigationTitle("修改整餐营养")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        BojiHaptics.tick()
+                        focusedField = nil
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        commitAndDismiss()
+                    }
+                    .fontWeight(.semibold)
                 }
             }
-            .frame(maxWidth: .infinity)
-
-            VStack(spacing: 0) {
-                macroInputRow(
-                    emoji: "🔥",
-                    title: "食物热量",
-                    value: $draftCalories,
-                    unit: "kcal",
-                    fractionDigits: 0
-                )
-                Divider().padding(.leading, 48)
-                macroInputRow(
-                    emoji: "🌾",
-                    title: "碳水",
-                    value: $draftCarbs,
-                    unit: "g",
-                    fractionDigits: 1
-                )
-                Divider().padding(.leading, 48)
-                macroInputRow(
-                    emoji: "🥑",
-                    title: "脂肪",
-                    value: $draftFat,
-                    unit: "g",
-                    fractionDigits: 1
-                )
-                Divider().padding(.leading, 48)
-                macroInputRow(
-                    emoji: "🥚",
-                    title: "蛋白质",
-                    value: $draftProtein,
-                    unit: "g",
-                    fractionDigits: 1
-                )
-            }
-            .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: ListMetrics.cardCornerRadius, style: .continuous))
-            .padding(.horizontal, 16)
-
-            if let note {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(BojiColor.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-            }
-
-            Button {
-                BojiHaptics.success()
-                calories = max(0, draftCalories)
-                carbs = max(0, draftCarbs)
-                fat = max(0, draftFat)
-                protein = max(0, draftProtein)
-                onCommit()
-                dismiss()
-            } label: {
-                Text("更新")
-                    .font(ClubActionMetrics.labelFont)
-                    .foregroundStyle(BojiColor.invertedInk)
-                    .frame(maxWidth: .infinity, minHeight: ClubActionMetrics.primaryHeight)
-                    .bojiProminentGlass(in: Capsule(), interactive: false)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(ClubPillButtonStyle())
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
+            .clubKeyboardDone()
         }
-        .background(Color.appBackground.ignoresSafeArea())
-        .presentationDetents([.height(note == nil ? 370 : 410)])
-        .bojiSheetRadius(28)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .bojiSheetBackground(Color.appBackground)
         .onAppear {
-            draftCalories = initial?.calories ?? calories
-            draftCarbs = initial?.carbs ?? carbs
-            draftFat = initial?.fat ?? fat
-            draftProtein = initial?.protein ?? protein
+            loadDrafts()
         }
     }
 
+    private func loadDrafts() {
+        let baseCalories = initial?.calories ?? calories
+        let baseCarbs = initial?.carbs ?? carbs
+        let baseFat = initial?.fat ?? fat
+        let baseProtein = initial?.protein ?? protein
+        caloriesText = formatDraft(baseCalories, maxFractionDigits: 0)
+        carbsText = formatDraft(baseCarbs, maxFractionDigits: 1)
+        fatText = formatDraft(baseFat, maxFractionDigits: 1)
+        proteinText = formatDraft(baseProtein, maxFractionDigits: 1)
+    }
+
+    private func formatDraft(_ value: Double, maxFractionDigits: Int) -> String {
+        let safe = value.isFinite ? max(0, value) : 0
+        if maxFractionDigits == 0 {
+            return String(Int(safe.rounded()))
+        }
+        return safe.formatted(.number.grouping(.never).precision(.fractionLength(0...maxFractionDigits)))
+    }
+
+    private func parseDraft(_ raw: String, fallback: Double) -> Double {
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        if cleaned.isEmpty { return 0 }
+        guard let parsed = Double(cleaned), parsed.isFinite else { return max(0, fallback) }
+        return max(0, parsed)
+    }
+
+    private func commitAndDismiss() {
+        focusedField = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        calories = parseDraft(caloriesText, fallback: initial?.calories ?? calories)
+        carbs = parseDraft(carbsText, fallback: initial?.carbs ?? carbs)
+        fat = parseDraft(fatText, fallback: initial?.fat ?? fat)
+        protein = parseDraft(proteinText, fallback: initial?.protein ?? protein)
+        BojiHaptics.success()
+        onCommit()
+        dismiss()
+    }
+
     private func macroInputRow(
+        field: MacroField,
         emoji: String,
         title: String,
-        value: Binding<Double>,
+        text: Binding<String>,
         unit: String,
-        fractionDigits: Int
+        allowDecimal: Bool
     ) -> some View {
         HStack(spacing: 12) {
             Text(emoji)
@@ -251,25 +286,25 @@ private struct MealMacroQuickEditSheet: View {
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(BojiColor.textPrimary)
-            Spacer()
-            TextField(
-                "0",
-                value: value,
-                format: .number.precision(.fractionLength(0...fractionDigits))
-            )
-            .keyboardType(.decimalPad)
-            .multilineTextAlignment(.trailing)
-            .font(.subheadline.weight(.bold).monospacedDigit())
-            .frame(width: 88)
+            Spacer(minLength: 8)
+            TextField("0", text: text)
+                .keyboardType(allowDecimal ? .decimalPad : .numberPad)
+                .multilineTextAlignment(.trailing)
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(BojiColor.textPrimary)
+                .focused($focusedField, equals: field)
+                .frame(minWidth: 72, maxWidth: 96)
             Text(unit)
-                .font(.subheadline.weight(.semibold))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(BojiColor.textSecondary)
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(BojiColor.textTertiary)
+                .frame(minWidth: 28, alignment: .trailing)
         }
         .padding(.horizontal, 16)
-        .frame(height: 56)
+        .frame(minHeight: 54)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            focusedField = field
+        }
     }
 }
 
@@ -316,6 +351,11 @@ struct MealEditorView: View {
     @State private var confirmRetake = false
     @State private var draftID = UUID()
     @State private var draftCreatedAt = Date()
+    @State private var chosenMinute218: Int?
+    private var draftClock218: Binding<Date> {
+        Binding(get: { DietClock218.time(chosenMinute218 ?? DietClock218.minute(draftCreatedAt), on: date) ?? date },
+                set: { chosenMinute218 = DietClock218.minute($0) })
+    }
     @State private var draftOwner: Int?
     @State private var draftLoaded = false
     @State private var draftReadable = true
@@ -1140,7 +1180,7 @@ struct MealEditorView: View {
                             Text("记录时间")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(BojiColor.textSecondary)
-                            Text(ClubDates.calendar.isDateInToday(date) ? draftCreatedAt.formatted(date: .omitted, time: .shortened) : ClubDates.label(date, format: "M月d日"))
+                            Text(ClubDates.label(date, format: "M月d日") + " " + (chosenMinute218.map(DietClock218.label) ?? "设置时间"))
                                 .font(.subheadline.weight(.bold).monospacedDigit())
                                 .foregroundStyle(BojiColor.textPrimary)
                         }
@@ -1161,11 +1201,10 @@ struct MealEditorView: View {
                             in: ...Date(),
                             displayedComponents: .date
                         )
-                        DatePicker(
-                            "用餐时间",
-                            selection: $draftCreatedAt,
-                            displayedComponents: .hourAndMinute
-                        )
+                        DatePicker("用餐时间", selection: draftClock218, displayedComponents: .hourAndMinute)
+                        Button(chosenMinute218 == nil ? "使用所示时间" : "取消指定时间") {
+                            chosenMinute218 = chosenMinute218 == nil ? DietClock218.minute(draftCreatedAt) : nil
+                        }
                     }.clubSettingsListChrome()
                     .navigationTitle("修改记录时间")
                     .navigationBarTitleDisplayMode(.inline)
@@ -2696,7 +2735,7 @@ struct MealEditorView: View {
     }
 
     private var draftData: Data? {
-        try? JSONEncoder().encode(MealEditorDraft(id: draftID, name: name, category: category, calories: calories, protein: protein, carbs: carbs, fat: fat, components: components, fraction: fraction, jobID: jobID, sourceJobID: sourceJobID, estimateNotes: estimateNotes, photoAttached: photo != nil, createdAt: draftCreatedAt, mealDescription: mealDescription.isEmpty ? nil : mealDescription, textEntry: entryMode == .voice, multipleMeals: multipleMeals, previousRecognitionJobID: previousRecognitionJobID))
+        try? JSONEncoder().encode(MealEditorDraft(chosenMinute218: chosenMinute218, id: draftID, name: name, category: category, calories: calories, protein: protein, carbs: carbs, fat: fat, components: components, fraction: fraction, jobID: jobID, sourceJobID: sourceJobID, estimateNotes: estimateNotes, photoAttached: photo != nil, createdAt: draftCreatedAt, mealDescription: mealDescription.isEmpty ? nil : mealDescription, textEntry: entryMode == .voice, multipleMeals: multipleMeals, previousRecognitionJobID: previousRecognitionJobID))
     }
 
     private var draftStem: String { ClubDates.key(date) + "-" + draftID.uuidString.lowercased() }
@@ -2823,7 +2862,7 @@ struct MealEditorView: View {
     private func startNewDraft() {
         speech.stop(); mealDescription = ""; multipleMeals = false
         draftLoaded = false
-        draftID = UUID(); draftCreatedAt = Date(); name = ""; photo = nil; photoItem = nil
+        draftID = UUID(); draftCreatedAt = Date(); chosenMinute218 = nil; name = ""; photo = nil; photoItem = nil
         calories = 0; protein = 0; carbs = 0; fat = 0; components = []; fraction = 1
         jobID = nil; sourceJobID = nil; previousRecognitionJobID = nil; estimateNotes = []; restoredDraft = false; legacyDraftFile = nil
         category = requestedCategory ?? MealCategorySuggestion.recommended(for: date, meals: store.log(for: date).meals)
@@ -2847,6 +2886,7 @@ struct MealEditorView: View {
             let photoFile = choice.file.deletingPathExtension().appendingPathExtension("jpg")
             let restoredPhoto: Data? = draft.photoAttached != false && FileManager.default.fileExists(atPath: photoFile.path) ? try Data(contentsOf: photoFile) : nil
             draftLoaded = false; legacyDraftFile = nil; photo = restoredPhoto
+            chosenMinute218 = draft.chosenMinute218
             draftCreatedAt = draft.createdAt ?? draft.updatedAt ?? Date()
             draftID = draft.id; name = draft.name; category = draft.category; calories = draft.calories; protein = draft.protein; carbs = draft.carbs; fat = draft.fat
             restoredDraft = true
@@ -2926,9 +2966,13 @@ struct MealEditorView: View {
 
     private var hasNutritionValues: Bool {
         let hasPositive = [total(\.calories, fallback: calories), total(\.protein, fallback: protein), total(\.carbs, fallback: carbs), total(\.fat, fallback: fat)].contains { $0 > 0 }
-        if !hasPositive { return false }
-        if !components.isEmpty, components.allSatisfy({ ($0.uncertaintyFlags ?? []).contains("nutrition_unknown") }) { return false }
-        return true
+        if !components.isEmpty {
+            if components.allSatisfy({ ($0.uncertaintyFlags ?? []).contains("nutrition_unknown") }) { return false }
+            // AI 或用户明确拆出的 0 卡饮品（如无糖可乐/纯茶/黑咖啡）属于已知 0 热量，不应误标营养未知。
+            return true
+        }
+        if hasPositive { return true }
+        return sourceJobID != nil
     }
 
     /// 彻底断开当前这一餐的识别：作废在飞任务并清空所有 job 引用。
@@ -2957,7 +3001,9 @@ struct MealEditorView: View {
         // 缩放与 JPEG 编码离开主线程：12MP 原图在主线程上走 UIGraphicsImageRenderer + jpegData
         // 会堵住 UI 一二百毫秒，这是「按快门后界面僵一下、滑动掉帧」的来源之一。
         Task { @MainActor in
+            let stamp215 = Date()
             let data = await Task.detached(priority: .userInitiated) { MealEditorView.encodePhoto(image) }.value
+            Timing215.log("photo-encode", stamp215, bytes: data?.count ?? 0)
             guard !Task.isCancelled, draftLoaded, draftOwner == store.editingAccountID else { return }
             applyEncodedPhoto(data, shouldRecognize: shouldRecognize)
         }
@@ -3018,6 +3064,7 @@ struct MealEditorView: View {
         guard !saved, let jobID, let job = ai.job(jobID), sourceJobID != job.id, !job.consumed, !store.hasAppliedAIJob(job.id),
               job.status == "succeeded", let result = job.result, result.is_food == true else { return }
         guard finishReplacingRecognition(job.id) else { return }
+        Timing215.log("food-to-view", job.created)
         name = result.name ?? "餐食"; calories = result.calories ?? 0; protein = result.protein ?? 0
         carbs = result.carbs ?? 0; fat = result.fat ?? 0; components = result.components ?? []; fraction = 1
         sourceJobID = job.id; estimateNotes = result.notes
@@ -3038,6 +3085,12 @@ struct MealEditorView: View {
         var notes = estimateNotes
         if estimateIsStale { notes.append("描述修改后保留了此前估算，已由用户核对；营养仍为估算。") }
         let finalName = (name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name == "识别中…") ? "餐食" : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let actual = chosenMinute218.flatMap { DietClock218.time($0, on: date) }
+        if let minute = chosenMinute218 {
+            guard let actual, actual <= Date(), DietClock218.minute(actual) == minute else {
+                cameraMessage = "请检查用餐时间，不能填写将来或不存在的时刻。"; return
+            }
+        }
         let meal = Meal(
             id: draftID,
             name: finalName,
@@ -3052,7 +3105,7 @@ struct MealEditorView: View {
             components: components.isEmpty ? nil : components,
             consumedFraction: (components.isEmpty && fraction == 1) ? nil : fraction,
             nutritionKnown: unknownNutrition ? false : true,
-            loggedAt: draftCreatedAt
+            loggedAt: Date(), eatenAt218: actual, eatenMinute218: chosenMinute218
         )
         let handled = Array(Set([jobID, ai.job(jobID)?.id, sourceJobID, previousRecognitionJobID].compactMap { $0 }))
         if store.addMeal(meal, photo: photo, on: date, handledAIJobIDs: handled) {
@@ -3209,9 +3262,10 @@ struct B183MealChunkFlow: View {
 struct B183LiveWaveform: View {
     let level: Float
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active)) { context in
             Canvas { ctx, size in
                 let t = context.date.timeIntervalSinceReferenceDate
                 let amp = size.height * 0.42 * CGFloat(max(0.08, min(1, level)))

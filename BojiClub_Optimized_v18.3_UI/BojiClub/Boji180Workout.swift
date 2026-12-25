@@ -120,7 +120,7 @@ enum B180SessionDescriptor {
                 title = BojiRunMode.treadmill.title
                 symbol = BojiRunMode.treadmill.icon
             } else if let machine {
-                title = machine.title
+                title = machine.displayTitle(forExerciseName: exercise.displayName)
                 symbol = machine.symbol
             } else {
                 title = exercise.displayName
@@ -141,7 +141,7 @@ enum B180SessionDescriptor {
         if let detail = session?.cardioDetail {
             if parts.isEmpty, detail.elapsedSeconds > 0 {
                 parts.append(CardioPart(
-                    title: detail.machine.title,
+                    title: detail.displayTitle,
                     symbol: detail.machine.symbol,
                     seconds: detail.elapsedSeconds,
                     km: max(0, detail.distanceKM),
@@ -595,18 +595,37 @@ struct B180SummaryTopBarMaxYKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// 玻璃分段控件：选中项是主题色淡底，切换时高亮块滑过去。每个实例有自己的 namespace，
-/// 页内一份、吸顶一份同时存在也不会互相抢 matchedGeometryEffect。
+/// 统一采用 iOS 原生液态玻璃胶囊组的完成页分段切换条（概览 / 逐组明细 / 历史对比）。
 struct B180SummarySegmentBar: View {
     @Binding var selection: B180SummaryTab
     var tabs: [B180SummaryTab] = B180SummaryTab.allCases
     var onChange: ((B180SummaryTab) -> Void)? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        BojiGlassSegmentedBar(
-            selection: $selection,
-            options: tabs.map { ($0, $0.rawValue) }
-        )
+        HStack(spacing: 8) {
+            ForEach(tabs) { tab in
+                let isCurrent = selection == tab
+                Button {
+                    guard !isCurrent else { return }
+                    BojiHaptics.selection()
+                    withAnimation(reduceMotion ? nil : BojiDS3.Motion.quick(false)) {
+                        selection = tab
+                    }
+                } label: {
+                    Text(tab.rawValue)
+                        .font(.system(size: 13, weight: isCurrent ? .semibold : .medium))
+                        .foregroundStyle(isCurrent ? BojiColor.invertedInk : BojiColor.textPrimary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .bojiModeGlassChip(selected: isCurrent)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.bojiTap)
+                .accessibilityAddTraits(isCurrent ? .isSelected : [])
+            }
+        }
+        .clubGlassGroup(spacing: 8)
         .bojiOnChange(of: selection) { _, next in
             onChange?(next)
         }

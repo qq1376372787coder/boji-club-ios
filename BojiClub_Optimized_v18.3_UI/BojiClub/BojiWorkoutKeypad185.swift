@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import MusicKit
 
 // MARK: - BUILD186：记录组数页（183 版式）+ 自带数字键盘 + 休息台 + 完成环
 //
@@ -346,15 +347,16 @@ struct TrainingKeypadSetRow185: View {
             .padding(.vertical, 3)
             .background(dragX < -1 ? BojiColor.cardSurface : Color.clear)
             .offset(x: dragX)
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 20, coordinateSpace: .local)
+            .gesture(
+                DragGesture(minimumDistance: 24, coordinateSpace: .local)
                     .onChanged { value in
                         let dx = value.translation.width, dy = value.translation.height
-                        guard abs(dx) > abs(dy) * 1.6 else { return }
+                        guard abs(dx) > abs(dy) * 1.8 else { return }
+                        if dragX == 0 && dx > 0 { return }
                         if dx < 0 { dragX = max(-64, dx) } else if dragX < 0 { dragX = min(0, dragX + dx) }
                     }
                     .onEnded { value in
-                        guard dragX < 0 || abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
+                        guard dragX < 0 else { return }
                         withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
                             if dragX < -30 { dragX = -58; BojiHaptics.tick() } else { dragX = 0 }
                         }
@@ -531,6 +533,7 @@ struct WorkoutConsole185: View {
     let onClose: () -> Void
 
     @Environment(\.bojiTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("training.keypad.weightStepLbs") private var weightStepLbs = 5.0
 
@@ -598,11 +601,11 @@ struct WorkoutConsole185: View {
                         } label: {
                             Text(context.weightUnit == .lbs ? "lbs" : "kg")
                                 .font(.system(size: 11, weight: .bold).monospacedDigit())
-                                .foregroundStyle(context.weightUnit == .lbs ? BojiColor.actionBlue : BojiColor.textSecondary)
+                                .foregroundStyle(context.weightUnit == .lbs ? BojiColor.timerAccent : BojiColor.textSecondary)
                                 .padding(.horizontal, 8)
                                 .frame(height: 24)
                                 .background(
-                                    context.weightUnit == .lbs ? BojiColor.actionBlue.opacity(0.14) : BojiColor.textPrimary.opacity(0.06),
+                                    context.weightUnit == .lbs ? BojiColor.timerAccent.opacity(0.14) : BojiColor.textPrimary.opacity(0.06),
                                     in: Capsule()
                                 )
                         }
@@ -777,7 +780,7 @@ struct WorkoutConsole185: View {
     /// 键盘开着时，休息收成键盘上方的一条：细进度 + 倒计时 + −15 / +30 / 跳过。
     private func restStrip(_ rest: WorkoutRestContext) -> some View {
         HStack(spacing: 10) {
-            TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            TimelineView(.animation(minimumInterval: 0.5, paused: rest.pausedRemaining != nil || scenePhase != .active)) { context in
                 let remaining = remainingSeconds(rest, at: context.date)
                 HStack(spacing: 8) {
                     smallRing(progress: progress(rest, remaining: remaining))
@@ -951,9 +954,9 @@ struct WorkoutConsole185: View {
         } label: {
             Text(title)
                 .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                .foregroundStyle(prominent ? Color.white : BojiColor.textPrimary)
+                .foregroundStyle(prominent ? BojiColor.invertedInk : BojiColor.textPrimary)
                 .frame(maxWidth: .infinity, minHeight: 46)
-                .background(prominent ? BojiColor.actionBlue : BojiColor.textPrimary.opacity(0.07), in: Capsule())
+                .background(prominent ? BojiColor.textPrimary : BojiColor.textPrimary.opacity(0.07), in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(.bojiTap)
@@ -966,12 +969,8 @@ enum BojiRestFormat {
         return String(format: "%d:%02d", s / 60, s % 60)
     }
 
-    /// 休息倒计时：浅色石板灰 #4E5563 / 深色雾蓝 #B4C6E0（和锁屏、灵动岛一致）。
-    static let tint = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0xB4 / 255, green: 0xC6 / 255, blue: 0xE0 / 255, alpha: 1)
-            : UIColor(red: 0x4E / 255, green: 0x55 / 255, blue: 0x63 / 255, alpha: 1)
-    })
+    /// 休息倒计时：统一使用薄肌品牌 Logo 钢雾蓝（浅色 #4B6D9B / 深色 #8FAED6，与顶栏、迷你条、灵动岛一致）。
+    static let tint = BojiColor.timerAccent
 }
 
 /// v13 #10：按真实 BPM 节律跳动的双峰（lub-dub）红心动画，仅在自身小视图内独立驱动，不触发整页重绘。
@@ -1043,5 +1042,962 @@ private struct RestHeartRateIndicator: View {
             return 1.0 + 0.12 * CGFloat(sin(((phase - 0.22) / 0.16) * .pi))
         }
         return 1.0
+    }
+}
+
+// MARK: - BUILD219：训练记录页三页负一页体系 + 无边框渐隐毛玻璃悬浮操作台
+
+enum WorkoutPage219: Int, CaseIterable, Hashable {
+    case music = 0
+    case sets = 1
+    case stats = 2
+
+    var label: String {
+        switch self {
+        case .music: return "训练音乐"
+        case .sets: return "记录组数"
+        case .stats: return "实时数据"
+        }
+    }
+
+    func symbol(active: Bool) -> String {
+        switch self {
+        case .music: return "music.note"
+        case .sets: return active ? "waveform.path.ecg.rectangle.fill" : "waveform.path.ecg.rectangle"
+        case .stats: return active ? "chart.bar.fill" : "chart.bar"
+        }
+    }
+}
+
+/// 底部无边框渐隐毛玻璃悬浮操作台（常态三胶囊 ⇄ 休息态紧凑玻璃条 + 右侧跳过圆钮 + 底部三图标页签）。
+struct WorkoutFloatingDock219: View {
+    static let dockReserveHeight: CGFloat = 132
+
+    @Binding var activePage: WorkoutPage219
+    let showActions: Bool
+    let showPager: Bool
+    let rest: WorkoutRestContext?
+    let restSmartEnabled: Bool
+    let effectiveRestSeconds: Int
+    let allSetsDone: Bool
+    let hasPendingStrengthSet: Bool
+    let hasCompletedAnySet: Bool
+    let hasExercises: Bool
+    let onAddExercise: () -> Void
+    let onStartManualRest: () -> Void
+    let onAddCardio: () -> Void
+    let onOpenReorder: () -> Void
+    let onPrimaryAction: () -> Void
+    let onRestAdjust: (TimeInterval) -> Void
+    let onRestPause: () -> Void
+    let onRestResume: () -> Void
+    let onRestSkip: () -> Void
+    let onToggleSmartRest: () -> Void
+    let onSetRestPreset: (Int) -> Void
+    let onEditNext: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var pagePillNS
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if let rest {
+                restMorphRow(rest)
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .bottom).combined(with: .opacity),
+                        removal: .opacity
+                    ))
+            } else if showActions && activePage == .sets {
+                idleCapsulesRow
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            }
+
+            if showPager {
+                pageSwitcherRow
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 26)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity)
+        .background { bottomProgressiveGlassBackdrop }
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: rest != nil)
+        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: activePage)
+    }
+
+    /// 无硬边框的底部渐隐雾化毛玻璃，让滚过浮岛下方的卡片柔和虚化。
+    private var bottomProgressiveGlassBackdrop: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black.opacity(0.65), location: 0.34),
+                            .init(color: .black, location: 0.68),
+                            .init(color: .black, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            LinearGradient(
+                stops: [
+                    .init(color: Color.appBackground.opacity(0.0), location: 0.0),
+                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.55 : 0.48), location: 0.38),
+                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.88 : 0.84), location: 0.78),
+                    .init(color: Color.appBackground.opacity(0.96), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .ignoresSafeArea(edges: .bottom)
+        .allowsHitTesting(false)
+    }
+
+    // MARK: 常态三胶囊（迷你音乐 / 添加动作 / 完成本组）
+
+    private var idleCapsulesRow: some View {
+        HStack(spacing: 8) {
+            WorkoutMiniMusicCapsule219 {
+                BojiHaptics.tick()
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                    activePage = .music
+                }
+            }
+
+            Button {
+                BojiHaptics.tick()
+                onAddExercise()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .bold))
+                    Text("添加动作")
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(BojiColor.textPrimary)
+                .padding(.horizontal, 14)
+                .frame(height: 50)
+                .bojiLiquidGlass(in: Capsule(), interactive: true)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.bojiTap)
+            .fixedSize(horizontal: true, vertical: false)
+            .contextMenu {
+                Button {
+                    BojiHaptics.tick()
+                    onStartManualRest()
+                } label: {
+                    Label("手动开始休息（\(BojiSmartRest.timeText(effectiveRestSeconds))）", systemImage: "timer")
+                }
+                Button {
+                    BojiHaptics.tick()
+                    onAddCardio()
+                } label: {
+                    Label("添加有氧训练", systemImage: "figure.run")
+                }
+                if hasExercises {
+                    Button {
+                        BojiHaptics.tick()
+                        onOpenReorder()
+                    } label: {
+                        Label("调整动作顺序", systemImage: "arrow.up.arrow.down")
+                    }
+                }
+            }
+            .accessibilityLabel("添加动作")
+            .accessibilityHint("长按可手动开始休息或添加有氧")
+
+            if allSetsDone || hasPendingStrengthSet || hasCompletedAnySet {
+                let showsFinish = allSetsDone || (!hasPendingStrengthSet && hasCompletedAnySet)
+                Button {
+                    BojiHaptics.tick()
+                    onPrimaryAction()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: showsFinish ? "flag.checkered" : "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                        Text(showsFinish ? "完成训练" : "完成本组")
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(BojiColor.invertedInk)
+                    .padding(.horizontal, 16)
+                    .frame(height: 50)
+                    .bojiProminentGlass(in: Capsule(), interactive: true)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.bojiTap)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel(showsFinish ? "完成本次训练" : "完成下一组")
+            }
+        }
+        .clubGlassGroup(spacing: 8)
+    }
+
+    // MARK: 休息态形变（左侧玻璃休息条 + 品牌蓝底光进度 + 右侧跳过圆钮）
+
+    /// 将 4Hz TimelineView 严格隔离在倒计时文本和进度底光两个微子视图内，避免下拉 Menu 和按钮被每秒重算 4 次导致抖动。
+    private func restMorphRow(_ rest: WorkoutRestContext) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Menu {
+                        if let summary = rest.reasonSummary, rest.isSmart, !summary.isEmpty {
+                            Text("智能依据：\(summary)")
+                        }
+                        Button {
+                            BojiHaptics.tick()
+                            onToggleSmartRest()
+                        } label: {
+                            Label(restSmartEnabled ? "关闭智能组间休息" : "开启智能组间休息", systemImage: restSmartEnabled ? "checkmark.circle.fill" : "sparkles")
+                        }
+                        Divider()
+                        ForEach([45, 60, 90, 120, 180], id: \.self) { sec in
+                            Button("默认休息 \(BojiSmartRest.timeText(sec))") {
+                                BojiHaptics.tick()
+                                onSetRestPreset(sec)
+                            }
+                        }
+                        Divider()
+                        if rest.pausedRemaining != nil {
+                            Button {
+                                BojiHaptics.tick()
+                                onRestResume()
+                            } label: {
+                                Label("继续倒计时", systemImage: "play.fill")
+                            }
+                        } else {
+                            Button {
+                                BojiHaptics.tick()
+                                onRestPause()
+                            } label: {
+                                Label("暂停倒计时", systemImage: "pause.fill")
+                            }
+                        }
+                        if rest.nextTitle != nil {
+                            Button {
+                                BojiHaptics.tick()
+                                onEditNext()
+                            } label: {
+                                Label("修改下一组数值", systemImage: "pencil")
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(rest.pausedRemaining != nil ? "休息已暂停" : (rest.isSmart ? "智能休息" : "组间休息"))
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .foregroundStyle(BojiColor.timerAccent)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        if rest.nextTitle != nil {
+                            BojiHaptics.selection()
+                            onEditNext()
+                        }
+                    } label: {
+                        if rest.heartRecovered {
+                            HStack(spacing: 4) {
+                                Image(systemName: "heart.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(BojiColor.emerald)
+                                Text(rest.heartRate > 30 ? "\(rest.heartRate) bpm 心率已回落" : "心率已回落")
+                                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(BojiColor.emerald)
+                                    .lineLimit(1)
+                            }
+                        } else {
+                            HStack(spacing: 5) {
+                                Text(rest.nextTitle ?? "即将进入下一组")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(BojiColor.textPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if rest.heartRate > 30 {
+                                    Text("\(rest.heartRate) bpm")
+                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(BojiColor.heartPulse)
+                                        .fixedSize()
+                                }
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                RestCountdownClock219(rest: rest, scenePhase: scenePhase)
+
+                if rest.pausedRemaining != nil {
+                    Button {
+                        BojiHaptics.tick()
+                        onRestResume()
+                    } label: {
+                        Text("继续")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(BojiColor.timerAccent)
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .background(BojiColor.timerAccentSoft.opacity(0.18), in: Capsule())
+                    }
+                    .buttonStyle(.bojiTap)
+                } else {
+                    HStack(spacing: 2) {
+                        compactAdjustKey("−15") { onRestAdjust(-15) }
+                        compactAdjustKey("+15") { onRestAdjust(15) }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 58)
+            .background(alignment: .leading) {
+                RestProgressWash219(rest: rest, colorScheme: colorScheme, scenePhase: scenePhase)
+            }
+            .bojiLiquidGlass(in: Capsule(), interactive: true)
+            .accessibilityElement(children: .contain)
+
+            // 方案 A：右侧独立曜石黑/霜白玻璃圆钮，一键结束当前休息
+            Button {
+                BojiHaptics.selection()
+                onRestSkip()
+            } label: {
+                Image(systemName: "forward.end.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(BojiColor.invertedInk)
+                    .frame(width: 54, height: 54)
+                    .bojiProminentGlass(in: Circle(), interactive: true)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.bojiTap)
+            .accessibilityLabel("跳过休息，开始下一组")
+        }
+        .clubGlassGroup(spacing: 10)
+    }
+
+    private func compactAdjustKey(_ title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            BojiHaptics.tick()
+            action()
+        } label: {
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(BojiColor.textPrimary)
+                .frame(minWidth: 34, minHeight: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bojiTap)
+    }
+
+    // MARK: 底部极简三图标页签（左音乐 / 中记录组数 / 右实时数据）
+
+    private var pageSwitcherRow: some View {
+        HStack(spacing: 26) {
+            ForEach(WorkoutPage219.allCases, id: \.self) { page in
+                let selected = activePage == page
+                Button {
+                    guard activePage != page else { return }
+                    BojiHaptics.tick()
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.84)) {
+                        activePage = page
+                    }
+                } label: {
+                    ZStack {
+                        if selected {
+                            Capsule()
+                                .fill(BojiColor.textPrimary.opacity(colorScheme == .dark ? 0.16 : 0.085))
+                                .matchedGeometryEffect(id: "workoutPagePill219", in: pagePillNS)
+                        }
+                        Image(systemName: page.symbol(active: selected))
+                            .font(.system(size: 18, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? BojiColor.textPrimary : BojiColor.textSecondary)
+                    }
+                    .frame(width: 58, height: 38)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(page.label)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+
+    private func remainingSeconds(_ rest: WorkoutRestContext, at now: Date) -> TimeInterval {
+        if let paused = rest.pausedRemaining { return max(0, paused) }
+        guard let end = rest.end else { return 0 }
+        return max(0, end.timeIntervalSince(now))
+    }
+
+    private func progress(_ rest: WorkoutRestContext, remaining: TimeInterval) -> CGFloat {
+        guard rest.plannedSeconds > 0 else { return 0 }
+        return CGFloat(min(1, max(0, remaining / TimeInterval(rest.plannedSeconds))))
+    }
+}
+
+/// 隔离于 TimelineView 内的休息倒计时数字（仅自身重绘，不触发外层 Menu 重建）。
+private struct RestCountdownClock219: View {
+    let rest: WorkoutRestContext
+    let scenePhase: ScenePhase
+
+    private func remaining(at now: Date) -> TimeInterval {
+        if let paused = rest.pausedRemaining { return max(0, paused) }
+        guard let end = rest.end else { return 0 }
+        return max(0, end.timeIntervalSince(now))
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.25, paused: rest.pausedRemaining != nil || scenePhase != .active)) { context in
+            let rem = remaining(at: context.date)
+            let urgent = rest.pausedRemaining == nil && rem > 0 && rem <= 3
+            Text(BojiRestFormat.clock(Int(ceil(rem))))
+                .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(urgent ? Color.red : BojiColor.timerAccent)
+                .contentTransition(.numericText(countsDown: true))
+                .fixedSize()
+                .accessibilityLabel("剩余 \(Int(ceil(rem))) 秒")
+        }
+    }
+}
+
+/// 隔离于 TimelineView 内的休息胶囊品牌蓝渐进底光进度层。
+private struct RestProgressWash219: View {
+    let rest: WorkoutRestContext
+    let colorScheme: ColorScheme
+    let scenePhase: ScenePhase
+
+    private func remaining(at now: Date) -> TimeInterval {
+        if let paused = rest.pausedRemaining { return max(0, paused) }
+        guard let end = rest.end else { return 0 }
+        return max(0, end.timeIntervalSince(now))
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.25, paused: rest.pausedRemaining != nil || scenePhase != .active)) { context in
+            let rem = remaining(at: context.date)
+            let frac: CGFloat = rest.plannedSeconds > 0 ? CGFloat(min(1, max(0, rem / TimeInterval(rest.plannedSeconds)))) : 0
+            let urgent = rest.pausedRemaining == nil && rem > 0 && rem <= 3
+            GeometryReader { geo in
+                LinearGradient(
+                    colors: [
+                        (urgent ? Color.red : BojiColor.timerAccentSoft).opacity(colorScheme == .dark ? 0.24 : 0.18),
+                        (urgent ? Color.red : BojiColor.timerAccentSoft).opacity(colorScheme == .dark ? 0.10 : 0.06)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: max(0, geo.size.width * frac))
+                .animation(.linear(duration: 0.25), value: frac)
+            }
+            .clipShape(Capsule())
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 独立订阅 BojiMusicCenter 的迷你音乐胶囊，供力量训练页与室内有氧页共用，不向父页面扩散高频重绘。
+struct WorkoutMiniMusicCapsule219: View {
+    @ObservedObject private var music = BojiMusicCenter.shared
+    let onOpenMusicPage: () -> Void
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Button(action: onOpenMusicPage) {
+                HStack(spacing: 7) {
+                    ZStack {
+                        Circle()
+                            .fill(BojiColor.textPrimary.opacity(0.08))
+                        if let artwork = music.artwork {
+                            ArtworkImage(artwork, width: 32, height: 32)
+                                .clipShape(Circle())
+                        } else {
+                            Image(systemName: "music.note")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(music.isPlaying ? BojiColor.timerAccent : BojiColor.textSecondary)
+                        }
+                    }
+                    .frame(width: 32, height: 32)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(music.title ?? "音乐")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .lineLimit(1)
+                        Text(music.isPlaying ? (music.artist ?? "正在播放") : "未在播放")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(BojiColor.textTertiary)
+                            .lineLimit(1)
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                BojiHaptics.tick()
+                if music.authorized {
+                    Task { await music.togglePlay() }
+                } else {
+                    onOpenMusicPage()
+                }
+            } label: {
+                Image(systemName: music.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .frame(width: 28, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.bojiTap)
+            .accessibilityLabel(music.isPlaying ? "暂停音乐" : "播放音乐")
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 8)
+        .frame(maxWidth: .infinity)
+        .frame(height: 50)
+        .bojiLiquidGlass(in: Capsule(), interactive: true)
+        .onAppear { music.start() }
+    }
+}
+
+/// 左负一页：训练音乐控制台（无缝复用 BojiMusicCenter + 站内选歌 + 第三方音乐 App 快捷入口）。
+struct WorkoutMusicPage219: View {
+    let sessionID: UUID?
+
+    @ObservedObject private var music = BojiMusicCenter.shared
+    @State private var showPicker = false
+
+    private var soundtrack: [String] { BojiSessionSoundtrack.titles(for: sessionID) }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                VStack(spacing: 18) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 26, style: .continuous)
+                            .fill(BojiColor.subtleSurface)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                                    .strokeBorder(BojiColor.outline, lineWidth: 0.7)
+                            }
+                        if let artwork = music.artwork {
+                            ArtworkImage(artwork, width: 196, height: 196)
+                                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                                .shadow(color: Color.black.opacity(0.14), radius: 22, y: 10)
+                        } else {
+                            VStack(spacing: 10) {
+                                Image(systemName: music.isPlaying ? "waveform" : "music.note")
+                                    .font(.system(size: 42, weight: .medium))
+                                    .foregroundStyle(music.isPlaying ? BojiColor.timerAccent : BojiColor.textTertiary)
+                                Text(music.authorized ? "Apple Music 已就绪" : "训练配乐")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(BojiColor.textTertiary)
+                            }
+                        }
+                    }
+                    .frame(width: 196, height: 196)
+
+                    VStack(spacing: 5) {
+                        Text(music.title ?? (music.authorized ? "当前未在播放" : "连接 Apple Music 控歌"))
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                        Text(music.artist ?? (music.authorized ? "可直接从下方歌单点播，切歌不中断休息提醒" : "授权后即可在训练页左滑随时切歌与调音量"))
+                            .font(.subheadline)
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, 12)
+
+                    if music.authorized {
+                        HStack(spacing: 22) {
+                            transportButton("backward.fill", label: "上一首") {
+                                Task { await music.previous() }
+                            }
+                            Button {
+                                BojiHaptics.selection()
+                                Task { await music.togglePlay() }
+                            } label: {
+                                Image(systemName: music.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 24, weight: .bold))
+                                    .foregroundStyle(BojiColor.invertedInk)
+                                    .frame(width: 66, height: 66)
+                                    .bojiProminentGlass(in: Circle(), interactive: true)
+                            }
+                            .buttonStyle(.bojiTap)
+                            .accessibilityLabel(music.isPlaying ? "暂停" : "播放")
+
+                            transportButton("forward.fill", label: "下一首") {
+                                Task { await music.next() }
+                            }
+                        }
+                        .clubGlassGroup(spacing: 20)
+
+                        Button {
+                            BojiHaptics.tick()
+                            showPicker = true
+                        } label: {
+                            Label("打开歌单与选歌", systemImage: "music.note.list")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(BojiColor.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .bojiLiquidGlass(in: Capsule(), interactive: true)
+                        }
+                        .buttonStyle(.bojiTap)
+                    } else {
+                        Button {
+                            BojiHaptics.selection()
+                            Task { await music.connect() }
+                        } label: {
+                            Label("连接 Apple Music", systemImage: "applelogo")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(BojiColor.invertedInk)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                                .bojiProminentGlass(in: Capsule(), interactive: true)
+                        }
+                        .buttonStyle(.bojiTap)
+                    }
+
+                    if let notice = music.notice, !notice.isEmpty {
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity)
+                .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
+
+                // 第三方音乐 App 快捷切换
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("常用音乐 App")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(BojiColor.textSecondary)
+                    HStack(spacing: 10) {
+                        ForEach(BojiMusicLinks.Service.allCases) { service in
+                            Button {
+                                BojiHaptics.tick()
+                                BojiMusicLinks.open(service)
+                            } label: {
+                                Text(service.name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(BojiColor.textPrimary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 40)
+                                    .background(BojiColor.subtleSurface, in: Capsule())
+                            }
+                            .buttonStyle(.bojiTap)
+                        }
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
+
+                if !soundtrack.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Label("本场原声带", systemImage: "opticaldisc")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(BojiColor.textSecondary)
+                            Spacer()
+                            Text("\(soundtrack.count) 首")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(BojiColor.textTertiary)
+                        }
+                        ForEach(soundtrack, id: \.self) { track in
+                            Text(track)
+                                .font(.subheadline)
+                                .foregroundStyle(BojiColor.textPrimary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
+                }
+
+                Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + 52).accessibilityHidden(true)
+            }
+            .padding(ClubUI.pageInset)
+        }
+        .onAppear { music.start() }
+        .sheet(isPresented: $showPicker) { BojiMusicPickerSheet() }
+    }
+
+    private func transportButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            BojiHaptics.tick()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(BojiColor.textPrimary)
+                .frame(width: 50, height: 50)
+                .bojiLiquidGlass(in: Circle(), interactive: true)
+        }
+        .buttonStyle(.bojiTap)
+        .accessibilityLabel(label)
+    }
+}
+
+/// 右负一页：本场实时训练仪表盘（实时数据四格 + 品牌蓝肌群热力图 + 手表心率卡片 + 动作进度快跳）。
+struct WorkoutStatsPage219: View {
+    let exercises: [Exercise]
+    let session: WorkoutSession?
+    let fallbackStart: Date?
+    let bodyKG: Double?
+    let watchSync: BojiWatchSyncService?
+    let onJumpToExercise: (UUID) -> Void
+
+    @ObservedObject private var prMarks = BojiPRMarks196.shared
+
+    private var completedSets: Int {
+        exercises.flatMap(\.sets).filter(\.validCompletion).count
+    }
+    private var totalSets: Int {
+        exercises.flatMap(\.sets).count
+    }
+    private var totalVolume: Double {
+        exercises.reduce(0) { $0 + $1.totalVolume }
+    }
+    private var sessionPRCount: Int {
+        exercises.flatMap(\.sets).filter { $0.validCompletion && prMarks.contains($0.id) }.count
+    }
+    private static let fallbackSessionID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+
+    private var energyEstimate: BojiStrengthEnergyEstimate? {
+        BojiStrengthEnergy.estimate(
+            sessionID: session?.id ?? Self.fallbackSessionID,
+            exercises: exercises,
+            session: session,
+            fallbackStart: fallbackStart,
+            fallbackEnd: session?.endedAt ?? session?.savedAt ?? Date(),
+            bodyKG: bodyKG
+        )
+    }
+    private var muscleSets: [String: Int] {
+        B180MuscleHeatMap.sets(from: exercises)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                // 四格核心实时数据
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                    metricTile(
+                        title: "完成组数",
+                        value: "\(completedSets)/\(totalSets)",
+                        detail: totalSets > 0 ? "进度 \(Int((Double(completedSets) / Double(max(1, totalSets)) * 100).rounded()))%" : "尚未添加动作",
+                        accent: BojiColor.timerAccent
+                    )
+                    metricTile(
+                        title: "本场容量",
+                        value: totalVolume > 0 ? totalVolume.formatted(.number.precision(.fractionLength(0))) + " kg" : "0 kg",
+                        detail: "已计入全部有效组",
+                        accent: BojiColor.textPrimary
+                    )
+                    metricTile(
+                        title: "估算消耗",
+                        value: energyEstimate.map { "\(Int($0.shownKcal.rounded())) kcal" } ?? "—",
+                        detail: energyEstimate?.intensity ?? "完成首组后开始估算",
+                        accent: BojiColor.textPrimary
+                    )
+                    metricTile(
+                        title: "本场破纪录",
+                        value: "\(sessionPRCount) 组",
+                        detail: sessionPRCount > 0 ? "已刷新个人最佳" : "继续冲击新高",
+                        accent: sessionPRCount > 0 ? BojiColor.prGoldDeep : BojiColor.textPrimary
+                    )
+                }
+
+                // 实时肌群热力图（采用品牌 Logo 蓝高亮）
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("本场肌群热力")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Spacer()
+                        Text(muscleSets.isEmpty ? "完成首组后点亮" : "已激活 \(muscleSets.count) 个部位")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(BojiColor.textSecondary)
+                    }
+                    B180MuscleHeatMap(sets: muscleSets, tint: BojiColor.timerAccent, showsBack: true, animated: false)
+                        .frame(height: 176)
+                    if !muscleSets.isEmpty {
+                        let sorted = muscleSets.sorted { $0.value > $1.value }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(sorted, id: \.key) { muscle, count in
+                                    Text("\(muscle) \(count)组")
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(BojiColor.timerAccent)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(BojiColor.timerAccentSoft.opacity(0.16), in: Capsule())
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+                .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
+
+                if let watchSync {
+                    WorkoutStatsWatchCard219(watchSync: watchSync)
+                }
+
+                // 动作清单快跳（点击直接切回中间页并滚动定位到该动作）
+                if !exercises.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("本场动作总览")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(BojiColor.textPrimary)
+                            Spacer()
+                            Text("点按快速跳转")
+                                .font(.caption)
+                                .foregroundStyle(BojiColor.textTertiary)
+                        }
+                        VStack(spacing: 10) {
+                            ForEach(exercises) { ex in
+                                let done = ex.sets.filter(\.validCompletion).count
+                                let total = max(1, ex.sets.count)
+                                Button {
+                                    BojiHaptics.tick()
+                                    onJumpToExercise(ex.id)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 7) {
+                                        HStack {
+                                            Text(ex.displayName)
+                                                .font(.system(size: 14.5, weight: .semibold))
+                                                .foregroundStyle(BojiColor.textPrimary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 8)
+                                            Text("\(done)/\(ex.sets.count) 组")
+                                                .font(.caption.weight(.semibold).monospacedDigit())
+                                                .foregroundStyle(done >= total ? BojiColor.emerald : BojiColor.timerAccent)
+                                        }
+                                        HStack(spacing: 4) {
+                                            ForEach(0..<min(total, 10), id: \.self) { idx in
+                                                Capsule()
+                                                    .fill(idx < done ? (done >= total ? BojiColor.emerald : BojiColor.timerAccent) : BojiColor.textPrimary.opacity(0.09))
+                                                    .frame(height: 5)
+                                            }
+                                        }
+                                    }
+                                    .padding(12)
+                                    .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                }
+                                .buttonStyle(.bojiTap)
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
+                }
+
+                Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + 52).accessibilityHidden(true)
+            }
+            .padding(ClubUI.pageInset)
+        }
+    }
+
+    private func metricTile(title: String, value: String, detail: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(BojiColor.textSecondary)
+            Text(value)
+                .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(detail)
+                .font(.caption2)
+                .foregroundStyle(BojiColor.textTertiary)
+                .lineLimit(1)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
+    }
+}
+
+/// 独立订阅手表遥测的心率卡片，确保 1Hz 心率刷新只在右负一页此卡片内部重绘。
+private struct WorkoutStatsWatchCard219: View {
+    @ObservedObject var watchSync: BojiWatchSyncService
+
+    private func zoneName(for bpm: Int) -> String {
+        switch bpm {
+        case ..<110: return "轻松热身区"
+        case 110..<132: return "燃脂恢复区"
+        case 132..<152: return "有氧耐力区"
+        case 152..<172: return "无氧阈值区"
+        default: return "极限冲刺区"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: watchSync.liveHeartRateBPM > 30 ? "heart.fill" : "applewatch")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(watchSync.liveHeartRateBPM > 30 ? BojiColor.heartPulse : BojiColor.timerAccent)
+                .frame(width: 44, height: 44)
+                .background(
+                    (watchSync.liveHeartRateBPM > 30 ? BojiColor.heartPulse : BojiColor.timerAccentSoft).opacity(0.14),
+                    in: Circle()
+                )
+            VStack(alignment: .leading, spacing: 3) {
+                if watchSync.liveHeartRateBPM > 30 {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(watchSync.liveHeartRateBPM)")
+                            .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Text("bpm")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(BojiColor.textSecondary)
+                        Text(zoneName(for: watchSync.liveHeartRateBPM))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(BojiColor.timerAccent)
+                    }
+                    Text(watchSync.liveActiveEnergyKcal > 1 ? "手表实时消耗 \(Int(watchSync.liveActiveEnergyKcal.rounded())) kcal" : "Apple Watch 实时监测中")
+                        .font(.caption)
+                        .foregroundStyle(BojiColor.textSecondary)
+                } else {
+                    Text(watchSync.isPaired ? (watchSync.isReachable ? "Apple Watch 已连接" : "Apple Watch 待同步") : "未连接 Apple Watch")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                    Text("佩戴手表开始训练后，实时心率与恢复回落会在此同步")
+                        .font(.caption)
+                        .foregroundStyle(BojiColor.textSecondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
     }
 }

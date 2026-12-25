@@ -104,31 +104,33 @@ enum BojiSenseStatusKit {
 
     // MARK: - AirPods（按服务实例，区分「连接」与「姿态流」）
 
-    /// 「耳机已连接」只看音频路由，不看姿态流是否在跑。
-    ///
-    /// 旧实现用 `linkState == .streaming` 表示已连接，而 `.streaming` 必须等真实姿态帧到达才置位，
-    /// 于是「耳机连着但没点开始读取」会一直显示「等待连接」——这正是用户报的问题。
+    /// 「耳机状态」区分支持头部追踪的 AirPods 与普通蓝牙/有线耳机，避免非空间音频耳机误报可用。
     static func airpodsText(_ service: BojiAirPodsMotionService) -> String {
         if service.authorizationDenied || service.linkState == .unauthorized { return "需要权限" }
+        if service.isMotionHeadphoneConnected || service.isStreamingHeadMotion { return "已连接" }
+        if service.isHeadphoneRouteActive && service.hasConfirmedNonMotionHeadphone { return "普通耳机" }
         if service.isHeadphoneRouteActive { return "已连接" }
         return "未连接"
     }
 
     static func airpodsColor(_ service: BojiAirPodsMotionService) -> Color {
         if service.authorizationDenied || service.linkState == .unauthorized { return .red }
+        if service.isMotionHeadphoneConnected || service.isStreamingHeadMotion { return BojiColor.emerald }
+        if service.isHeadphoneRouteActive && service.hasConfirmedNonMotionHeadphone { return .orange }
         if service.isHeadphoneRouteActive { return BojiColor.emerald }
         return .orange
     }
 
-    /// 姿态检测状态单独一行：把「耳机没参与姿态检测」和「耳机没连上」彻底分开，
-    /// 不再让用户以为耳机没连上。
+    /// 姿态检测状态单独一行：清晰区分「正在追踪 / 支持且就绪 / 普通耳机不支持 / 未佩戴」。
     static func airpodsMotionText(_ service: BojiAirPodsMotionService) -> String {
-        if service.isStreamingHeadMotion { return "姿态检测进行中" }
-        if service.linkState == .unauthorized { return "需要「运动与健身」权限" }
+        if service.isStreamingHeadMotion { return "姿态追踪进行中" }
+        if service.authorizationDenied || service.linkState == .unauthorized { return "需要「运动与健身」权限" }
         // `.unsupported` 指的是这台 iPhone 不支持耳机头部运动，不是「这副耳机不行」。
-        if service.linkState == .unsupported { return "此 iPhone 不支持耳机头部姿态" }
-        if service.isHeadphoneRouteActive { return "姿态检测未启动" }
-        return "等耳机接入后可用"
+        if service.linkState == .unsupported { return "此 iPhone 不支持头部追踪" }
+        if service.isMotionHeadphoneConnected { return "支持头部追踪，已就绪" }
+        if service.isHeadphoneRouteActive && service.hasConfirmedNonMotionHeadphone { return "当前耳机不支持头部追踪" }
+        if service.isHeadphoneRouteActive { return "耳机已连接，检测传感器中" }
+        return "戴上支持的 AirPods 后可用"
     }
 }
 

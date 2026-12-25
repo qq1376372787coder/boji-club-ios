@@ -79,11 +79,11 @@ enum BojiLivePalette {
         if ["cat", "dog", "octopus"].contains(kind) { return BojiWidgetTheme.accent(for: kind, scheme: .light) }
         return Color(red: 0.42, green: 0.58, blue: 0.82)
     }
-    /// 休息倒计时：浅色石板灰 / 深色雾蓝（和记录组数页的休息操作台一致）。
+    /// 休息倒计时：品牌 Logo 钢雾蓝（浅色 #4B6D9B / 深色 #8FAED6，与训练页及迷你条一致）。
     static let rest = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0xB4 / 255, green: 0xC6 / 255, blue: 0xE0 / 255, alpha: 1)
-            : UIColor(red: 0x4E / 255, green: 0x55 / 255, blue: 0x63 / 255, alpha: 1)
+            ? UIColor(red: 143 / 255, green: 174 / 255, blue: 214 / 255, alpha: 1)
+            : UIColor(red: 75 / 255, green: 109 / 255, blue: 155 / 255, alpha: 1)
     })
 }
 
@@ -162,13 +162,15 @@ private func restStart(_ state: TrainingActivityAttributes.ContentState, end: Da
 
 private func cardioSymbol(_ machine: String?) -> String {
     let name = machine ?? ""
-    if name.contains("单车") { return "figure.indoor.cycle" }
+    if name.contains("单车") || name.contains("骑行") { return "figure.indoor.cycle" }
     if name.contains("椭圆") { return "figure.elliptical" }
     if name.contains("划船") { return "figure.rower" }
-    if name.contains("楼梯") { return "figure.stair.stepper" }
+    if name.contains("滑雪") { return "figure.skiing.crosscountry" }
+    if name.contains("楼梯") || name.contains("爬楼") { return "figure.stair.stepper" }
     if name.contains("跳绳") { return "figure.jumprope" }
     if name.contains("泳") { return "figure.pool.swim" }
-    return "figure.walk.treadmill"
+    if name.contains("跑步") || name.contains("跑台") || name.contains("慢跑") || name.contains("室内跑") || name.contains("户外跑") || name.contains("爬坡") { return "figure.walk.treadmill" }
+    return "figure.mixed.cardio"
 }
 
 private func liveActivityURL(mode: TrainingActivityAttributes.ContentState.Mode, dateKey: String?) -> URL? {

@@ -1198,7 +1198,8 @@ struct ShareCardPreview: View {
     }
     private func selectPage(_ index: Int) {
         guard files.indices.contains(index) else { return }
-        selectedPage = index; image = UIImage(contentsOfFile: files[index].path)
+        selectedPage = index
+        image = BojiImagePipeline.shared.thumbnailSync(at: files[index], maxPixelSize: 1600) ?? UIImage(contentsOfFile: files[index].path)
         if image == nil { error = "分享图片读取失败，请重新生成。" }
     }
 }
@@ -1414,7 +1415,7 @@ private struct BojiFreeformPosterEditorSheet: View {
                     .background(Color.appBackground.ignoresSafeArea())
                     .navigationTitle("导出预览")
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { exported = nil } } }
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { exported = nil } } }
                 }
             }
             .clubKeyboardDone()

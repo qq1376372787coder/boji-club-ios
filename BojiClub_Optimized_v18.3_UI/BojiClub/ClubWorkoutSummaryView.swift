@@ -420,7 +420,6 @@ struct ClubWorkoutSummaryView: View {
     @State private var b180ScrollRequest = 0
     @State private var b180ExpandedExercises: Set<UUID> = []
     @State private var didInitExpandedExercises = false
-    @State private var b180ComparisonExpanded = true
 
     private var summary: ClubWorkoutSummary? {
         cachedSummary ?? ClubWorkoutSummaryRules.make(state: store.state, date: date, sessionID: sessionID)
@@ -625,7 +624,7 @@ struct ClubWorkoutSummaryView: View {
                     let km = done.reduce(0.0) { $0 + ($1.distanceKM ?? 0) }
                     let kcal = done.reduce(0.0) { $0 + ($1.cardioCalories ?? 0) }
                     HStack(spacing: 16) {
-                        Image(systemName: block.isRunningExercise ? "figure.run" : "figure.walk.motion")
+                        Image(systemName: block.isRunningExercise ? "figure.run" : BojiCardioMachineKind.infer(from: block.displayName).symbol)
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(done.isEmpty ? BojiColor.textTertiary : BojiColor.emerald)
                             .frame(width: 24)
@@ -652,8 +651,17 @@ struct ClubWorkoutSummaryView: View {
     }
 
     private var workoutTitle: String {
+        let dayRecord = store.log(for: date)
+        if let custom = dayRecord.workoutSessions?.first(where: { $0.id == sessionID })?.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
+        if let custom = dayRecord.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
         if let detail = sessionCardioDetail {
-            return detail.machine.title
+            return detail.displayTitle
         }
         let exercises = summary?.exercises ?? []
         if let first = exercises.first?.name, !first.isEmpty {
@@ -749,24 +757,30 @@ struct ClubWorkoutSummaryView: View {
                         .id(b180Tab)
 
                         if Calendar.current.isDateInToday(date) && !isCardioOnlySession {
-                            Button {
-                                BojiHaptics.selection()
-                                activeSheet = .postCardio
-                            } label: {
-                                Label("新增有氧（爬坡机 / 跑步机 / 单车）", systemImage: "plus")
-                            }
-                            .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .large, fillsWidth: true))
-
-                            Button {
-                                BojiHaptics.tick()
-                                if store.reopenWorkoutSession(sessionID: sessionID, on: date) {
-                                    // BUILD181 #3：由上层接管时只交给上层换内容；原来先 dismiss() 会把整个全屏页收掉再重开。
-                                    if let onEditWorkout { onEditWorkout() } else { dismiss() }
+                            VStack(spacing: 10) {
+                                Button {
+                                    BojiHaptics.selection()
+                                    activeSheet = .postCardio
+                                } label: {
+                                    Label("新增有氧（爬坡机 / 跑步机 / 单车）", systemImage: "plus")
                                 }
-                            } label: {
-                                Label("点错了？继续本场训练", systemImage: "arrow.uturn.backward.circle")
+                                .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
+
+                                Button {
+                                    BojiHaptics.tick()
+                                    if store.reopenWorkoutSession(sessionID: sessionID, on: date) {
+                                        // BUILD181 #3：由上层接管时只交给上层换内容；原来先 dismiss() 会把整个全屏页收掉再重开。
+                                        if let onEditWorkout { onEditWorkout() } else { dismiss() }
+                                    }
+                                } label: {
+                                    Label("点错了？继续本场训练", systemImage: "arrow.uturn.backward.circle")
+                                }
+                                .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
                             }
-                            .buttonStyle(BojiCanonicalButtonStyle(kind: .secondary, size: .regular, fillsWidth: true))
+                        }
+
+                        if Calendar.current.isDateInToday(date) {
+                            tonightReportFootnote
                         }
 
                         Spacer().frame(height: 24)
@@ -888,6 +902,7 @@ struct ClubWorkoutSummaryView: View {
                 }
             }
             if isFreshFinish && health.writeWorkoutsEnabled, let ownerID,
+               sessionRecord?.importedHealthWorkoutID == nil,
                !store.watchOwnsHealthWorkout(on: date, sessionID: sessionID), realRunRecord?.source != "watch" {
                 if let snapshot = ConfirmedWorkoutSnapshot.make(owner: ownerID, date: date, sessionID: sessionID, day: store.log(for: date)),
                    let start = snapshot.startedAt, let end = snapshot.endedAt {
@@ -1000,15 +1015,35 @@ struct ClubWorkoutSummaryView: View {
             effortRatingCard
             // BUILD188 #10：手表记的组里可能记错的，训练完马上让用户改（改过的会让手表越记越准）。
             BojiSenseReviewCard(date: date, sessionID: sessionID)
-            // BUILD170：训练完成页 → 日报联动。告诉用户这场训练会写进几点的日报。
-            // BUILD188 #4：完成页不再放「现在就生成」，只保留时间、改时间和自动生成开关。
-            if Calendar.current.isDateInToday(date) {
-                // BUILD182 #14：原来「写进今晚日报」跳转卡 + 时间条两个框，合成一张「今晚的日报」卡。
-                BojiTonightReportCard()
-            }
             mixedCardioBlocksCard
             strengthEnergyCard
         }
+    }
+
+    /// 紧凑单行日报提示，替代原来冗重的「今晚的日报」独立白卡。
+    private var tonightReportFootnote: some View {
+        let copy: String = {
+            guard ai.routingConsentGranted else {
+                return "开启云端 AI 后，本场训练会自动汇总进今日日报"
+            }
+            if automation.settings.dailyEnabled {
+                let dayWord = automation.settings.dayShift215 == 1 ? "次日" : "今晚"
+                let clock = BojiReportDiscovery.hourText(automation.settings.dailyHour)
+                return "本场训练将自动写进\(dayWord) \(clock) 的 AI 日报"
+            }
+            return "本场训练已计入今日记录，将在生成今日 AI 日报时一并复盘"
+        }()
+        return HStack(spacing: 6) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(BojiColor.textTertiary)
+            Text(copy)
+                .font(.system(size: 13))
+                .foregroundStyle(BojiColor.textTertiary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.top, 2)
     }
 
     /// v13 #6：本场训练肌群分布卡（正背面肌群热力图 + 有效正式组数排行）。
@@ -1301,12 +1336,26 @@ struct ClubWorkoutSummaryView: View {
                             )
                             .frame(height: 270)
                         }
-                        ZStack {
-                            Circle().fill(Color.white).frame(width: 44, height: 44).shadow(color: .black.opacity(0.14), radius: 6, y: 2)
-                            Circle().fill(realRunRecord != nil ? BojiColor.emerald : BojiColor.inkPrimary).frame(width: 34, height: 34)
-                            Image(systemName: realRunRecord != nil ? "figure.run" : "dumbbell.fill")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(.white)
+                        ZStack(alignment: .bottomTrailing) {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.white)
+                                    .frame(width: 52, height: 52)
+                                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                                ClubAvatarView(profile: store.state.profile, size: 46, ringOpacity: 0, ringWidth: 0)
+                            }
+                            ZStack {
+                                Circle()
+                                    .fill(Color.white)
+                                    .frame(width: 21, height: 21)
+                                Circle()
+                                    .fill(realRunRecord != nil ? BojiColor.emerald : BojiColor.inkPrimary)
+                                    .frame(width: 17, height: 17)
+                                Image(systemName: realRunRecord != nil ? "figure.run" : "dumbbell.fill")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .offset(x: 3, y: 3)
                         }
                     }
                     .frame(height: 270)
@@ -1402,9 +1451,18 @@ struct ClubWorkoutSummaryView: View {
                 HStack(spacing: 8) {
                     Text(ClubDates.label(date, format: "yyyy年M月d日"))
                     Text(timeRangeLabel)
-                    HStack(spacing: 4) {
-                        Image(systemName: "iphone")
-                        Text("iPhone")
+                    // BUILD214：事后补记的训练标一下，时间是用户估的、没有实时计时。
+                    if store.isBackfilledSession(on: date, sessionID: sessionID) {
+                        Text("补记")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(BojiColor.textPrimary.opacity(0.08), in: Capsule())
+                    } else {
+                        HStack(spacing: 4) {
+                            Image(systemName: "iphone")
+                            Text("iPhone")
+                        }
                     }
                 }
                 .font(.caption)
@@ -1508,10 +1566,10 @@ struct ClubWorkoutSummaryView: View {
         let machine = detail?.machine
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Image(systemName: machine?.symbol ?? "figure.run")
+                Image(systemName: machine?.symbol ?? "figure.mixed.cardio")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(BojiColor.emerald)
-                Text(machine != nil ? "\(machine!.title)  有氧核心数据" : "有氧训练核心数据")
+                Text(detail != nil ? "\(detail!.displayTitle)  有氧核心数据" : "有氧训练核心数据")
                     .font(.headline.weight(.bold))
                     .foregroundStyle(BojiColor.textPrimary)
             }
@@ -1535,7 +1593,14 @@ struct ClubWorkoutSummaryView: View {
                             cardioMetricTile(title: "平均速度", value: String(format: "%.1f", avgSpeed), unit: "km/h")
                         }
                         if avgIncline > 0, let m = machine {
-                            cardioMetricTile(title: m.secondaryControlLabel.replacingOccurrences(of: " %", with: ""), value: String(format: "%.1f", avgIncline), unit: m.secondaryUnit)
+                            let metricTitle = m.secondaryControlLabel.replacingOccurrences(of: " %", with: "")
+                            if m.usesIntensityPicker {
+                                cardioMetricTile(title: metricTitle, value: m.intensityLabel(for: avgIncline), unit: "")
+                            } else if m.secondaryUnit == "%" {
+                                cardioMetricTile(title: metricTitle, value: String(format: "%.1f", avgIncline), unit: m.secondaryUnit)
+                            } else {
+                                cardioMetricTile(title: metricTitle, value: "\(Int(avgIncline.rounded()))", unit: m.secondaryUnit)
+                            }
                         }
                         if dist > 0 && (elev >= 1 || machine?.usesElevationPrimary == true) {
                             cardioMetricTile(title: "等效距离", value: String(format: "%.2f", dist), unit: "km")
@@ -1545,7 +1610,7 @@ struct ClubWorkoutSummaryView: View {
                     if let segments = detail?.segments, segments.count > 1 {
                         Divider().overlay(BojiColor.divider)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("速度 / 坡度分段记录（\(segments.count) 段）")
+                            Text(Self.cardioSegmentsHeader(machine: machine, count: segments.count))
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(BojiColor.textSecondary)
                             ForEach(Array(segments.prefix(8).enumerated()), id: \.element.id) { idx, seg in
@@ -1555,7 +1620,7 @@ struct ClubWorkoutSummaryView: View {
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(BojiColor.textSecondary)
                                     Spacer()
-                                    Text(String(format: "%.1f km/h，坡度 %.1f%%", seg.speedKMH, seg.inclinePercent))
+                                    Text(Self.cardioSegmentDetail(machine: machine, segment: seg))
                                         .font(.caption.weight(.semibold).monospacedDigit())
                                         .foregroundStyle(BojiColor.textPrimary)
                                 }
@@ -1566,6 +1631,36 @@ struct ClubWorkoutSummaryView: View {
                 .padding(.vertical, 4)
             }
         }
+    }
+
+    private static func cardioSegmentsHeader(machine: BojiCardioMachineKind?, count: Int) -> String {
+        guard let m = machine else { return "速度 / 坡度分段记录（\(count) 段）" }
+        let secTitle = m.secondaryControlLabel.replacingOccurrences(of: " %", with: "")
+        if m.supportsSpeed && m.supportsIncline { return "速度 / \(secTitle)分段记录（\(count) 段）" }
+        if m.supportsIncline { return "\(secTitle)分段记录（\(count) 段）" }
+        return "分段记录（\(count) 段）"
+    }
+
+    private static func cardioSegmentDetail(machine: BojiCardioMachineKind?, segment seg: CardioIntervalSegment) -> String {
+        guard let m = machine else {
+            return String(format: "%.1f km/h，坡度 %.1f%%", seg.speedKMH, seg.inclinePercent)
+        }
+        var items: [String] = []
+        if m.supportsSpeed && seg.speedKMH > 0 {
+            items.append(m == .cycling ? "\(Int(seg.speedKMH.rounded())) km/h" : String(format: "%.1f km/h", seg.speedKMH))
+        }
+        if m.supportsIncline {
+            let secTitle = m.secondaryControlLabel.replacingOccurrences(of: " %", with: "")
+            if m.secondaryUnit == "%" {
+                items.append("\(secTitle) " + String(format: "%.1f%%", seg.inclinePercent))
+            } else {
+                let cleanLabel = secTitle.hasSuffix(m.secondaryUnit) ? String(secTitle.dropLast(m.secondaryUnit.count)) : secTitle
+                items.append("\(cleanLabel) \(Int(seg.inclinePercent.rounded())) \(m.secondaryUnit)")
+            }
+        } else if m.usesIntensityPicker {
+            items.append(m.intensityLabel(for: seg.inclinePercent))
+        }
+        return items.joined(separator: "，")
     }
 
     private func cardioMetricTile(title: String, value: String, unit: String) -> some View {
@@ -2116,43 +2211,54 @@ struct ClubWorkoutSummaryView: View {
     // MARK: - 5. 历史对比
 
     private func comparisonSection(_ summary: ClubWorkoutSummary) -> some View {
-        DisclosureGroup("与上次同动作比较", isExpanded: $b180ComparisonExpanded) {
-            VStack(alignment: .leading, spacing: 10) {
-                let comparisons = summary.comparisons
+        let comparisons = summary.comparisons
+        return BojiCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("与上次同动作比较")
+                        .font(.headline)
+                        .foregroundStyle(BojiColor.textPrimary)
+                    if !comparisons.isEmpty {
+                        Text("\(comparisons.count) 项")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(BojiColor.textSecondary)
+                    }
+                    Spacer()
+                }
+
                 if comparisons.isEmpty {
-                    Text("暂无同动作的历史对比数据。")
-                        .font(.caption)
+                    Text("暂无同动作的历史对比数据，完成下一次同类训练后这里会自动呈现进步幅度。")
+                        .font(.subheadline)
                         .foregroundStyle(BojiColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 6)
                 } else {
-                    ForEach(comparisons) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(item.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(BojiColor.textPrimary)
-                                Spacer()
-                                let diff = item.currentValue - item.priorValue
-                                Text("较上次: \(diff >= 0 ? "+" : "")\(diff) \(item.unit)")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(diff >= 0 ? BojiColor.emerald : Color.orange)
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(comparisons) { item in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(item.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(BojiColor.textPrimary)
+                                    Spacer()
+                                    let diff = item.currentValue - item.priorValue
+                                    Text("较上次 \(diff >= 0 ? "+" : "")\(diff) \(item.unit)")
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(diff >= 0 ? BojiColor.emerald : Color.orange)
+                                }
+                                Text("上次记录于 \(item.priorDate)  \(item.priorSets) 组")
+                                    .font(.caption2)
+                                    .foregroundStyle(BojiColor.textTertiary)
                             }
-                            Text("上次记录于 \(item.priorDate) / \(item.priorSets) 组")
-                                .font(.caption2)
-                                .foregroundStyle(BojiColor.textTertiary)
-                        }
-                        .padding(.vertical, 4)
-                        if item.id != comparisons.last?.id {
-                            Divider().overlay(BojiColor.divider)
+                            .padding(.vertical, 4)
+                            if item.id != comparisons.last?.id {
+                                Divider().overlay(BojiColor.divider)
+                            }
                         }
                     }
                 }
             }
-            .padding(.top, 8)
         }
-        .font(.subheadline.weight(.medium))
-        .foregroundStyle(BojiColor.textPrimary)
-        .padding(.horizontal, 4)
     }
 
     private func posterData() -> BojiWorkoutPosterData? {

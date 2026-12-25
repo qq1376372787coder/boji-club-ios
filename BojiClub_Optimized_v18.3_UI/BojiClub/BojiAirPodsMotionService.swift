@@ -96,12 +96,18 @@ final class BojiAirPodsMotionService: ObservableObject {
     /// 旧实现只用 `linkState == .streaming` 表示已连接，而 `.streaming` 必须等真实姿态帧到达才会被置位，
     /// 于是「连着耳机但没点开始读取」永远显示「等待连接」。
     @Published private(set) var isHeadphoneRouteActive: Bool = false
+    /// 当前接入的耳机是否经 CoreMotion 实测确认支持头部姿态追踪（AirPods Pro / Max / 3 / 4）。
+    /// 仅由 CMHeadphoneMotionManagerDelegate.didConnect 或真实姿态帧置 true，断开/切换路由即复位，
+    /// 彻底区分「普通蓝牙/有线耳机」与「支持空间头部追踪的 AirPods」。
+    @Published private(set) var isMotionHeadphoneConnected: Bool = false
+    /// 当前音频路由已接入耳机，但探测超时未收到头部姿态连接事件/数据帧（即普通蓝牙/有线耳机）。
+    @Published private(set) var hasConfirmedNonMotionHeadphone: Bool = false
 
     /// 耳机是否已连接。音频路由是权威来源；正在收姿态帧说明耳机一定在，作为兜底。
     var isHeadphoneConnected: Bool { isHeadphoneRouteActive || isStreamingHeadMotion }
-    /// 是否真正具备点头/摇头确认能力：必须已开启开关、耳机已接入、设备支持头部运动且未拒绝权限。
+    /// 是否真正具备点头/摇头确认能力：必须已开启开关、经确认接入支持头部追踪的耳机、设备支持且未拒绝权限。
     var canDetectHeadGestures: Bool {
-        nodConfirmEnabled && isHeadphoneConnected && deviceSupportsHeadphoneMotion && !authorizationDenied
+        nodConfirmEnabled && (isMotionHeadphoneConnected || isStreamingHeadMotion) && deviceSupportsHeadphoneMotion && !authorizationDenied
     }
     /// 耳机实测采样率（Hz）：由 CMDeviceMotion.timestamp 相邻差分估算，只用于 DEBUG 观测，
     /// 没有任何 UI 读取，所以不做 @Published（原来每 0.5s 白白让整条视图链失效一次）。
@@ -159,8 +165,15 @@ final class BojiAirPodsMotionService: ObservableObject {
     private var smoothedSampleRateHz: Double?
     private var lastSampleRatePublishAt: Date = .distantPast
     private var linkWatchdogTask: Task<Void, Never>?
+    private var capabilityProbeTask: Task<Void, Never>?
+    private var isProbingCapability = false
+    private var isHeadPreviewRequested = false
+    private var lastProbedRouteSignature: String = ""
     private var routeObserverToken: NSObjectProtocol?
     private var foregroundObserverToken: NSObjectProtocol?
+
+    private static let motionUIDCacheKey = "boji.sense.airpods.knownMotionUIDs"
+    private static let nonMotionUIDCacheKey = "boji.sense.airpods.knownNonMotionUIDs"
 
     /// 视为「耳机已接入」的输出端口。蓝牙 A2DP / HFP / LE 覆盖 AirPods 与绝大多数蓝牙耳机，
     /// 有线耳机同样算「耳机在」，避免换设备后状态点误报未连接。
@@ -185,14 +198,29 @@ final class BojiAirPodsMotionService: ObservableObject {
         self.motionProxy.onConnect = { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                self.refreshAudioRoute()
+                let wasProbing = self.isProbingCapability
+                self.isProbingCapability = false
+                self.capabilityProbeTask?.cancel()
+                self.capabilityProbeTask = nil
+                self.isMotionHeadphoneConnected = true
+                self.hasConfirmedNonMotionHeadphone = false
+                self.refreshAudioRoute(triggerProbe: false)
+                self.recordMotionCapability(uid: self.lastProbedRouteSignature, supported: true)
                 // 耳机中途戴上时重新接管：补开真实 CoreMotion 流
                 self.resumeRealMotionAfterHeadphoneConnect()
+                if wasProbing {
+                    self.stopMotionIfOnlyProbing()
+                }
             }
         }
         self.motionProxy.onDisconnect = { [weak self] in
             Task { @MainActor in
-                self?.refreshAudioRoute()
+                guard let self else { return }
+                self.isMotionHeadphoneConnected = false
+                self.isStreamingHeadMotion = false
+                if self.linkState == .streaming { self.linkState = .waitingForDevice }
+                self.refreshAudioRoute(triggerProbe: false)
+                self.syncWorkoutStandbyState()
             }
         }
         self.synthesizer.delegate = speechDelegate
@@ -207,6 +235,7 @@ final class BojiAirPodsMotionService: ObservableObject {
     // MARK: - 实时读取与角度校准
 
     func startHeadPreview(allowSimulatorFallback: Bool = true) {
+        isHeadPreviewRequested = true
         // 权限可能刚被放开，先按系统当前值校正一次。
         syncAuthorizationState()
         if motionManager.isDeviceMotionAvailable {
@@ -229,24 +258,97 @@ final class BojiAirPodsMotionService: ObservableObject {
     }
 
     func stopHeadPreviewIfIdle() {
-        guard activeRunExerciseID == nil, pendingConfirmation == nil, !isWorkoutStandbyActive else { return }
+        isHeadPreviewRequested = false
+        guard activeRunExerciseID == nil, pendingConfirmation == nil, !isWorkoutStandbyActive, !isCollectingCalibration, capabilityProbeTask == nil else { return }
+        stopAllMotionFeeds()
+    }
+
+    private func stopMotionIfOnlyProbing() {
+        guard activeRunExerciseID == nil, pendingConfirmation == nil, !isWorkoutStandbyActive, !isCollectingCalibration, !isHeadPreviewRequested else { return }
         stopAllMotionFeeds()
     }
 
     /// 训练生命周期调用：力量训练进行中（未暂停/未结束）传 true，暂停/结束/登出传 false。
-    /// 仅在用户开启点头确认且支持头部追踪的耳机已连接时，才真正启用静音音频保活并预热 CoreMotion 流。
+    /// 仅在用户开启点头确认且支持头部追踪的耳机已连接时，才真正启用静音音频保活并预热 CoreMotion 流；
+    /// 若当前刚接入耳机尚未探测完能力，先执行一次 2.5s 轻量探测确认是否为空间追踪 AirPods。
     func setWorkoutStandby(_ active: Bool) {
-        guard workoutStandbyRequested != active else {
-            if active { syncWorkoutStandbyState() }
-            return
-        }
+        let changed = (workoutStandbyRequested != active)
         workoutStandbyRequested = active
-        syncWorkoutStandbyState()
+        if active, nodConfirmEnabled, isHeadphoneRouteActive, !isMotionHeadphoneConnected, !hasConfirmedNonMotionHeadphone {
+            probeMotionHeadphoneCapability(force: true)
+        }
+        if changed || active {
+            syncWorkoutStandbyState()
+        }
     }
 
     /// 供手表事件刚抵达时即时刷新一次路由与权限快照，避免后台挂起期间状态陈旧。
     func refreshAudioRouteNow() {
-        refreshAudioRoute()
+        refreshAudioRoute(triggerProbe: true)
+    }
+
+    /// 对当前音频路由上的耳机做一次最多 2.5 秒的轻量能力探测：
+    /// 若是 AirPods Pro / Max / 3 / 4，约 0.2s 内即收到 didConnect 或首帧并立刻确认；
+    /// 若是普通蓝牙/有线耳机，2.5s 后干净停流并缓存为非头部追踪耳机，不再空耗电或误开点头门控。
+    private func probeMotionHeadphoneCapability(force: Bool = false) {
+        guard !isProbingCapability,
+              capabilityProbeTask == nil,
+              isHeadphoneRouteActive,
+              motionManager.isDeviceMotionAvailable,
+              !authorizationDenied,
+              !isMotionHeadphoneConnected,
+              !isStreamingHeadMotion else { return }
+        let authStatus = CMHeadphoneMotionManager.authorizationStatus()
+        // 非用户主动场景下仅在已授权时静默探测，避免冷启动弹出系统运动权限弹窗
+        guard force || authStatus == .authorized else { return }
+
+        let probingSignature = lastProbedRouteSignature
+        isProbingCapability = true
+        // 先启动定时任务再起流，确保完全不可重入
+        capabilityProbeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled, let self else { return }
+            self.capabilityProbeTask = nil
+            self.isProbingCapability = false
+            if !self.isMotionHeadphoneConnected && !self.isStreamingHeadMotion {
+                if self.isHeadphoneRouteActive && self.lastProbedRouteSignature == probingSignature {
+                    self.hasConfirmedNonMotionHeadphone = true
+                    self.recordMotionCapability(uid: probingSignature, supported: false)
+                }
+                self.stopMotionIfOnlyProbing()
+            } else {
+                self.syncWorkoutStandbyState()
+                self.stopMotionIfOnlyProbing()
+            }
+        }
+        startRealCoreMotionIfNeeded()
+    }
+
+    /// 持久化按物理耳机 UID 缓存头部追踪能力，确保同一副 AirPods Pro 在锁屏后台冷唤醒或切换 A2DP/HFP 时 0ms 识别可用。
+    private func cachedMotionCapability(for signature: String) -> Bool? {
+        guard !signature.isEmpty else { return nil }
+        let motionUIDs = UserDefaults.standard.stringArray(forKey: Self.motionUIDCacheKey) ?? []
+        if motionUIDs.contains(signature) { return true }
+        let nonMotionUIDs = UserDefaults.standard.stringArray(forKey: Self.nonMotionUIDCacheKey) ?? []
+        if nonMotionUIDs.contains(signature) { return false }
+        return nil
+    }
+
+    private func recordMotionCapability(uid signature: String, supported: Bool) {
+        guard !signature.isEmpty else { return }
+        var motionUIDs = UserDefaults.standard.stringArray(forKey: Self.motionUIDCacheKey) ?? []
+        var nonMotionUIDs = UserDefaults.standard.stringArray(forKey: Self.nonMotionUIDCacheKey) ?? []
+        motionUIDs.removeAll { $0 == signature }
+        nonMotionUIDs.removeAll { $0 == signature }
+        if supported {
+            motionUIDs.append(signature)
+            if motionUIDs.count > 24 { motionUIDs.removeFirst(motionUIDs.count - 24) }
+        } else {
+            nonMotionUIDs.append(signature)
+            if nonMotionUIDs.count > 24 { nonMotionUIDs.removeFirst(nonMotionUIDs.count - 24) }
+        }
+        UserDefaults.standard.set(motionUIDs, forKey: Self.motionUIDCacheKey)
+        UserDefaults.standard.set(nonMotionUIDs, forKey: Self.nonMotionUIDCacheKey)
     }
 
     private func syncWorkoutStandbyState() {
@@ -522,7 +624,7 @@ final class BojiAirPodsMotionService: ObservableObject {
             }
         }
 
-        refreshAudioRoute()
+        refreshAudioRoute(triggerProbe: true)
     }
 
     private func handleAudioSessionInterruption(_ type: AVAudioSession.InterruptionType?) {
@@ -542,7 +644,7 @@ final class BojiAirPodsMotionService: ObservableObject {
     }
 
     private func handleAudioRouteChange(_ reason: AVAudioSession.RouteChangeReason?) {
-        refreshAudioRoute()
+        refreshAudioRoute(triggerProbe: true)
         syncWorkoutStandbyState()
         // 训练或跑步中途重新戴上耳机时自动恢复姿态流。
         if isHeadphoneConnected, activeRunExerciseID != nil || pendingConfirmation != nil {
@@ -557,15 +659,49 @@ final class BojiAirPodsMotionService: ObservableObject {
 
     /// 重新读取当前音频路由，刷新「耳机已连接」与耳机硬件能力。
     /// 这是唯一写 `isHeadphoneRouteActive` 的地方，避免多处状态互相覆盖。
-    private func refreshAudioRoute() {
+    /// `triggerProbe` 默认为 false：在起流 / 停流内部调用时绝不重入探测，防止递归调用栈溢出。
+    private func refreshAudioRoute(triggerProbe: Bool = false) {
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-        let routed = outputs.contains { Self.headphonePortTypes.contains($0.portType) }
+        let headphoneOutputs = outputs.filter { Self.headphonePortTypes.contains($0.portType) }
+        let routed = !headphoneOutputs.isEmpty
+        // 仅按物理耳机 UID（回退 portName）标识同一副耳机，不包含 A2DP/HFP 等瞬态 portType，
+        // 避免播报语音或来电切换协议时把同一副 AirPods Pro 的头部追踪状态误清空。
+        let routeSignature = Array(Set(headphoneOutputs.map { out in
+            let id = out.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+            return id.isEmpty ? out.portName : id
+        })).sorted().joined(separator: "|")
+
         if isHeadphoneRouteActive != routed {
             isHeadphoneRouteActive = routed
             #if DEBUG
             let names = outputs.map { "\($0.portType.rawValue)/\($0.portName)" }.joined(separator: ",")
             print("[AirPods] 音频路由 → \(routed ? "耳机已接入" : "无耳机") [\(names)]")
             #endif
+        }
+
+        // 耳机拔出或切换了另一副物理耳机时，刷新头部追踪能力结论（优先命中本地 UID 缓存实现 0ms 恢复）
+        if !routed {
+            capabilityProbeTask?.cancel()
+            capabilityProbeTask = nil
+            isProbingCapability = false
+            lastProbedRouteSignature = ""
+            if isMotionHeadphoneConnected { isMotionHeadphoneConnected = false }
+            if hasConfirmedNonMotionHeadphone { hasConfirmedNonMotionHeadphone = false }
+        } else if routeSignature != lastProbedRouteSignature {
+            lastProbedRouteSignature = routeSignature
+            capabilityProbeTask?.cancel()
+            capabilityProbeTask = nil
+            isProbingCapability = false
+            if isStreamingHeadMotion {
+                isMotionHeadphoneConnected = true
+                hasConfirmedNonMotionHeadphone = false
+            } else if let cached = cachedMotionCapability(for: routeSignature) {
+                isMotionHeadphoneConnected = cached
+                hasConfirmedNonMotionHeadphone = !cached
+            } else {
+                isMotionHeadphoneConnected = false
+                hasConfirmedNonMotionHeadphone = false
+            }
         }
 
         // init 时的一次性能力快照会过期：耳机换了、连上或断开都要重读
@@ -590,6 +726,11 @@ final class BojiAirPodsMotionService: ObservableObject {
         } else if linkState == .unsupported {
             if !isStreamingHeadMotion { linkState = .waitingForDevice }
         }
+
+        // 仅在外部路由事件 / 冷启动 / 回前台时，对尚未缓存过的新耳机触发一次 2.5s 静默探测
+        if triggerProbe && routed && available && !isMotionHeadphoneConnected && !hasConfirmedNonMotionHeadphone {
+            probeMotionHeadphoneCapability(force: workoutStandbyRequested)
+        }
     }
 
     /// 把系统权威权限读回来，并且只在真的变化时改发布值，避免无意义刷新。
@@ -610,7 +751,7 @@ final class BojiAirPodsMotionService: ObservableObject {
     /// 回前台时调用：权限刚刚被放开的话，状态要自己恢复，不能让用户重进 App。
     private func recoverAfterPermissionChange() {
         let wasDenied = authorizationDenied
-        refreshAudioRoute()
+        refreshAudioRoute(triggerProbe: true)
         syncWorkoutStandbyState()
         guard wasDenied, !authorizationDenied else { return }
         isHardwareAvailable = motionManager.isDeviceMotionAvailable
@@ -618,7 +759,7 @@ final class BojiAirPodsMotionService: ObservableObject {
         if isHeadphoneRouteActive { startRealCoreMotionIfNeeded() }
     }
 
-    // MARK: - 8 秒点头/摇头确认门控
+    // MARK: - 10 秒点头/摇头确认门控
 
     func openConfirmationGate(
         title: String,
@@ -630,7 +771,7 @@ final class BojiAirPodsMotionService: ObservableObject {
         weight: Double,
         durationSeconds: Int? = nil,
         sourceBadge: String = "手表识别",
-        duration: TimeInterval = 8.0,
+        duration: TimeInterval = 10.0,
         onConfirm: @escaping @MainActor () -> Void,
         onReject: @escaping @MainActor () -> Void
     ) {
@@ -669,23 +810,29 @@ final class BojiAirPodsMotionService: ObservableObject {
         // 仅在真正支持头部姿态且未拒权时提示「点头确认」，避免普通蓝牙/有线耳机误导用户。
         let canNod = canDetectHeadGestures
         if canNod {
-            lastGestureStatus = "戴耳机点头一次确认上一组，摇头或点取消不会误记"
+            lastGestureStatus = "轻点一次头确认本组，摇头取消（低头看表不误触）"
             startHeadPreview(allowSimulatorFallback: false)
-            // 简短语音提示窗口开启，并播报识别次数/时长，手机放兜里也能不看屏确认。
+            // 极简播报（~1 秒说完），不抢占确认窗口
             let prompt: String = {
                 if let sec = item.durationSeconds, sec > 0 {
-                    return "完成一组，\(sec)秒，点头确认"
+                    return "\(sec)秒，点头确认"
                 }
                 if item.targetReps > 0 {
-                    return "完成一组，\(item.targetReps)次，点头确认"
+                    return "\(item.targetReps)次，点头确认"
                 }
                 return "完成一组，点头确认"
             }()
             speakCue(prompt, interrupt: true)
         } else if nodConfirmEnabled && authorizationDenied {
             lastGestureStatus = "未开启运动与健身权限，点下面的「立即确认完成」记入"
+        } else if nodConfirmEnabled && isHeadphoneRouteActive && !hasConfirmedNonMotionHeadphone && deviceSupportsHeadphoneMotion {
+            // 新接入耳机尚在探测首帧期间，仍主动起流兜底，收到首帧即可立刻支持点头
+            lastGestureStatus = "正在连接耳机头部传感器，也可直接点下方确认"
+            startHeadPreview(allowSimulatorFallback: false)
+        } else if nodConfirmEnabled && isHeadphoneRouteActive {
+            lastGestureStatus = "当前耳机不支持头部追踪，点下面的「立即确认完成」记入"
         } else if nodConfirmEnabled {
-            lastGestureStatus = "当前耳机不支持点头识别，点下面的「立即确认完成」记入"
+            lastGestureStatus = "未佩戴支持头部追踪的 AirPods，点「立即确认完成」记入"
         } else {
             lastGestureStatus = "点「立即确认完成」记入，点「修改数值」自己改"
         }
@@ -698,9 +845,9 @@ final class BojiAirPodsMotionService: ObservableObject {
             if self.activeRunExerciseID == nil && !self.isWorkoutStandbyActive {
                 self.stopAllMotionFeeds()
             }
-            // 过了 8 秒也保留这一组：卡片留着，按钮还能点，不替你决定丢弃。
+            // 超时保留这一组，绝不自动替用户记入或丢弃
             self.pendingConfirmationExpired = true
-            self.lastGestureStatus = "已过 8 秒，仍可点「立即确认完成」或「修改数值」"
+            self.lastGestureStatus = "没有确认，这一组不会自动记上"
         }
     }
 
@@ -834,16 +981,32 @@ final class BojiAirPodsMotionService: ObservableObject {
             let pitchDeg = motion.attitude.pitch * 180.0 / .pi
             let rollDeg = motion.attitude.roll * 180.0 / .pi
             let yawDeg = motion.attitude.yaw * 180.0 / .pi
+            // rotationRate 为耳机机身坐标系，随耳道斜角与 AirPods Pro/Max 佩戴结构偏转；
+            // 取旋转不变的三轴合角速度模长，避免单轴映射在部分耳型上误杀真实点头/摇头。
+            let rx = motion.rotationRate.x, ry = motion.rotationRate.y, rz = motion.rotationRate.z
+            let totalGyroSpeedRadS = sqrt(rx * rx + ry * ry + rz * rz)
             // 保留重力方向有符号竖直加速度（避免 abs() 全波整流导致步频翻倍）
             let gx = motion.gravity.x, gy = motion.gravity.y, gz = motion.gravity.z
             let gNorm = max(0.001, sqrt(gx * gx + gy * gy + gz * gz))
             let verticalG = (motion.userAcceleration.x * gx + motion.userAcceleration.y * gy + motion.userAcceleration.z * gz) / gNorm
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                // 这两项在起流后每帧都是同一个值，原来无条件赋值 = 每帧两次多余的
-                // objectWillChange。只在真正发生状态跃迁时写。
+                // 这两项在起流后每帧都是同一个值，只在真正发生状态跃迁时写。
                 if self.linkState != .streaming { self.linkState = .streaming }
                 if !self.isStreamingHeadMotion { self.isStreamingHeadMotion = true }
+                if !self.isMotionHeadphoneConnected {
+                    let wasProbing = self.isProbingCapability
+                    self.isProbingCapability = false
+                    self.isMotionHeadphoneConnected = true
+                    self.hasConfirmedNonMotionHeadphone = false
+                    self.capabilityProbeTask?.cancel()
+                    self.capabilityProbeTask = nil
+                    self.recordMotionCapability(uid: self.lastProbedRouteSignature, supported: true)
+                    self.syncWorkoutStandbyState()
+                    if wasProbing {
+                        self.stopMotionIfOnlyProbing()
+                    }
+                }
                 self.lastSampleAt = Date()
                 self.updateMeasuredSampleRate(withMotionTimestamp: t)
                 self.ingestMotionSample(
@@ -851,7 +1014,9 @@ final class BojiAirPodsMotionService: ObservableObject {
                     pitchDeg: pitchDeg,
                     rollDeg: rollDeg,
                     yawDeg: yawDeg,
-                    verticalAccelG: verticalG
+                    verticalAccelG: verticalG,
+                    pitchRateRadS: totalGyroSpeedRadS,
+                    yawRateRadS: totalGyroSpeedRadS
                 )
             }
         }
@@ -977,7 +1142,9 @@ final class BojiAirPodsMotionService: ObservableObject {
         pitchDeg: Double,
         rollDeg: Double,
         yawDeg: Double,
-        verticalAccelG: Double
+        verticalAccelG: Double,
+        pitchRateRadS: Double? = nil,
+        yawRateRadS: Double? = nil
     ) {
         // 全采样率写入普通属性：算法、校准、TimelineView 都读这里，但不会发布 objectWillChange。
         currentPitchDeg = pitchDeg
@@ -1037,12 +1204,23 @@ final class BojiAirPodsMotionService: ObservableObject {
             }
         }
 
-        if nodConfirmEnabled, pendingConfirmation != nil {
-            let decision = gestureGate.ingest(pitchDeg: pitchDeg, yawDeg: yawDeg, at: Date())
-            switch decision {
-            case .nodConfirm: confirmPendingNow(viaHeadGesture: true)
-            case .shakeReject: rejectPendingNow(viaHeadGesture: true)
-            case .none: break
+        if nodConfirmEnabled, let pending = pendingConfirmation {
+            let now = Date()
+            let totalWindow = pending.expiresAt.timeIntervalSince(pending.openedAt)
+            // 门控开启后前 0.25s 忽略放下器械的余震，不污染点头静止基准
+            if totalWindow < 2.0 || now.timeIntervalSince(pending.openedAt) >= 0.25 {
+                let decision = gestureGate.ingest(
+                    pitchDeg: pitchDeg,
+                    yawDeg: yawDeg,
+                    pitchRateRadS: pitchRateRadS,
+                    yawRateRadS: yawRateRadS,
+                    at: now
+                )
+                switch decision {
+                case .nodConfirm: confirmPendingNow(viaHeadGesture: true)
+                case .shakeReject: rejectPendingNow(viaHeadGesture: true)
+                case .none: break
+                }
             }
         }
     }

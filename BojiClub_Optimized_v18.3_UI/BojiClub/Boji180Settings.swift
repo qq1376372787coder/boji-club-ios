@@ -16,7 +16,7 @@ struct B180ProScrollOffsetKey: PreferenceKey {
 // MARK: - 订阅页：沉浸式头图
 //
 // BUILD182 #13：原来是一段金属圆环的品牌视频（BojiProHero.mov，素材里还带着「Pro」字样，和页面标题重复），和产品本身没关系。
-// 现在：四条品牌色带依次从屏幕外划进来，每条带出一个 Pro 能力的真实界面片段（拍照记餐 / 手表记组 / 每晚日报 / AI 排课），
+// 现在：四条品牌色带依次从屏幕外划进来，每条带出一个 Pro 能力的真实界面片段（拍照记餐 / 手表记组 / 每日简报 / AI 排课），
 // 最后四条带收拢拼成 B 定格。全程约 4.2 秒，只播一次；「减弱动态效果」时直接显示最后一帧。
 // 视频文件和播放器已删除（安装包小 3.4 MB）。
 
@@ -45,7 +45,7 @@ private enum B182ProBeat: Int, CaseIterable {
         switch self {
         case .meal: return "拍照记餐"
         case .watch: return "手表记组"
-        case .report: return "每晚日报"
+        case .report: return "每日简报"
         case .plan: return "AI 排课"
         }
     }

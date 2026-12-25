@@ -526,6 +526,67 @@ extension BojiPackPoster {
 }
 
 /// 训练包列表 / 开始训练面板里的一张封面卡：海报 + 名字一行。点一下 = 加到当天并打开训前准备。
+struct TrainingPackTile217: View {
+    let pack: ManualPlanTemplate
+    let date: Date
+    let width: CGFloat
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var size
+    @ObservedObject private var covers = BojiPackCoverStore.shared
+    @ObservedObject private var styles = BojiPackCoverStyleStore.shared
+
+    var body: some View {
+        let _ = covers.revision
+        let moves = BojiPlanPackEngine.movements(from: pack).filter(\.valid)
+        let sets = moves.reduce(0) { $0 + max(1, $1.effectiveSets.count) }
+        let info = "\(moves.count) 个动作  \(sets) 组"
+        let family = BojiPackFamily.of(parts: moves.map(\.muscle))
+        let palette = family.palette(for: styles.style(for: pack.id), dark: scheme == .dark)
+        let photo = covers.image(for: pack.id)
+        let large = size.isAccessibilitySize
+        return Button {
+            BojiHaptics.tick()
+            action()
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(pack.draft.title).font(.subheadline.weight(.bold))
+                    .lineLimit(large ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(info).font(.caption.weight(.medium).monospacedDigit())
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 20)
+            }
+            .foregroundStyle(photo == nil ? palette.text : Color.white)
+            .padding(12)
+            .frame(width: width, alignment: .leading)
+            .frame(minHeight: 108, alignment: .topLeading)
+            .background {
+                if let photo {
+                    Image(uiImage: photo).resizable().scaledToFill()
+                        .overlay(Color.black.opacity(0.62))
+                } else {
+                    palette.ground.overlay(alignment: .bottomTrailing) {
+                        ZStack {
+                            Circle().strokeBorder(palette.primary, lineWidth: 15).frame(width: 82, height: 82)
+                            Circle().fill(palette.secondary).frame(width: 24, height: 24).offset(x: -49, y: -17)
+                        }
+                        .offset(x: 10, y: 47)
+                        .opacity(0.82)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.bojiTap)
+        .accessibilityLabel("\(pack.draft.title)，\(info)")
+        .accessibilityHint(ClubDates.key(date) < ClubDates.key(Date())
+                            ? "预览并补记到\(ClubDates.label(date))" : "预览\(ClubDates.label(date))的训练包")
+    }
+}
+
 struct BojiPackPosterCard: View {
     let pack: ManualPlanTemplate
     var width: CGFloat? = 140
@@ -562,7 +623,7 @@ struct BojiPackPosterCard: View {
         .buttonStyle(.bojiTap)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("训练包 \(pack.draft.title)")
-        .accessibilityHint("轻点加到今天并开始准备")
+        .accessibilityHint("轻点查看训练包")
     }
 }
 

@@ -239,8 +239,8 @@ struct B183MetricTile: View {
 
 // MARK: v18 健康摘要行
 
-/// 健康 App「摘要」页同款的一行：
-/// 第一行：彩色图标 + 彩色名称 …… 状态 / 时间 + 箭头；第二行：大数字（左）…… 小图（右）。
+/// 身体页统一健康摘要行：
+/// 第一行统一使用 BojiRecordCardHeader（13pt 语义色图标 + 15pt 主标题 …… 状态/时间 + 箭头）；第二行：大数字（左）…… 小图（右）。
 struct BojiHealthSummaryRow198<Value: View, Trailing: View>: View {
     let title: String
     let symbol: String
@@ -253,27 +253,19 @@ struct BojiHealthSummaryRow198<Value: View, Trailing: View>: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: symbol)
-                        .font(.system(size: 15, weight: .semibold))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(tint)
-                        .frame(width: 20)
-                    Text(title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    if !caption.isEmpty {
-                        Text(caption)
-                            .font(.system(size: 13))
-                            .foregroundStyle(BojiColor.textSecondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                BojiRecordCardHeader(title: title, symbol: symbol, tint: tint) {
+                    HStack(spacing: 4) {
+                        if !caption.isEmpty {
+                            Text(caption)
+                                .font(.system(size: 13))
+                                .foregroundStyle(BojiColor.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(BojiColor.textTertiary)
                     }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(BojiColor.textTertiary)
                 }
                 HStack(alignment: .bottom, spacing: 12) {
                     value()
@@ -438,7 +430,7 @@ struct B183MetricDetailPage: View {
             .background(Color.appBackground.ignoresSafeArea())
             .navigationTitle(metric.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { SheetOnlyDismissButton() } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { SheetOnlyDismissButton() } }
             .task(id: range) { await load() }
             .bojiOnChange(of: range) { _, _ in BojiHaptics.selection(); selectedDate = nil }
         }

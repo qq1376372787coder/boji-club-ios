@@ -359,6 +359,8 @@ struct ReportPreviousAnalysesLink: View {
                     AIReportHistoryView(dateKey: dateKey, showsVersions: true)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton() } }
                 }
+                .environment(\.clubEmbeddedNavigation132, false)
+                .environment(\.clubPushed132, false)
                 .presentationDetents([.large])
             }
         }
@@ -374,9 +376,9 @@ struct ReportPreviousAnalysesLink: View {
 struct BojiAIModelSignature: Equatable {
     enum Brand: String, CaseIterable, Identifiable {
         // 当前服务的模型品牌
-        case ling, qwen, deepseek
+        case hunyuan, mimo, deepseek
         // 历史报告里仍可能出现，保留只读识别
-        case step, mimo, hunyuan, minimax, glm
+        case step, ling, qwen, minimax, glm
         var id: String { rawValue }
 
         /// 给用户看的正式名称。
@@ -387,7 +389,7 @@ struct BojiAIModelSignature: Equatable {
             case .ling: return "Ling大模型"
             case .qwen: return "Qwen大模型"
             case .deepseek: return "DeepSeek大模型"
-            case .mimo: return "小米 MiMo 大模型"
+            case .mimo: return "小米MiMo大模型"
             case .hunyuan: return "腾讯混元大模型"
             case .glm: return "智谱 GLM 大模型"
             }
@@ -396,9 +398,9 @@ struct BojiAIModelSignature: Equatable {
             switch self {
             case .step: return "上海阶跃星辰智能科技有限公司"
             case .minimax: return "上海稀宇科技有限公司（MiniMax）"
-            case .ling: return "蚂蚁百灵 · Ling-3.2-air"
-            case .qwen: return "阿里云百炼 · qwen4-35b-a3b"
-            case .deepseek: return "深度求索 · 新版由阿里云百炼提供推理服务"
+            case .ling: return "蚂蚁百灵（Ling-3.2-air）"
+            case .qwen: return "阿里云百炼（qwen4-35b-a3b）"
+            case .deepseek: return "深度求索（详见本次任务的服务平台）"
             case .mimo: return "小米科技有限责任公司"
             case .hunyuan: return "深圳市腾讯计算机系统有限公司"
             case .glm: return "北京智谱华章科技股份有限公司"
@@ -417,7 +419,7 @@ struct BojiAIModelSignature: Equatable {
             case .glm: return URL(string: "https://www.zhipuai.cn")
             }
         }
-        var isCurrent: Bool { [.ling, .qwen, .deepseek].contains(self) }
+        var isCurrent: Bool { [.hunyuan, .mimo, .deepseek].contains(self) }
         /// 服务端 provider / model 字符串里的识别关键词（小写）。
         var keywords: [String] {
             switch self {
@@ -436,14 +438,27 @@ struct BojiAIModelSignature: Equatable {
     var brand: Brand
     var modelLabel: String
 
-    var text: String { "内容由\(brand.displayName)生成" }
+    var hub219: Bool = false
+    var lead219: String { hub219 ? "由" : "内容由" }
+    var name219: String {
+        if hub219 && brand == .deepseek { return "深度求索DeepSeek大模型" }
+        if !hub219 && brand == .mimo { return "小米 MiMo 大模型" }
+        return brand.displayName
+    }
+    var text: String { "\(lead219)\(name219)生成" }
 
     static func resolve(provider: String?, model: String?) -> BojiAIModelSignature? {
         let raw = [provider ?? "", model ?? ""].joined(separator: " ").lowercased()
         guard !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         // 优先识别模型名，平台名称不等同于模型品牌。
         let order: [Brand] = [.qwen, .deepseek, .ling, .step, .minimax, .mimo, .glm, .hunyuan]
-        let modelID = (model ?? "").lowercased()
+        let modelID = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let sources: [String: Brand] = ["hy219": .hunyuan, "mimo219": .mimo, "ds219": .deepseek]
+        let models: [String: Brand] = ["hy4-flash": .hunyuan, "mimo-v2.6-flash": .mimo, "deepseek/deepseek-flash": .deepseek]
+        let channel = (provider ?? "").lowercased()
+        if let active = sources[channel] ?? (channel.isEmpty || channel == "tokenhub" ? models[modelID] : nil) {
+            return BojiAIModelSignature(brand: active, modelLabel: displayLabel(from: model) ?? active.displayName, hub219: true)
+        }
         let detected = order.first(where: { b in b.keywords.contains(where: { modelID.contains($0) }) })
         let fallback = order.first(where: { b in b.keywords.contains(where: { raw.contains($0) }) })
         guard let brand = detected ?? fallback ?? Brand(rawValue: (provider ?? "").lowercased()) else { return nil }
@@ -475,17 +490,17 @@ struct BojiAIModelBadge: View {
             BojiHaptics.tick()
             showInfo = true
         } label: {
-            (Text("内容由").foregroundColor(BojiColor.textTertiary)
-             + Text(signature.brand.displayName).foregroundColor(BojiColor.actionBlue)
+            (Text(signature.lead219).foregroundColor(BojiColor.textTertiary)
+             + Text(signature.name219).foregroundColor(BojiColor.actionBlue)
              + Text("生成").foregroundColor(BojiColor.textTertiary))
                 .font(.system(size: compact ? 12 : 13).italic())
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
         }
         .buttonStyle(.bojiTap)
-        .accessibilityLabel("内容由\(signature.brand.displayName)生成")
+        .accessibilityLabel(signature.text)
         .accessibilityHint("查看 AI 服务说明")
-        .sheet(isPresented: $showInfo) { BojiAIServiceInfoSheet(highlight: signature.brand, actualModel: signature.modelLabel) }
+        .sheet(isPresented: $showInfo) { BojiAIServiceInfoSheet(highlight: signature.brand, actualModel: signature.modelLabel, tokenHub219: signature.hub219) }
     }
 }
 
@@ -493,6 +508,7 @@ struct BojiAIModelBadge: View {
 struct BojiAIServiceInfoSheet: View {
     var highlight: BojiAIModelSignature.Brand? = nil
     var actualModel: String? = nil
+    var tokenHub219 = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -500,11 +516,17 @@ struct BojiAIServiceInfoSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Text("薄肌俱乐部按任务使用蚂蚁百灵的 Ling，或通过阿里云百炼调用 Qwen、DeepSeek。服务异常时可能由另一个可用模型重试。营养估算和训练建议可能有误，请自行核对，不构成医疗建议。")
+                    Text("新版通过腾讯云 TokenHub 调用腾讯混元、小米 MiMo 或深度求索 DeepSeek。使用原厂直供模型时，相关输入可能由原厂处理。服务异常时可能切换模型重试。营养估算和训练建议可能有误，请自行核对，不构成医疗建议。")
                         .font(.subheadline)
                         .foregroundStyle(BojiColor.textSecondary)
                 }
-                if let actualModel { Section("这份内容使用的模型") { Text(actualModel) } }
+                if let actualModel {
+                    Section("本次生成") {
+                        Text(actualModel)
+                        Text(tokenHub219 ? "腾讯云 TokenHub" : "历史结果沿用生成时的服务渠道")
+                            .font(.footnote).foregroundStyle(BojiColor.textSecondary)
+                    }
+                }
                 Section("当前使用的模型") {
                     ForEach(BojiAIModelSignature.Brand.allCases.filter(\.isCurrent)) { brand in row(brand) }
                 }
@@ -512,13 +534,16 @@ struct BojiAIServiceInfoSheet: View {
                     Section("这份内容生成时使用") { row(highlight) }
                 }
                 Section("数据说明") {
-                    Text("开启云端 AI 后，薄肌会加密传输完成任务所需的餐食照片或文字、训练记录、目标和身体资料。日报和周报可结合已授权的 Apple 健康汇总，自动报告按你的设置生成。手表训练组数复核使用 Qwen。发布到社区的文字与图片另由 Qwen 辅助审核。不用于广告，不出售。可在隐私设置中关闭云端 AI，或单独停止发送健康汇总。")
+                    Text("开启云端 AI 后，薄肌会加密传输完成任务所需的餐食照片或文字、训练记录、目标和身体资料。日报和周报可结合已授权的 Apple 健康汇总，自动报告按你的设置生成。饮食观察可包含手动饮水总量、自设目标和进食窗口。手表组数复核使用云端 AI。社区文字和图片另行审核。不用于广告，不出售。可在隐私设置中关闭云端 AI，或单独停止发送健康汇总。")
                         .font(.footnote)
                         .foregroundStyle(BojiColor.textSecondary)
-                    if let url = URL(string: "https://help.aliyun.com/zh/model-studio/") {
+                    if let url = URL(string: "https://cloud.tencent.com/document/product/301/129852") {
+                        Button("腾讯云 TokenHub 服务条款") { openURL(url) }
+                    }
+                    if !tokenHub219, highlight == .qwen || highlight == .deepseek, let url = URL(string: "https://help.aliyun.com/zh/model-studio/") {
                         Button("阿里云百炼平台说明") { openURL(url) }
                     }
-                    if let url = URL(string: "https://developer.ant-ling.com/zh-CN/docs/") {
+                    if highlight == .ling, let url = URL(string: "https://developer.ant-ling.com/zh-CN/docs/") {
                         Button("蚂蚁百灵平台说明") { openURL(url) }
                     }
                 }

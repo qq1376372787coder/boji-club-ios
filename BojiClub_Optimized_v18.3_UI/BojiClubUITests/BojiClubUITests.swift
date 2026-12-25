@@ -55,13 +55,82 @@ final class BojiClubUITests: XCTestCase {
         XCTAssertTrue(app.buttons["home-dock-toggle"].waitForExistence(timeout: 4))
     }
 
+    func testWorkbenchPack218() {
+        let app = launchReadyPreview(seed: false)
+        app.tabBars.buttons["训练"].tap()
+        app.buttons["training-create-menu"].tap()
+        app.buttons["编排计划"].tap()
+        let select = app.buttons["workbench-select-pack"].firstMatch
+        XCTAssertTrue(select.waitForExistence(timeout: 8))
+        if !select.isHittable { app.swipeUp() }
+        let row = app.buttons["workbench-pack-row"].firstMatch
+        for _ in 0..<3 {
+            select.tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            if app.navigationBars.buttons["取消"].exists { app.navigationBars.buttons["取消"].tap() }
+            else { app.navigationBars.buttons.firstMatch.tap() }
+            XCTAssertTrue(select.waitForExistence(timeout: 6))
+        }
+        select.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        XCTAssertTrue(app.buttons["换训练包"].waitForExistence(timeout: 8))
+    }
+
+    func testDietWaterUndo218() {
+        let app = launchReadyPreview(seed: false)
+        app.tabBars.buttons["记录"].tap()
+        app.buttons["records_category_饮食"].tap()
+        if app.buttons["records_scope_单日"].exists { app.buttons["records_scope_单日"].tap() }
+        let cup = app.buttons["water-add218"]
+        for _ in 0..<3 where !cup.isHittable { app.swipeUp() }
+        XCTAssertTrue(cup.waitForExistence(timeout: 5))
+        let before = app.buttons["water-details218"].label
+        cup.tap()
+        let undo = app.buttons["water-undo218"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(app.buttons["water-details218"].label,before)
+        undo.tap()
+        XCTAssertEqual(app.buttons["water-details218"].label,before)
+    }
+
+    func testTrainingCalendarNavigation217() {
+        let app = launchReadyPreview(seed: false)
+        app.tabBars.buttons["训练"].tap()
+        let reset = app.buttons["plan-calendar-today"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 10))
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.calendar = Calendar(identifier: .gregorian)
+        fmt.dateFormat = "yyyy-MM-dd"
+        let now = Date()
+        func cell(_ offset: Int) -> XCUIElement {
+            let value = fmt.calendar.date(byAdding: .day, value: offset, to: now)!
+            return app.buttons["training-date-" + fmt.string(from: value)]
+        }
+        XCTAssertTrue(cell(0).waitForExistence(timeout: 5))
+        cell(-1).tap()
+        XCTAssertTrue(reset.isEnabled)
+        app.buttons["plan-calendar-next"].tap()
+        XCTAssertTrue(cell(6).waitForExistence(timeout: 5))
+        XCTAssertTrue(cell(6).isSelected)
+        reset.tap()
+        XCTAssertTrue(cell(0).waitForExistence(timeout: 5))
+        XCTAssertTrue(cell(0).isSelected)
+        let toggle = app.buttons["plan-calendar-toggle"]
+        toggle.tap()
+        app.buttons["plan-calendar-next"].tap()
+        XCTAssertTrue(reset.isEnabled)
+        reset.tap()
+        toggle.tap()
+        XCTAssertTrue(cell(0).waitForExistence(timeout: 5))
+        XCTAssertTrue(cell(0).isSelected)
+    }
+
     func testTrainingExerciseLibraryAndRecordsDashboards() {
         let app = launchReadyPreview()
         app.tabBars.buttons["训练"].tap()
-        // 训练页在 shell 里以 embeddedInShell: true 渲染，因此不显示 BojiPageHeader，
-        // 旧版的 training-pinned-title 也随 pinned 头部一起被替换掉了。
-        // 页面上真正稳定存在的标题是周历卡的「本周」。
-        XCTAssertTrue(app.staticTexts["本周"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["plan-calendar-today"].waitForExistence(timeout: 6))
         // BUILD188 #8：训练页顶部和「我的」「记录」页同一个页头，右上角是「+」圆钮。
         XCTAssertTrue(app.buttons["training-create-menu"].waitForExistence(timeout: 4))
         snap("training")

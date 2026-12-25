@@ -12,9 +12,7 @@ enum ReportLibraryEntry: Identifiable {
         let reviews = WeeklyVersions.visible(days: store.state.days, local: weekly.reviews, deletedJobIDs: deleted)
             .filter { $0.result != nil }
         let followups = ClubAutomaticReports.items(ai.jobs, deleted: deleted).filter { $0.status == "succeeded" }
-        var seenWindows = Set<String>()
-        let phases = store.phaseReports().filter { seenWindows.insert($0.start + "~" + $0.end).inserted }
-        return (daily.map(ReportLibraryEntry.daily) + reviews.map(ReportLibraryEntry.weekly) + followups.map(ReportLibraryEntry.followup) + phases.map(ReportLibraryEntry.phase)).sorted {
+        return (daily.map(ReportLibraryEntry.daily) + reviews.map(ReportLibraryEntry.weekly) + followups.map(ReportLibraryEntry.followup)).sorted {
             $0.date == $1.date ? ($0.created == $1.created ? $0.id > $1.id : $0.created > $1.created) : $0.date > $1.date
         }
     }
@@ -49,9 +47,6 @@ struct ReportLibraryView: View {
     @State private var filteringDate = false
     @State private var selectedDate = Date()
     @State private var ownerID: Int?
-    @State private var phaseBusy = false
-    @State private var phaseError: String?
-    @State private var phaseSuccessText: String?
     @State private var showDatePicker = false
     @State private var pendingDelete: ReportLibraryEntry?
     @State private var headerRoute: HeaderRoute?
@@ -80,7 +75,7 @@ struct ReportLibraryView: View {
     }
 
     private var primaryTabs: [ReportLibraryKind] {
-        [.all, .daily, .weekly, .phase]
+        [.all, .daily, .weekly]
     }
 
     private var allEntries: [ReportLibraryEntry] {
@@ -106,31 +101,9 @@ struct ReportLibraryView: View {
         }
     }
 
-    private var phaseWindowStats: (startKey: String, endKey: String, coveredDays: Int, workoutDays: Int, mealDays: Int, weightDays: Int) {
-        let calendar = ClubDates.calendar
-        let end = calendar.startOfDay(for: Date())
-        let start = calendar.date(byAdding: .day, value: -(PhaseReportRules.minimumDays - 1), to: end) ?? end
-        var covered = 0
-        var workouts = 0
-        var meals = 0
-        var weights = 0
-        for offset in 0..<PhaseReportRules.minimumDays {
-            guard let d = calendar.date(byAdding: .day, value: offset, to: start) else { continue }
-            let log = store.log(for: d)
-            let hasWorkout = log.hasConfirmedTraining && log.confirmedCompletedSets > 0
-            let hasMeal = !log.meals.isEmpty
-            let hasWeight = log.bodyWeight != nil
-            if hasWorkout || hasMeal || hasWeight { covered += 1 }
-            if hasWorkout { workouts += 1 }
-            if hasMeal { meals += 1 }
-            if hasWeight { weights += 1 }
-        }
-        return (ClubDates.key(start), ClubDates.key(end), covered, workouts, meals, weights)
-    }
-
     // BUILD183 #18：重做成「按周的时间线」，少方块、按时间排好。
-    // · 按报告「覆盖的时间段」归到周（周一到周日）：日报按当天；周报按它覆盖那一周；28 天回顾挂在它结束的那一周。
-    // · 周内：这一周的周报固定第一行（宽行，带 7 天评分小柱），日报按日期倒序，最后是训练记录和 28 天回顾。
+    // · 按报告「覆盖的时间段」归到周（周一到周日）：日报按当天；周报按它覆盖那一周。
+    // · 周内：这一周的周报固定第一行（宽行，带 7 天评分小柱），日报按日期倒序，最后是训练记录。
     // · 同一周的自动周报（followup）和 WeeklyReview 按时间窗口去重，只留一条（较新的那份）。
     // · 删掉「最新」大卡、「快速生成与更新」三个方块和两周日期条：今天的日报没生成时，本周第一行就是「今晚 22:00 生成 · 现在生成」；
     //   日期条换成右上角的日历按钮（跳到那一周）。左滑分享 / 删除、长按菜单都保留。
@@ -280,8 +253,6 @@ struct ReportLibraryView: View {
                     }
                     ForEach(group.daily) { entry in entryRow(entry, wide: false) }
                     ForEach(group.others) { entry in entryRow(entry, wide: false) }
-                    ForEach(group.phases) { entry in entryRow(entry, wide: false) }
-                    if isThisWeek, kind == .all { phaseGenerateRow }
                 } header: {
                     Text(weekTitle(group.start))
                         .font(.system(size: 13, weight: .semibold).monospacedDigit())
@@ -572,45 +543,6 @@ struct ReportLibraryView: View {
         .listRowBackground(BojiColor.cardSurface)
     }
 
-    /// 本周最后一行：近 28 天回顾（覆盖够 7 天才能生成）。
-    @ViewBuilder
-    private var phaseGenerateRow: some View {
-        let stats = phaseWindowStats
-        Button {
-            BojiHaptics.medium()
-            generatePhaseReport()
-        } label: {
-            HStack(spacing: 10) {
-                Text("28 天回顾")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(BojiColor.textPrimary)
-                Text("覆盖 \(stats.coveredDays)/28 天")
-                    .font(.system(size: 13).monospacedDigit())
-                    .foregroundStyle(BojiColor.textTertiary)
-                Spacer()
-                if phaseBusy {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text(stats.coveredDays < 7 ? "还差 \(7 - stats.coveredDays) 天" : "生成 / 更新")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(stats.coveredDays < 7 ? BojiColor.textTertiary : BojiColor.textPrimary)
-                }
-            }
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(phaseBusy || stats.coveredDays < 7)
-        .listRowBackground(BojiColor.cardSurface)
-        if let phaseError {
-            Text(phaseError).font(.caption).foregroundStyle(.red)
-                .listRowBackground(BojiColor.cardSurface)
-        } else if let phaseSuccessText {
-            Text(phaseSuccessText).font(.caption.weight(.medium)).foregroundStyle(BojiColor.emerald)
-                .listRowBackground(BojiColor.cardSurface)
-        }
-    }
-
     private static func weekdayShort(_ date: Date) -> String {
         ["日", "一", "二", "三", "四", "五", "六"][max(0, min(6, ClubDates.calendar.component(.weekday, from: date) - 1))]
     }
@@ -639,7 +571,7 @@ struct ReportLibraryView: View {
         guard ai.routingConsentGranted else { return "今日日报已暂停" }
         if let todayReport { return todayReport.isTerminal ? "今天的日报" : "正在生成…" }
         if automation.settings.dailyEnabled {
-            return "今晚 \(String(format: "%02d:00", automation.settings.dailyHour)) 生成"
+            return "\(automation.settings.timeText215) 生成"
         }
         return "今天的日报还没生成"
     }
@@ -696,11 +628,11 @@ struct ReportLibraryView: View {
     private var emptyState: some View {
         BojiGlassCard(radius: 20, padding: 16) {
             EmptyNote(
-                title: kind == .phase ? "还没有已归档的 28 天周期报告" : (allEntries.isEmpty ? "你的分析报告会留存在这里" : "当前筛选下暂无报告"),
-                detail: kind == .phase
-                    ? "点击上方「立即生成 28 天周期报告」，即可根据你最近 4 周的训练、饮食和体重数据生成完整周期趋势分析。"
-                    : (allEntries.isEmpty ? "每日自动生成或手动生成的日报、周报和 28 天周期报告都会按时间归档在这里。" : "可以切换顶部分类标签，或关闭右上角日期筛选查看全部历史报告。"),
-                symbol: kind == .phase ? "chart.line.uptrend.xyaxis" : "doc.text.magnifyingglass"
+                title: allEntries.isEmpty ? "你的分析报告会留存在这里" : "当前筛选下暂无报告",
+                detail: allEntries.isEmpty
+                    ? "每日自动生成或手动生成的日报和周报都会按时间归档在这里。"
+                    : "可以切换顶部分类标签，或关闭右上角日期筛选查看全部历史报告。",
+                symbol: "doc.text.magnifyingglass"
             )
             if filteringDate {
                 Button("清除日期筛选") {
@@ -747,43 +679,7 @@ struct ReportLibraryView: View {
         case .daily: return "日报"
         case .weekly: return "周报"
         case .followup(let job): return job.result?.coach?.purpose == "weekly" ? "周报" : "训练记录"
-        case .phase: return "28天回顾"
-        }
-    }
-
-    // D3：阶段报告生成。本地规则计算，幂等（同区间同 ID）；数据不足如实说明，不生成空报告。
-    private func generatePhaseReport() {
-        guard !phaseBusy else { return }
-        phaseBusy = true
-        phaseError = nil
-        phaseSuccessText = nil
-        let calendar = ClubDates.calendar
-        let end = calendar.startOfDay(for: Date())
-        let start = calendar.date(byAdding: .day, value: -(PhaseReportRules.minimumDays - 1), to: end) ?? end
-        guard let owner = store.editingAccountID else {
-            phaseBusy = false
-            phaseError = "登录状态已变化，请重新打开后再生成。"
-            return
-        }
-        let generation = store.stateGeneration
-        Task {
-            defer { phaseBusy = false }
-            do {
-                guard store.editingAccountID == owner else {
-                    phaseError = "账号已切换，这份阶段报告没有写入；请重新生成。"
-                    return
-                }
-                let report = try PhaseReportRules.make(state: store.state, start: start, end: end)
-                if store.savePhaseReport(report, expectedOwner: owner, expectedGeneration: generation) {
-                    phaseError = nil
-                    phaseSuccessText = "已生成 \(report.start.suffix(5)) ~ \(report.end.suffix(5)) 的 28 天周期报告"
-                    BojiHaptics.success()
-                } else {
-                    phaseError = store.takeMessage(fallback: "阶段报告未能保存，请重试。")
-                }
-            } catch {
-                phaseError = AppErrorText.message(error)
-            }
+        case .phase: return "周期报告"
         }
     }
 }
@@ -1011,7 +907,7 @@ extension ReportLibraryView {
                     Text("历史报告正在同步恢复中…").font(.system(size: 13)).foregroundStyle(BojiColor.textSecondary).padding(.horizontal, 20).padding(.top, 8)
                 }
                 if allEntries.isEmpty {
-                    BojiComingSoon189(symbol: "doc.text.magnifyingglass", title: "你的报告会留在这里", detail: "每晚的日报、每周一的周报和 28 天回顾都会按时间归档在这里。")
+                    BojiComingSoon189(symbol: "doc.text.magnifyingglass", title: "你的报告会留在这里", detail: "每天的日报和每周一的周报都会按时间归档在这里。")
                         .padding(16)
                 } else if kind == .weekly && weekGroups.isEmpty {
                     BojiComingSoon189(symbol: "calendar.badge.clock", title: "还没有生成过周报", detail: "自动生成的周报会在上方日历和这里显示。")
@@ -1133,7 +1029,7 @@ extension ReportLibraryView {
                 BojiGlassCard { pendingWeeklyRow }
                     .padding(.horizontal, 16)
             }
-            if !papers.isEmpty || showPendingDaily || !group.phases.isEmpty || (isThisWeek && kind == .all) {
+            if !papers.isEmpty || showPendingDaily {
                 BojiGlassCard {
                     VStack(spacing: 0) {
                         if showPendingDaily {
@@ -1155,18 +1051,6 @@ extension ReportLibraryView {
                             }
                             .buttonStyle(.plain)
                             .contextMenu { menu(entry) }
-                        }
-                        ForEach(group.phases) { entry in
-                            if !papers.isEmpty || showPendingDaily { ClubAIRowDivider() }
-                            NavigationLink { destination(entry) } label: {
-                                BojiReportRow195(date: ClubDates.date(fromKey: entry.date) ?? Date(), score: nil,
-                                                 headline: headline(entry), detail: "28 天回顾", badge: nil)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if isThisWeek, kind == .all {
-                            if !papers.isEmpty || showPendingDaily || !group.phases.isEmpty { ClubAIRowDivider() }
-                            phaseGenerateRow
                         }
                     }
                 }

@@ -71,56 +71,88 @@ struct AccountSettings132: View {
     @State private var error: String?
     var body: some View {
         ClubNavigationStack132 {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    BojiGlassCard {
-                        Button { identity = true } label: {
-                            HStack(spacing: 12) {
-                                ClubAvatarView(profile: store.state.profile, size: 48)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(store.state.profile.nickname.isEmpty ? "薄肌成员" : store.state.profile.nickname).foregroundStyle(.primary)
-                                    Text(account.user?.clubNumber ?? "未登录").font(.subheadline).foregroundStyle(.secondary)
-                                }
+            List {
+                Section {
+                    Button {
+                        BojiHaptics.tick()
+                        identity = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            ClubAvatarView(profile: store.state.profile, size: 48)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(store.state.profile.nickname.isEmpty ? "薄肌成员" : store.state.profile.nickname)
+                                    .font(.system(size: ListMetrics.titleFontSize, weight: .semibold))
+                                    .foregroundStyle(BojiColor.textPrimary)
+                                Text(account.user?.clubNumber ?? "未登录")
+                                    .font(.subheadline)
+                                    .foregroundStyle(BojiColor.textSecondary)
                             }
-                            // 带头像的行保留原布局，行高不低于 52。
-                            .frame(minHeight: ListMetrics.rowHeight)
-                        }.buttonStyle(.bojiTap)
-                        if let masked = account.user?.phoneMasked, !masked.isEmpty { LabeledContent("登录账号", value: masked) }
-                    }
-                    .padding(.horizontal, ListMetrics.cardHorizontalMargin)
-                    AppListCard {
-                        ClubListNavRow(symbol: "crown", title: "会员与订阅") { MembershipView() }
-                    }
-                    BojiGlassCard {
-                        Button("退出登录", role: .destructive) { logout = true }.disabled(busy || account.user == nil)
-                    }
-                    .padding(.horizontal, ListMetrics.cardHorizontalMargin)
-                    AppListCard {
-                        ClubListNavRow(symbol: "person.crop.circle.badge.xmark", title: "注销账号") {
-                            AccountDeletionFlowView197()
+                            Spacer()
+                            BojiDisclosureChevron()
                         }
-                        .disabled(busy || account.user == nil)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                     }
-                    if busy { ProgressView("正在处理…") }
-                    if let error { Text(error).foregroundStyle(.red) }
+                    .buttonStyle(.bojiTapRow)
+                    .clubSettingsRowChrome()
+                    .listRowSeparator(.hidden)
                 }
-                .padding(.vertical, 16)
+
+                Section {
+                    ClubSettingsLink(symbol: "crown", title: "会员与订阅") {
+                        MembershipView()
+                    }
+                    .listRowSeparator(.hidden)
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        BojiHaptics.tick()
+                        logout = true
+                    } label: {
+                        HStack(spacing: ListMetrics.iconTitleSpacing) {
+                            Image(systemName: "rectangle.portrait.and.arrow.right")
+                                .font(.system(size: ListMetrics.iconSize, weight: .medium))
+                                .frame(width: ListMetrics.iconColumnWidth, height: ListMetrics.iconColumnWidth)
+                            Text(busy ? "正在处理…" : "退出登录")
+                                .font(.system(size: ListMetrics.titleFontSize))
+                            Spacer()
+                        }
+                        .frame(minHeight: ListMetrics.rowHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.bojiTapRow)
+                    .disabled(busy || account.user == nil)
+                    .clubSettingsRowChrome()
+                    .clubSettingsRowDivider()
+
+                    ClubSettingsLink(symbol: "person.crop.circle.badge.xmark", title: "注销账号") {
+                        AccountDeletionFlowView197()
+                    }
+                    .listRowSeparator(.hidden)
+                    .disabled(busy || account.user == nil)
+                } footer: {
+                    if let error {
+                        Text(error).foregroundStyle(BojiSemantic.danger)
+                    }
+                }
             }
-            .background(Color.appBackground.ignoresSafeArea())
+            .clubSettingsListChrome()
+            .listRowSeparator(.hidden)
             .navigationTitle("账号").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { dismiss() }
-                    }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    SheetOnlyDismissButton()
                 }
-                .onAppear { if owner132 == nil { owner132 = account.user?.id } }
-                .bojiOnChange(of: account.user?.id) { _, value in
-                    if value != owner132 { logout = false; identity = false; dismiss() }
-                }
-                .sheet(isPresented: $identity) { MemberIdentityEditor() }
-                .confirmationDialog("退出当前账号？", isPresented: $logout, titleVisibility: .visible) {
-                    Button("退出登录", role: .destructive) { Task { guard let owner132, owner132 == account.user?.id else { return }; await account.logout() } }
-                }
+            }
+            .onAppear { if owner132 == nil { owner132 = account.user?.id } }
+            .bojiOnChange(of: account.user?.id) { _, value in
+                if value != owner132 { logout = false; identity = false; dismiss() }
+            }
+            .sheet(isPresented: $identity) { MemberIdentityEditor() }
+            .confirmationDialog("退出当前账号？", isPresented: $logout, titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) { Task { guard let owner132, owner132 == account.user?.id else { return }; await account.logout() } }
+            }
         }
     }
 }
@@ -283,50 +315,70 @@ private struct AccountDeletionFlowView197: View {
 
 struct AboutSettings132: View {
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: ListMetrics.cardSpacing) {
-                BojiGlassCard {
-                    HStack(spacing: 12) { BojiBrandMark(size: 44); Text("薄肌俱乐部").font(.headline) }
-                    LabeledContent("版本", value: Self.version)
-                    Link(destination: URL(string: "https://beian.miit.gov.cn/")!) {
-                        LabeledContent("App 备案号", value: "豫ICP备2026056517号-1A")
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    BojiBrandMark(size: 40)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("薄肌俱乐部")
+                            .font(.system(size: ListMetrics.titleFontSize, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Text("版本 \(Self.version)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(BojiColor.textSecondary)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 6)
+                .clubSettingsRowChrome()
+                .clubSettingsRowDivider()
+
+                Link(destination: URL(string: "https://beian.miit.gov.cn/")!) {
+                    AppListRow(symbol: "checkmark.seal", title: "App 备案号", showsChevron: false) {
+                        Text("豫ICP备2026056517号-1A")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(BojiColor.textSecondary)
                     }
                 }
-                .padding(.horizontal, ListMetrics.cardHorizontalMargin)
-
-                // 统一走 AppListCard + AppListRow：行高 52、标题 17、图标 18/列宽 24、
-                // chevron 14 semibold、分隔线从文字起点 64 到右边 21、最后一行不画。
-                AppListCard {
-                    ClubListNavRow(symbol: "doc.text", title: "用户协议") { LegalDocumentView(document: .terms) }
-                    AppListHairline()
-                    ClubListNavRow(symbol: "hand.raised", title: "隐私政策") { LegalDocumentView(document: .privacy) }
-                    AppListHairline()
-                    ClubListNavRow(symbol: "creditcard", title: "购买与退款政策") { LegalDocumentView(document: .purchase) }
-                    AppListHairline()
-                    ClubListNavRow(symbol: "trash", title: "注销账号与数据删除") { LegalDocumentView(document: .deletion) }
-                    AppListHairline()
-                    ClubListNavRow(symbol: "sparkles", title: "AI 服务说明") { LegalDocumentView(document: .aiNotice) }
-                    AppListHairline()
-                    ClubListNavRow(symbol: "heart.text.square", title: "健康与运动风险提示") { LegalDocumentView(document: .healthDisclaimer) }
-                    AppListHairline()
-                    // BUILD180：素材与开源组件署名。
-                    ClubListNavRow(symbol: "text.book.closed", title: "致谢与素材授权") { B180CreditsView() }
-                    AppListHairline()
-                    ClubListNavRow(symbol: "waveform.path.ecg", title: "同步与诊断") { DiagnosticsView130() }
-                    #if DEBUG || BOJI_TESTFLIGHT
-                    AppListHairline()
-                    ClubListNavRow(symbol: "speedometer", title: "卡顿监测", statusText: "排查用") { BojiHitchMonitorView() }
-                    #endif
-                    // BUILD178f #8：「意见反馈」已在「设置」页单独一行，这里不再重复。
-                    #if DEBUG
-                    AppListHairline()
-                    ClubListNavRow(symbol: "wrench.and.screwdriver", title: "开发者调试") { BojiDeveloperDebugView() }
-                    #endif
-                }
+                .clubSettingsRowChrome()
+                .listRowSeparator(.hidden)
             }
-            .padding(.vertical, 16)
+
+            Section {
+                ClubSettingsLink(symbol: "doc.text", title: "用户协议") { LegalDocumentView(document: .terms) }
+                    .clubSettingsRowDivider()
+                ClubSettingsLink(symbol: "hand.raised", title: "隐私政策") { LegalDocumentView(document: .privacy) }
+                    .clubSettingsRowDivider()
+                ClubSettingsLink(symbol: "creditcard", title: "购买与退款政策") { LegalDocumentView(document: .purchase) }
+                    .clubSettingsRowDivider()
+                ClubSettingsLink(symbol: "trash", title: "注销账号与数据删除") { LegalDocumentView(document: .deletion) }
+                    .clubSettingsRowDivider()
+                ClubSettingsLink(symbol: "sparkles", title: "AI 服务说明") { LegalDocumentView(document: .aiNotice) }
+                    .clubSettingsRowDivider()
+                ClubSettingsLink(symbol: "heart.text.square", title: "健康与运动风险提示") { LegalDocumentView(document: .healthDisclaimer) }
+                    .clubSettingsRowDivider()
+                ClubSettingsLink(symbol: "text.book.closed", title: "致谢与素材授权") { B180CreditsView() }
+                    .clubSettingsRowDivider()
+                #if DEBUG || BOJI_TESTFLIGHT
+                ClubSettingsLink(symbol: "waveform.path.ecg", title: "同步与诊断") { DiagnosticsView130() }
+                    .clubSettingsRowDivider()
+                #else
+                ClubSettingsLink(symbol: "waveform.path.ecg", title: "同步与诊断") { DiagnosticsView130() }
+                    .listRowSeparator(.hidden)
+                #endif
+                #if DEBUG
+                ClubSettingsLink(symbol: "speedometer", title: "卡顿监测") { BojiHitchMonitorView() }
+                    .clubSettingsRowDivider()
+                ClubSettingsLink(symbol: "wrench.and.screwdriver", title: "开发者调试") { BojiDeveloperDebugView() }
+                    .listRowSeparator(.hidden)
+                #elseif BOJI_TESTFLIGHT
+                ClubSettingsLink(symbol: "speedometer", title: "卡顿监测") { BojiHitchMonitorView() }
+                    .listRowSeparator(.hidden)
+                #endif
+            }
         }
-        .background(Color.appBackground.ignoresSafeArea())
+        .clubSettingsListChrome()
+        .listRowSeparator(.hidden)
         .navigationTitle("隐私与关于").navigationBarTitleDisplayMode(.inline)
     }
 

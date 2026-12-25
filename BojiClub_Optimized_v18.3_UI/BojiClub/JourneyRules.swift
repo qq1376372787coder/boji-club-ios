@@ -20,7 +20,7 @@ enum WorkoutSessionTransition {
 
 enum ClubNotificationRouting {
     static func dateKey(kind: String, provided: String?, now: Date = Date()) -> String? {
-        guard ["training", "report", "weekly_review", "weekly_center", "club_weekly", "club_workout", "meal", "body", "task", "task_center"].contains(kind) else { return nil }
+        guard ["training", "report", "weekly_review", "weekly_center", "club_weekly", "club_workout", "meal", "diet218", "body", "task", "task_center"].contains(kind) else { return nil }
         let key = ["weekly_center", "task", "task_center"].contains(kind) ? (provided ?? ClubDates.key(now)) : provided
         guard let key, ClubDates.date(fromKey: key) != nil else { return nil }
         return key
@@ -75,7 +75,7 @@ enum AIPrivacyNotice {
     static let version = "2026-12-12.cloud-ai-v2"
     static let previous = "2026-12-05.cloud-ai-health-v1"
     static func supports(_ value: String?) -> Bool { value == version || value == previous }
-    static let summary = "开启后，薄肌将必要的餐食照片或描述、训练记录、目标或身体资料及获准的 Apple 健康汇总加密传输至蚂蚁百灵（Ling）或阿里云百炼（Qwen、DeepSeek）进行分析。不用于广告，不出售。关闭后暂停 AI 日报和周报，并停止发送健康汇总。"
+    static let summary = "开启后，薄肌将必要的餐食照片或描述、训练记录、目标或身体资料及获准的 Apple 健康汇总加密传输至腾讯云 TokenHub（腾讯混元、小米 MiMo、深度求索 DeepSeek）进行分析，原厂直供模型可能由原厂处理输入。饮食观察可包含手动饮水总量、目标和进食窗口。不用于广告，不出售。关闭后暂停 AI 日报和周报，并停止发送健康汇总。"
 }
 
 enum CloudAnalysisConsent {

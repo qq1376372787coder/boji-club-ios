@@ -560,7 +560,7 @@ struct BojiDietJournalBookSheet: View {
                     .navigationTitle("海报预览")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
+                        ToolbarItem(placement: .confirmationAction) {
                             Button("完成") { exportedPoster = nil }
                         }
                     }
@@ -584,6 +584,7 @@ struct BojiDietJournalBookSheet: View {
 
     /// 登记时刻落在这一天才算真实时间。
     private func loggedMinutes(_ meal: Meal, on date: Date) -> Int? {
+        if let actual = meal.eatenMinute218, (0..<1440).contains(actual) { return actual }
         let cal = ClubDates.calendar
         guard let at = meal.loggedAt, cal.isDate(at, inSameDayAs: date) else { return nil }
         let c = cal.dateComponents([.hour, .minute], from: at)

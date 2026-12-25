@@ -583,9 +583,18 @@ struct AILoadingCard: View {
                 if compact {
                     AIProcessingMark(size: 24)
                 } else {
-                    BojiHalftoneMotionCanvas(columns: 12, rows: 15)
-                        .frame(width: 44, height: 54)
-                        .background(BojiColor.actionBlue.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    ZStack {
+                        BojiBrandMosaicStage(mode: .ai, compact: true)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                    }
+                    .frame(width: 48, height: 48)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(BojiColor.outline.opacity(0.45), lineWidth: 0.6)
+                    )
                 }
                 VStack(alignment: .leading, spacing: 5) {
                     Text(title).font(.body.weight(.semibold)).foregroundStyle(.primary)

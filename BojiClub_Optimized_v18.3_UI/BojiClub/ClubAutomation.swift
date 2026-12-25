@@ -36,6 +36,22 @@ struct ClubAutomationSettings: Codable, Equatable {
     var automaticDaily = true
     var enabledFrom: String? = nil
     var dailyHour = 22
+    var dailyOffset215: Int?
+    var editedHour215: Bool?
+    var dayShift215: Int { dailyOffset215 == 1 ? 1 : 0 }
+    var dailyChoice215: Int {
+        get { dailyHour + dayShift215 * 24 }
+        set { dailyHour = newValue % 24; dailyOffset215 = newValue / 24; editedHour215 = true }
+    }
+    static let choices215 = [18,19,20,21,22,23,32,30,31,33,34]
+    static func label215(_ choice: Int) -> String {
+        (choice >= 24 ? "次日 " : "当天 ") + String(format: "%02d:00", choice % 24)
+    }
+    var timeText215: String { Self.label215(dailyChoice215) }
+    func due215(_ day: Date, minute: Int = 0, calendar: Calendar = ClubDates.calendar) -> Date {
+        guard let shifted = calendar.date(byAdding: .day, value: dayShift215, to: day) else { return .distantFuture }
+        return calendar.date(bySettingHour: dailyHour, minute: minute, second: 0, of: shifted) ?? .distantFuture
+    }
     var includePartial = false
     var automaticWeekly: Bool? = true
     var automaticWorkout: Bool? = nil
@@ -104,7 +120,7 @@ struct ClubAutomationSettings: Codable, Equatable {
     }
 
     var valid: Bool {
-        version == 1 && (serverZone == nil || TimeZone(identifier: serverZone!) != nil) && (0...23).contains(dailyHour) && (0...23).contains(weeklyHour) && (0...23).contains(quietStart) &&
+        version == 1 && (0...1).contains(dailyOffset215 ?? 0) && (serverZone == nil || TimeZone(identifier: serverZone!) != nil) && (0...23).contains(dailyHour) && (0...23).contains(weeklyHour) && (0...23).contains(quietStart) &&
         (0...23).contains(quietEnd) && quietStart != quietEnd &&
         (enabledFrom == nil || ClubDates.date(fromKey: enabledFrom!) != nil)
     }
@@ -165,7 +181,7 @@ enum ClubAutomationRules {
         let dates = [calendar.date(byAdding: .day, value: -1, to: today), today].compactMap { $0 }
         return dates.filter {
             guard ClubDates.key($0) >= first else { return false }
-            let due = calendar.date(bySettingHour: settings.dailyHour, minute: 0, second: 0, of: $0) ?? .distantFuture
+            let due = settings.due215($0, calendar: calendar)
             return due <= now
         }.map(ClubDates.key)
     }

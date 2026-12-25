@@ -97,6 +97,7 @@ struct LegalDocumentView: View {
         var components = URLComponents(string: "https://bojiclub.fun\(document.pagePath)")
         components?.queryItems = [
             URLQueryItem(name: "lang", value: LegalSiteLanguage.current),
+            URLQueryItem(name: "build", value: "219"),
             URLQueryItem(name: "theme", value: colorScheme == .dark ? "dark" : "light")
         ]
         return components?.url
@@ -170,7 +171,7 @@ struct LegalDocumentView: View {
             .background { Color.appBackground.ignoresSafeArea() }
             .navigationTitle(document.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { DismissButton() } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton() } }
         }
     }
 
@@ -178,15 +179,15 @@ struct LegalDocumentView: View {
         switch document {
         case .terms:
             return """
-生效日期：2026年12月12日
+生效日期：2026年12月17日
 
-欢迎使用薄肌俱乐部。登录前请阅读隐私政策并同意用户协议。新版使用蚂蚁百灵（Ling）和阿里云百炼（Qwen、DeepSeek），具体数据范围见《AI 服务说明》。云端 AI 为独立可选项，默认关闭，登录后可随时按需开启或关闭；开启云端 AI 并授予 Apple 健康系统权限后，健康汇总将随日报和周报一并分析，并可在设置中单独关闭「健康与手表」。
+欢迎使用薄肌俱乐部。登录前请阅读隐私政策并同意用户协议。新版使用腾讯云 TokenHub（腾讯混元、小米 MiMo、深度求索 DeepSeek），具体数据范围见《AI 服务说明》。云端 AI 为独立可选项，默认关闭，登录后可随时按需开启或关闭；开启云端 AI 并授予 Apple 健康系统权限后，健康汇总将随日报和周报一并分析，并可在设置中单独关闭「健康与手表」。
 
 本应用做什么：记录训练与每一组、浏览动作库、记下饮食和体重、在你授权后读取 Apple 健康、Apple Watch 与耳机动作感应，并在会员可用且开启云端 AI 时生成训练计划、识别餐食、生成今日总结和每周复盘。你可以先看界面。没有单独的教练聊天。开始训练、记一餐、记体重、生成总结或保存记录，需要有效会员或试用。App 备案号：豫ICP备2026056517号-1A。
 
 账号只有「通过 Apple 登录」一种方式。本应用仅面向年满 18 周岁（或所在地区法定成年年龄，以较高者为准）的完全民事行为能力人提供，未满 18 周岁者请勿注册、登录或使用。
 
-社区内容规范（计划广场与评论）：我们对色情低俗、违法违规、辱骂骚扰、广告引流、危险训练或饮食误导、侵犯他人隐私或版权等违规内容及滥用行为采取零容忍态度。公开内容发布前将经规则和 Qwen 辅助审核，必要时由人工复核；你可在应用内一键举报违规内容或拉黑违规用户。接到举报后，我们承诺在 24 小时内核查处理、移除违规内容，并对严重或多次违规账号采取禁言、清退或封禁措施。
+社区内容规范（计划广场与评论）：我们对色情低俗、违法违规、辱骂骚扰、广告引流、危险训练或饮食误导、侵犯他人隐私或版权等违规内容及滥用行为采取零容忍态度。公开内容发布前将经规则和云端模型辅助审核，必要时由人工复核；你可在应用内一键举报违规内容或拉黑违规用户。接到举报后，我们承诺在 24 小时内核查处理、移除违规内容，并对严重或多次违规账号采取禁言、清退或封禁措施。
 
 会员目前只有一档年度自动续订。价格、试用天数和续订规则以 Apple 购买窗为准。新订阅者可能有一次免费试用，用过的 Apple ID 不能再领。
 
@@ -194,11 +195,11 @@ struct LegalDocumentView: View {
 """
         case .privacy:
             return """
-生效日期：2026年12月12日
+生效日期：2026年12月17日
 
 训练、饮食、体重和计划先写在这台手机上，再在你登录后同步到你的账号。我们不把这些数据卖给广告商，也不用它们跟踪你。
 
-主动开启云端 AI 后，薄肌将完成任务所需的餐食照片或描述、训练记录、目标、身体资料及已获准的 Apple 健康汇总加密传至薄肌服务器，再按任务调用蚂蚁百灵（Ling）或阿里云百炼（Qwen、DeepSeek）。手表训练组数由 Qwen 复核。排程报告可在 App 未打开时生成。可随时关闭云端 AI，关闭后自动报告暂停，停止发送并清除已同步的健康汇总，原有记录和报告仍可查看。社区发布另由 Qwen 辅助审核公开文字及图片。
+主动开启云端 AI 后，薄肌将完成任务所需的餐食照片或描述、训练记录、目标、身体资料及已获准的 Apple 健康汇总加密传至薄肌服务器，再按任务调用腾讯云 TokenHub（腾讯混元、小米 MiMo、深度求索 DeepSeek）。原厂直供模型可能由原厂处理输入。饮食观察可包含手动饮水总量、自设目标和进食窗口。手表组数可由云端复核。排程报告可在 App 未打开时生成。可随时关闭云端 AI，关闭后自动报告暂停，停止发送并清除已同步的健康汇总，原有记录和报告仍可查看。社区发布另由云端模型辅助审核公开文字及图片。
 
 相机、相册和语音只在你记饮食或自愿记录时使用；定位仅在你主动开始户外跑步时记录轨迹（轨迹保存在本机，不上传服务器）；运动与健身用于跑步步频与 AirPods 头部姿态本地识别；Apple Music 仅用于在首页唱机控制播放与可选海报歌名，不上传音乐数据。Apple 健康需经系统授权。只有你开启云端 AI 后，当天的 Apple 健康汇总才会用于日报和周报分析，不用于广告，也不出售。
 
@@ -232,15 +233,16 @@ Apple 订阅不会因此取消。请另外到系统订阅里关闭，避免继�
 """
         case .aiNotice:
             return """
-生效日期：2026年12月12日
+生效日期：2026年12月17日
 
 云端分析用于：估算一餐、起草训练计划、结合你的 Apple 健康汇总写今日总结和每周复盘，以及计划广场与评论的社区内容安全审核。没有单独的教练聊天。App 备案号：豫ICP备2026056517号-1A。
 
 新版根据任务类型和服务可用性调用以下模型，失败时可能由另一可用模型重试。
-  Ling（蚂蚁百灵）
-  Qwen（阿里云百炼）
-  DeepSeek（阿里云百炼）
-点击结果下方的模型署名可查看说明并反馈问题。手表复核和社区审核均使用 Qwen。社区审核只处理待发布内容，不依赖个人云端 AI 开关。
+  腾讯混元 Hy4 Flash
+  小米 MiMo V2.6 Flash
+  深度求索 DeepSeek Flash
+通过腾讯云 TokenHub 接入。选择原厂直供模型时，输入可能由原厂处理。升级沿用已有开关。
+点击结果下方的模型署名可查看说明并反馈问题。手表复核使用云端 AI。社区审核独立执行。饮食观察可包含手动饮水总量、自设目标和计划进食窗口。社区审核只处理待发布内容，不依赖个人云端 AI 开关。
 
 个人云端分析仅在你开启云端 AI 后执行。已启用的自动报告会按排程生成。发送的是完成这项功能所需的文字、图片和汇总，包括你的 Apple 健康汇总（步数、睡眠时长、活动能量、心率、静息心率与身体指标），不用于广告，也不出售。可在设置里关闭「健康与手表」，只停止发送健康汇总。
 
@@ -273,10 +275,7 @@ Apple 订阅不会因此取消。请另外到系统订阅里关闭，避免继�
 private enum LegalSiteLanguage {
     static var current: String {
         let preferred = Locale.preferredLanguages.first?.lowercased() ?? "zh-cn"
-        if preferred.contains("hant") || preferred.hasPrefix("zh-tw") || preferred.hasPrefix("zh-hk") || preferred.hasPrefix("zh-mo") { return "zh-TW" }
-        if preferred.hasPrefix("zh") { return "zh-CN" }
-        for lang in ["en", "ja", "ko", "th", "vi", "id", "ms"] where preferred.hasPrefix(lang) { return lang }
-        return "zh-CN"
+        return preferred.hasPrefix("zh") || preferred.hasPrefix("yue") || preferred.hasPrefix("nan") ? "zh-CN" : "en"
     }
 }
 

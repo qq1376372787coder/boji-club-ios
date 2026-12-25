@@ -2,6 +2,22 @@ import Foundation
 import Combine
 import CryptoKit
 
+extension DietSchedule218 {
+    @MainActor func reportFacts218(on date: Date) -> [String: JSONValue] {
+        var facts: [String: JSONValue] = [:]
+        if let total = days[ClubDates.key(date)]?.diet218?.total, total > 0 {
+            facts["water_ml"] = .number(Double(total))
+        }
+        let target = plan(date).goal
+        if target > 0 { facts["goal_ml"] = .number(Double(target)) }
+        if let active = slot(date) {
+            facts["start_minute"] = .number(Double(active.start))
+            facts["end_minute"] = .number(Double(active.end))
+        }
+        return facts
+    }
+}
+
 enum JSONValue: Codable, Equatable {
     case string(String), number(Double), bool(Bool), object([String: JSONValue]), array([JSONValue]), null
     init(from decoder: Decoder) throws {
@@ -252,6 +268,7 @@ struct AILocalJob: Identifiable, Codable, Equatable {
     var traceID: String? = nil
     var replacementID: String?
     var retryAfter: Date? = nil
+    var quickSent215: Date? = nil
     var connectionFailures: Int? = nil
     var isWaiting: Bool { ["waiting_connection", "waiting_service"].contains(status) }
     var isTerminal: Bool { ["succeeded", "failed", "deleted", "expired", "rejected", "discarded"].contains(status) }
@@ -522,6 +539,7 @@ final class AIService: ObservableObject {
         }
     }
 
+    var canIncludeDiet218: Bool { cloudRoutingAllowed && currentObservationDimensions.nutrition }
     private var currentObservationDimensions: ClubObservationDimensions {
         guard let owner = activeAccountID,
               let settings = try? ClubAutomationSettings.load(owner: owner) else {
@@ -530,7 +548,7 @@ final class AIService: ObservableObject {
         return settings.observationDimensions
     }
 
-    func reportInput(date: Date, log sourceLog: DayLog, nutritionTarget: NutritionTarget? = nil, weightHistory: [BodyWeightPoint] = [], goalContext: ClubAIContext? = nil, allowEmpty: Bool = false, dimensions: ClubObservationDimensions? = nil, recentDays: [(date: Date, log: DayLog)] = [], tomorrowPlan: (date: Date, log: DayLog)? = nil) throws -> AIInput {
+    func reportInput(date: Date, log sourceLog: DayLog, dietSchedule218: DietSchedule218? = nil, nutritionTarget: NutritionTarget? = nil, weightHistory: [BodyWeightPoint] = [], goalContext: ClubAIContext? = nil, allowEmpty: Bool = false, dimensions: ClubObservationDimensions? = nil, recentDays: [(date: Date, log: DayLog)] = [], tomorrowPlan: (date: Date, log: DayLog)? = nil) throws -> AIInput {
         let log = sourceLog.withoutReportPrivateHealth
         guard !ClubDates.isFuture(date) else { throw AIClientError.message("未来日期还没有实际记录，到了当天才能生成日报。") }
         guard allowEmpty || DailyReportEligibility.hasRecords(log) else { throw AIClientError.message(DailyReportEligibility.missingMessage) }
@@ -610,6 +628,10 @@ final class AIService: ObservableObject {
             }
         }
         if let goalContext { payload["goal_context"] = try .encode(goalContext) }
+        if dims.nutrition, cloudRoutingAllowed, let schedule = dietSchedule218 {
+            let facts = schedule.reportFacts218(on: date)
+            if !facts.isEmpty { payload["diet_summary218"] = .object(facts) }
+        }
         payload["observation_dimensions"] = try JSONValue.encode(dims)
         payload["include_adjustment_proposals"] = .bool(dims.adjustmentProposals)
         payload["coaching_version"] = .number(1)
@@ -626,7 +648,12 @@ final class AIService: ObservableObject {
         // payload 每加一个字段就会让所有历史日报看起来都过期。
         // 前缀带下划线，`ClubReviewRevision.fingerprint` 会把它排掉，提交指纹不受影响。
         payload["_source_facts"] = DailyReportSourceFacts.snapshot(
-            DailyReportSourceFacts.collect(log: log, target: target, goal: goalContext)
+            DailyReportSourceFacts.collect(
+                log: log,
+                target: target,
+                goal: goalContext,
+                dietSlot: dietSchedule218?.slot(date)
+            )
         )
         // 近期上下文：前两日 + 明日安排 + 7 日节奏。
         // 日报以前只把「今天」发上去，模型自然只能就今天流水账，谈不上结合你的节奏。
@@ -673,8 +700,8 @@ final class AIService: ObservableObject {
         if let submissionID {
             guard UUID(uuidString: submissionID) != nil else { throw AIClientError.message("任务编号不正确。") }
             if let existing = jobs.first(where: { $0.id == submissionID }) {
-                // v28: Allow explicit regeneration (forceNew) or retry after failure by minting a fresh job ID.
-                if forceNew || existing.status == "failed" {
+                // v28: Allow explicit regeneration (forceNew) or retry after failure/expiry by minting a fresh job ID.
+                if forceNew || ["failed", "expired", "deleted", "rejected", "discarded"].contains(existing.status) {
                     if existing.status == "failed", let after = existing.retryAfter, after > Date() {
                         throw AIClientError.message(existing.error ?? "服务暂时繁忙，请稍后再试。")
                     }
@@ -994,7 +1021,8 @@ final class AIService: ObservableObject {
 
     private func drainWorkers() {
         while workers.count < maximumWorkers && !pendingWorkers.isEmpty {
-            let item = pendingWorkers.removeFirst()
+            let next = pendingWorkers.firstIndex { job($0.id)?.request.kind == "food" } ?? pendingWorkers.startIndex
+            let item = pendingWorkers.remove(at: next)
             guard let local = job(item.id), item.retry || !local.isTerminal else { continue }
             guard !(local.request.kind == "food" && local.consumed) else { continue }
             if !cloudRoutingAllowed {
@@ -1011,7 +1039,7 @@ final class AIService: ObservableObject {
                     }
                 }
                 guard ticket == self.workerGeneration, !Task.isCancelled else { return }
-                if item.retry {
+                if item.retry && local.quickSent215 == nil {
                     do {
                         let current = try await self.request(path: "/jobs/\(item.id)")
                         let status = try JSONDecoder().decode(AIJobResponse.self, from: current).status
@@ -1065,7 +1093,7 @@ final class AIService: ObservableObject {
                 && (local.connectionFailures ?? 0) == 0
             // BUILD179 #16：识餐（拍照 / 文字 / 语音 / 修正 / 一次记多餐）走快速通道——一次请求直接拿结果，不入队、不轮询。
             // 服务器还没部署新接口（404/405）时自动退回原来的任务队列，不影响使用。
-            if isBrandNewLocalJob, local.request.kind == "food",
+            if (isBrandNewLocalJob || local.quickSent215 != nil), local.request.kind == "food",
                local.request.payload["image_base64"]?.string != nil || local.request.payload["source"]?.string == "text" {
                 if let quick = try await quickFood(id: id, request: local.request) {
                     guard ticket == workerGeneration, !Task.isCancelled else { return }
@@ -1134,10 +1162,36 @@ final class AIService: ObservableObject {
     private func quickFood(id: String, request local: AIRequest) async throws -> AIJobResponse? {
         let body = JSONValue.object(["id": .string(id), "date": .string(local.date), "payload": .object(local.payload)])
         let data: Data
-        do {
-            data = try await request(path: "/food/quick", method: "POST", body: JSONEncoder().encode(body))
-        } catch AIClientError.http(let status, _, _) where status == 404 || status == 405 {
-            return nil
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else { throw CancellationError() }
+        if let sent = jobs[index].quickSent215 {
+            data = try await recover215(id, sent: sent)
+        } else {
+            let start = Date()
+            Timing215.log("food-queue",jobs[index].created)
+            let encoded = try JSONEncoder().encode(body)
+            jobs[index].quickSent215 = start
+            do { try persist() } catch { jobs[index].quickSent215 = nil; throw error }
+            do {
+                data = try await request(path: "/food/quick", method: "POST", body: encoded)
+            } catch AIClientError.http(let status, _, _) where status == 404 || status == 405 {
+                if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].quickSent215 = nil; try persist() }
+                return nil
+            } catch AIClientError.http(let status, let code, let message) where status != 409 {
+                if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].quickSent215 = nil; try persist() }
+                throw AIClientError.http(status,code,message)
+            } catch AIClientError.deferred(let status,let code,let message,let after) where status == 429 {
+                if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].quickSent215 = nil; try persist() }
+                throw AIClientError.deferred(status,code,message,after)
+            } catch let error as URLError where Routes215.beforeSend(error) || error.code == .notConnectedToInternet {
+                if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].quickSent215 = nil; try persist() }
+                throw error
+            } catch let error as URLError where [.timedOut,.networkConnectionLost,.badServerResponse].contains(error.code) {
+                data = try await recover215(id, sent:start)
+            } catch AIClientError.http(409,"quick_pending",_) {
+                data = try await recover215(id, sent:start)
+            } catch AIClientError.deferred(let status, _, _, _) where [502,503,504].contains(status) {
+                data = try await recover215(id, sent:start)
+            }
         }
         let response = try JSONDecoder().decode(AIJobResponse.self, from: data)
         guard response.id == id, response.status == "succeeded", response.result != nil else {
@@ -1148,6 +1202,19 @@ final class AIService: ObservableObject {
             throw AIClientError.message("识别结果不完整，请重拍一张试试。")
         }
         return response
+    }
+
+    private func recover215(_ id: String, sent: Date) async throws -> Data {
+        guard Date().timeIntervalSince(sent) < 180 else {
+            throw AIClientError.http(410,"input_expired","上次识别结果已过期，请确认后重新识别。")
+        }
+        for attempt in 0...3 {
+            try Task.checkCancellation()
+            if attempt > 0 { try await Task.sleep(for: .seconds(attempt)) }
+            do { return try await request(path: "/food/quick/" + id) }
+            catch AIClientError.http(let code, _, _) where code == 404 || code == 409 { continue }
+        }
+        throw AIClientError.deferred(503,"quick_pending","暂未取回结果，稍后会再查询，不会重复上传。",Date().addingTimeInterval(12))
     }
 
     private func recordFailure(_ error: Error, id: String) {
@@ -1513,10 +1580,10 @@ final class AIService: ObservableObject {
         let response = try await account.cloudRequest(path: "/me/ai" + path, method: method, body: body, expectedUserID: userID)
         if response.statusCode == 401 { throw AccountError.unauthorized }
         guard (200..<300).contains(response.statusCode) else {
-            struct ErrorBody: Decodable { let error: String; let code: String?; let retry_after: Int?; let reason: String? }
+            struct ErrorBody: Decodable { let error: String; let code: String?; let error_code: String?; let retry_after: Int?; let reason: String? }
             let details = try? JSONDecoder().decode(ErrorBody.self, from: response.data)
             let message = details?.error ?? "暂时无法完成分析，请稍后重试。"
-            let code = details?.code
+            let code = details?.code ?? details?.error_code
             if response.statusCode == 429 || (500..<600).contains(response.statusCode) {
                 let wait = max(30, min(86400, details?.retry_after ?? 60))
                 throw AIClientError.deferred(response.statusCode, code, AIVisibleError.message(code: code, fallback: message) ?? message, Date().addingTimeInterval(Double(wait)))

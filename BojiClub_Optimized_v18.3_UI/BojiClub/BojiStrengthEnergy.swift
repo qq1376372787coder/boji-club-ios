@@ -125,7 +125,11 @@ enum BojiStrengthEnergy {
             for session in sessions where session.savedAt != nil && session.cancelledAt == nil {
                 let exercises = log.exercises.filter { $0.workoutSessionID == session.id }
                 guard var item = estimate(sessionID: session.id, exercises: exercises, session: session, bodyKG: bodyKG) else { continue }
-                if let measured = deviceMeasuredKcal(start: session.startedAt, end: session.endedAt ?? session.savedAt, health: health) {
+                if session.importedHealthWorkoutID != nil {
+                    // BUILD216：来自 Apple 健康导入的外部运动本身已计入 Apple 健康活动消耗，直接按实测标记，绝不重复叠加估算消耗。
+                    item.source = .measured
+                    item.measuredKcal = deviceMeasuredKcal(start: session.startedAt, end: session.endedAt ?? session.savedAt, health: health) ?? item.kcal
+                } else if let measured = deviceMeasuredKcal(start: session.startedAt, end: session.endedAt ?? session.savedAt, health: health) {
                     item.source = .measured; item.measuredKcal = measured
                 } else if written.contains(session.id) {
                     item.source = .written

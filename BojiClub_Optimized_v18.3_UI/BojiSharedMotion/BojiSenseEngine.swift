@@ -220,8 +220,22 @@ final class RunningPostureAnalyzer {
 
     private var baselineSwayStd: Double?
     private var baselineCadenceSPM: Double?
+    /// 未手动校准时，开跑前 25 秒自动学习自然抬头跑姿基线（夹紧至 -18°...+12°），免去每次跑前手动校准。
+    private var autoPitchBaselineDeg: Double?
+    private var autoPitchSamples: [Double] = []
+    private let autoPitchWarmupSeconds: TimeInterval = 25.0
     private(set) var fatigueOnsetSecond: TimeInterval?
     private(set) var alertsCount = 0
+
+    /// 当前生效的平视基准俯仰角：已手动校准优先用校准值；未校准时用开跑前 25 秒自动学到的基线。
+    var effectiveNeutralPitchDeg: Double {
+        calibration.isCalibrated ? calibration.neutralPitchDeg : (autoPitchBaselineDeg ?? calibration.neutralPitchDeg)
+    }
+
+    /// 未手动校准且仍在自动学习开跑基线阶段。
+    var isLearningAutoPitchBaseline: Bool {
+        !calibration.isCalibrated && autoPitchBaselineDeg == nil
+    }
 
     /// 步频估计：竖直加速度序列 + 8s 自相关（60–240 SPM）。
     private var verticalSeries: [(t: TimeInterval, v: Double)] = []
@@ -274,10 +288,29 @@ final class RunningPostureAnalyzer {
             frames.removeFirst(frames.count - 1200)
         }
 
+        let t0 = startTimestamp ?? frame.t
+        let elapsed = frame.t - t0
+
+        // 未手动校准时，用开跑前 25 秒的头部俯仰角截尾中位数自动锁定个人自然跑姿基线，避免一上来就误报低头。
+        if !calibration.isCalibrated && autoPitchBaselineDeg == nil {
+            autoPitchSamples.append(frame.pitchDeg)
+            if autoPitchSamples.count > 1500 {
+                autoPitchSamples = stride(from: 0, to: autoPitchSamples.count, by: 2).map { autoPitchSamples[$0] }
+            }
+            if elapsed >= autoPitchWarmupSeconds && autoPitchSamples.count >= 20 {
+                let sorted = autoPitchSamples.sorted()
+                let lo = sorted.count / 4
+                let hi = max(lo + 1, sorted.count - sorted.count / 4)
+                let trimmedMean = sorted[lo..<hi].reduce(0, +) / Double(hi - lo)
+                autoPitchBaselineDeg = max(-18.0, min(12.0, trimmedMean))
+                autoPitchSamples.removeAll()
+            }
+        }
+
         // O(1) 增量统计（Welford 方差 + 均值 + 低头占比 + 压缩趋势点）
-        let pitchDelta = frame.pitchDeg - calibration.neutralPitchDeg
+        let pitchDelta = frame.pitchDeg - effectiveNeutralPitchDeg
         pitchDeltaSum += pitchDelta
-        if pitchDelta <= headDownEnterDeg { headDownFrameCount += 1 }
+        if !isLearningAutoPitchBaseline, pitchDelta <= headDownEnterDeg { headDownFrameCount += 1 }
         let dRoll = frame.rollDeg - rollMean
         rollMean += dRoll / Double(totalFrameCount)
         rollM2 += dRoll * (frame.rollDeg - rollMean)
@@ -297,8 +330,8 @@ final class RunningPostureAnalyzer {
 
         ingestCadenceSample(frame)
 
-        // 低头：进入 / 退出迟滞，避免边界抖动重复计时；关闭低头提醒时不计数不扣分。
-        if headDownEnabled {
+        // 低头：进入 / 退出迟滞，避免边界抖动重复计时；未校准自动基线学习期及关闭低头提醒时不误报。
+        if headDownEnabled && !isLearningAutoPitchBaseline {
             if pitchDelta <= headDownEnterDeg {
                 if headDownStartedAt == nil { headDownStartedAt = frame.t }
                 if let downAt = headDownStartedAt,
@@ -315,9 +348,6 @@ final class RunningPostureAnalyzer {
         } else {
             headDownStartedAt = nil
         }
-
-        guard let t0 = startTimestamp else { return nil }
-        let elapsed = frame.t - t0
 
         // 基线：优先取第 2–5 分钟（避开热身），否则回退到 baselineWindowSeconds
         let hasWarmupToAvoid = baselineWindowSeconds >= 120
@@ -416,16 +446,9 @@ final class RunningPostureAnalyzer {
         let rate = Double(series.count - 1) / max(0.001, duration)
         guard rate >= 8 else { return nil }
 
-        // 简单移动平均近似 1–4Hz 带通前的平滑
-        let radius = max(1, Int(rate * 0.06))
-        var smoothed = [Double](repeating: 0, count: series.count)
-        for i in 0..<series.count {
-            let lo = max(0, i - radius)
-            let hi = min(series.count - 1, i + radius)
-            var sum = 0.0
-            for j in lo...hi { sum += series[j].v }
-            smoothed[i] = sum / Double(hi - lo + 1)
-        }
+        // 双通零相位平滑（近似 1–4Hz 带通前低通去高频冲击毛刺）
+        let radius = max(1, Int(rate * 0.05))
+        let smoothed = BojiRepCounter.doublePassMovingAverage(series.map(\.v), radius: radius)
 
         let mean = smoothed.reduce(0, +) / Double(smoothed.count)
         let centered = smoothed.map { $0 - mean }
@@ -577,39 +600,46 @@ enum HeadGestureDecision: Equatable, Sendable {
     case shakeReject
 }
 
-/// 点头/摇头识别门控（限时窗口）。
+/// 点头/摇头识别门控（限时窗口，默认 10 秒）。
 ///
-/// 识别规则为「轻轻动一下就误判」做过收紧，四条同时满足才算一次真实动作：
-/// 1. **幅度**：相对窗口基准的峰峰值 ≥ 26°（点头）/ 32°（摇头）；
-/// 2. **回摆**：动作末尾必须回到峰值的 45% 以内——真正的点头是「低下去又抬回来」，
-///    一直低着头看手机不满足这一条；
-/// 3. **时长**：从极值点回到末尾至少 0.25 秒，瞬时抽动不算；
-/// 4. **帧数**：窗口里至少 8 帧，排除首帧抖动误判。
-/// 另外俯仰/偏航必须互为主导（1.3 倍），避免侧头被当成点头。
+/// 针对自然点头手感和「低头看表误触」深度调优，五条同时满足才判定：
+/// 1. **真实低头下压幅度**：点头必须包含相对动作前基准的向下俯仰 ≥ 13.5°（总摆幅 ≥ 14°），
+///    自然轻点即可通过，同时彻底避开日常 ±12° 轻微晃动；摇头峰峰值 ≥ 24°；
+/// 2. **干脆的角速度特征**：点头峰值角速度 ≥ 42°/s（摇头 ≥ 55°/s），屏蔽慢速抬头/仰头漂移；
+/// 3. **回摆**：动作末尾必须回到峰值的 45% 以内，持续低头看手机/看表不触发；
+/// 4. **防看表驻留守卫**：低头停留在底部超过 0.85 秒后再抬头（看表/看手机动作）直接拒识；
+/// 5. **防抽动 & 主导轴**：极值回正耗时 ≥ 0.14 秒且至少 6 帧，俯仰/偏航互为主导 ≥ 1.35 倍。
 ///
-/// 判出结果后只进入 0.8 秒冷却，**不再永久关闭窗口**：误判一次不会让整个测试直接结束。
+/// 判出结果后仅进入 0.8 秒冷却，不永久关闭窗口，便于自检测试连续体验。
 struct HeadGestureConfirmationGate: Sendable {
-    /// 点头最小峰峰值（度）与单向相对基准幅度（自然点头约 18°~25°，避开日常 ±12° 轻微晃动）
-    static let nodExcursionDeg: Double = 20.0
-    static let nodSingleSidedMinDeg: Double = 18.0
+    /// 点头最小向下压幅与总摆幅（自然点头约 14°~24°，避开日常 ±12° 晃动）
+    static let nodDownDipMinDeg: Double = 13.5
+    static let nodExcursionDeg: Double = 14.0
+    static let nodSingleSidedMinDeg: Double = 13.5
     /// 摇头最小峰峰值（度）
-    static let shakeExcursionDeg: Double = 30.0
+    static let shakeExcursionDeg: Double = 24.0
     /// 回摆判定：末端偏移必须 ≤ 峰值 × 该比例
     static let returnRatio: Double = 0.45
-    /// 一次摆动的最短持续时间
-    static let minSwingSeconds: TimeInterval = 0.25
-    /// 判定所需最少帧数（按 25–50Hz 采样约 0.2–0.3 秒）
-    static let minSamples = 8
+    /// 一次摆动的最短回正时间（挡住 24ms 级瞬时抽动，同时允许干脆的自然点头）
+    static let minSwingSeconds: TimeInterval = 0.14
+    /// 判定所需最少帧数
+    static let minSamples = 6
     /// 俯仰/偏航互为主导的最低倍数
-    static let dominanceRatio: Double = 1.3
+    static let dominanceRatio: Double = 1.35
+    /// 真实点头 / 摇头最低峰值角速度（度/秒）
+    static let minNodSpeedDegPerSec: Double = 42.0
+    static let minShakeSpeedDegPerSec: Double = 55.0
+    /// 底部最大驻留时长（秒）：低头看表停顿 > 0.85s 再抬头不会误判为点头
+    static let maxNodDwellSeconds: TimeInterval = 0.85
+    static let maxShakeDwellSeconds: TimeInterval = 0.95
     /// 判定后的冷却时间
     static let cooldownSeconds: TimeInterval = 0.8
     /// 只看最近多少秒的连续摆动
     static let recentWindowSeconds: TimeInterval = 1.5
 
     private(set) var windowStart: Date?
-    private(set) var windowDuration: TimeInterval = 8.0
-    private var samples: [(t: TimeInterval, pitchDeg: Double, yawDeg: Double)] = []
+    private(set) var windowDuration: TimeInterval = 10.0
+    private var samples: [(t: TimeInterval, pitchDeg: Double, yawDeg: Double, pitchRateDegS: Double?, yawRateDegS: Double?)] = []
     /// 上一次判定的时刻（相对窗口起点）。只用于冷却，不再充当「已结束」标记。
     private var lastDecisionAt: TimeInterval = -1_000_000
 
@@ -626,7 +656,7 @@ struct HeadGestureConfirmationGate: Sendable {
         return max(0, Int(ceil(windowDuration - now.timeIntervalSince(start))))
     }
 
-    mutating func open(at now: Date = Date(), duration: TimeInterval = 8.0) {
+    mutating func open(at now: Date = Date(), duration: TimeInterval = 10.0) {
         windowStart = now
         windowDuration = max(2.0, duration)
         samples.removeAll()
@@ -638,11 +668,19 @@ struct HeadGestureConfirmationGate: Sendable {
         samples.removeAll()
     }
 
-    mutating func ingest(pitchDeg: Double, yawDeg: Double, at now: Date = Date()) -> HeadGestureDecision {
+    mutating func ingest(
+        pitchDeg: Double,
+        yawDeg: Double,
+        pitchRateRadS: Double? = nil,
+        yawRateRadS: Double? = nil,
+        at now: Date = Date()
+    ) -> HeadGestureDecision {
         guard isOpen(at: now) else { return .none }
         let elapsed = now.timeIntervalSince(windowStart ?? now)
 
-        samples.append((elapsed, pitchDeg, yawDeg))
+        let pRateDegS = pitchRateRadS.map { abs($0) * 180.0 / .pi }
+        let yRateDegS = yawRateRadS.map { abs($0) * 180.0 / .pi }
+        samples.append((elapsed, pitchDeg, yawDeg, pRateDegS, yRateDegS))
         trimSamples()
 
         // 冷却期内只收样本不判定：一次判定不会连响两次，也不会让测试提前结束
@@ -653,15 +691,27 @@ struct HeadGestureConfirmationGate: Sendable {
         guard recent.count >= Self.minSamples else { return .none }
 
         let times = recent.map(\.t)
-        let pitchSwing = swing(recent.map(\.pitchDeg), times: times, unwrapAngles: false)
+        let pitchSwing = swing(
+            recent.map(\.pitchDeg),
+            times: times,
+            ratesDegS: recent.map(\.pitchRateDegS),
+            unwrapAngles: false
+        )
         // 偏航角存在 ±180° 跳变边界，必须连续展开后再计算摆幅，避免面向临界角时误判摇头或屏蔽点头。
-        let yawSwing = swing(recent.map(\.yawDeg), times: times, unwrapAngles: true)
+        let yawSwing = swing(
+            recent.map(\.yawDeg),
+            times: times,
+            ratesDegS: recent.map(\.yawRateDegS),
+            unwrapAngles: true
+        )
 
-        if pitchSwing.peak >= Self.nodExcursionDeg,
-           pitchSwing.maxSingleSided >= Self.nodSingleSidedMinDeg,
+        if pitchSwing.downDip >= Self.nodDownDipMinDeg,
+           pitchSwing.peak >= Self.nodExcursionDeg,
            pitchSwing.peak >= yawSwing.peak * Self.dominanceRatio,
            pitchSwing.returned,
-           pitchSwing.duration >= Self.minSwingSeconds {
+           pitchSwing.duration >= Self.minSwingSeconds,
+           pitchSwing.maxSpeedDegPerSec >= Self.minNodSpeedDegPerSec,
+           pitchSwing.dwellSeconds <= Self.maxNodDwellSeconds {
             lastDecisionAt = elapsed
             samples.removeAll()
             return .nodConfirm
@@ -670,7 +720,9 @@ struct HeadGestureConfirmationGate: Sendable {
         if yawSwing.peak >= Self.shakeExcursionDeg,
            yawSwing.peak >= pitchSwing.peak * Self.dominanceRatio,
            yawSwing.returned,
-           yawSwing.duration >= Self.minSwingSeconds {
+           yawSwing.duration >= Self.minSwingSeconds,
+           yawSwing.maxSpeedDegPerSec >= Self.minShakeSpeedDegPerSec,
+           yawSwing.dwellSeconds <= Self.maxShakeDwellSeconds {
             lastDecisionAt = elapsed
             samples.removeAll()
             return .shakeReject
@@ -682,7 +734,6 @@ struct HeadGestureConfirmationGate: Sendable {
     // MARK: 内部
 
     private mutating func trimSamples() {
-        // 兜底裁剪：窗口过滤已足够，这里只防长时间运行内存增长
         if samples.count > 600 {
             samples.removeFirst(samples.count - 600)
         }
@@ -690,9 +741,12 @@ struct HeadGestureConfirmationGate: Sendable {
 
     private struct Swing {
         var peak: Double = 0
+        var downDip: Double = 0
         var maxSingleSided: Double = 0
         var returned: Bool = false
         var duration: TimeInterval = 0
+        var maxSpeedDegPerSec: Double = 0
+        var dwellSeconds: TimeInterval = 0
     }
 
     private func unwrap(_ degrees: [Double]) -> [Double] {
@@ -708,9 +762,13 @@ struct HeadGestureConfirmationGate: Sendable {
         return out
     }
 
-    /// 基准取窗口最早 3 帧的中位数：那是「动作开始前」的静止基准。
-    /// 不能用整窗中位数——下降段占多数时基准会被拉低，把「一直在低头」误判成「低头后回正」。
-    private func swing(_ rawValues: [Double], times: [TimeInterval], unwrapAngles: Bool) -> Swing {
+    /// 基准取窗口最早 3 帧的中位数（动作开始前的静止基准），结合峰值角速度与极值驻留时长区分真实点头与低头看表。
+    private func swing(
+        _ rawValues: [Double],
+        times: [TimeInterval],
+        ratesDegS: [Double?],
+        unwrapAngles: Bool
+    ) -> Swing {
         guard rawValues.count >= 2, rawValues.count == times.count else { return Swing() }
         let values = unwrapAngles ? unwrap(rawValues) : rawValues
         let base = median(Array(values.prefix(min(3, values.count))))
@@ -718,16 +776,16 @@ struct HeadGestureConfirmationGate: Sendable {
         let peakPos = deviations.max() ?? 0
         let peakNeg = deviations.min() ?? 0
         let peak = peakPos - peakNeg
+        let downDip = max(0, -peakNeg)
         let maxSingleSided = max(abs(peakPos), abs(peakNeg))
         guard peak > 0.0001 else { return Swing() }
 
-        // 「摆了又回」：末端必须已经回到峰值的 45% 以内
         let endDeviation = deviations.last ?? 0
         let returned = abs(endDeviation) <= peak * Self.returnRatio
 
-        // 时长：从极值点回到当前时刻的耗时。瞬时抽动（< 0.25s）过不了这一关。
+        let extremeIsNeg = (-peakNeg >= peakPos)
         let extremeIndex: Int = {
-            if -peakNeg >= peakPos {
+            if extremeIsNeg {
                 return deviations.firstIndex(of: peakNeg) ?? 0
             }
             return deviations.firstIndex(of: peakPos) ?? 0
@@ -735,7 +793,52 @@ struct HeadGestureConfirmationGate: Sendable {
         let extremeAt = times[min(extremeIndex, times.count - 1)]
         let duration = max(0, (times.last ?? extremeAt) - extremeAt)
 
-        return Swing(peak: peak, maxSingleSided: maxSingleSided, returned: returned, duration: duration)
+        // 计算峰值角速度：使用 >= 25ms 跨度差分防高频抖动；若真机提供了陀螺仪角速度则综合校验。
+        var finiteDiffMaxSpeed = 0.0
+        for i in 1..<values.count {
+            var j = i - 1
+            while j > 0 && (times[i] - times[j]) < 0.025 {
+                j -= 1
+            }
+            let dt = times[i] - times[j]
+            if dt >= 0.008 {
+                let speed = abs(values[i] - values[j]) / dt
+                if speed > finiteDiffMaxSpeed { finiteDiffMaxSpeed = speed }
+            }
+        }
+        let gyroRates = ratesDegS.compactMap { $0 }
+        let maxSpeed: Double = {
+            guard let maxGyro = gyroRates.max() else { return finiteDiffMaxSpeed }
+            // maxGyro 为旋转不变的合角速度（≥ 任意轴分量），既挡住静态漂移，也 100% 不受耳机耳道倾角影响
+            return min(finiteDiffMaxSpeed, maxGyro * 1.15)
+        }()
+
+        // 统计极值附近驻留时长（偏离超过主极值 65% 的连续跨度）：低头看表 > 0.85s 直接剔除。
+        let extremeMag = extremeIsNeg ? downDip : max(0, peakPos)
+        let dwellThreshold = extremeMag * 0.65
+        var firstDwellIdx: Int? = nil
+        var lastDwellIdx: Int? = nil
+        for i in 0..<deviations.count {
+            let inZone = extremeIsNeg ? (-deviations[i] >= dwellThreshold) : (deviations[i] >= dwellThreshold)
+            if inZone {
+                if firstDwellIdx == nil { firstDwellIdx = i }
+                lastDwellIdx = i
+            }
+        }
+        let dwellSeconds: TimeInterval = {
+            guard let first = firstDwellIdx, let last = lastDwellIdx, last >= first else { return 0 }
+            return max(0, times[last] - times[first])
+        }()
+
+        return Swing(
+            peak: peak,
+            downDip: downDip,
+            maxSingleSided: maxSingleSided,
+            returned: returned,
+            duration: duration,
+            maxSpeedDegPerSec: maxSpeed,
+            dwellSeconds: dwellSeconds
+        )
     }
 
     private func median(_ values: [Double]) -> Double {
@@ -947,7 +1050,8 @@ final class WatchSetMotionDetector {
     let genericFallbackEnabled: Bool
 
     private let classificationWindow = 100 // 2 秒 @ 50Hz
-    private let periodicityWindow = 400     // 8 秒 @ 50Hz (全面覆盖 2~4.5s 慢速动作)
+    private let shortPeriodicityWindow = 200 // 4 秒 @ 50Hz (常规 0.5~2.2s 动作 2.5~3.5 秒即可锁定开组)
+    private let periodicityWindow = 400     // 8 秒 @ 50Hz (全面覆盖 2~4.5s 慢速离心动作)
     /// 「此刻还在动吗」的判定窗口。用短窗是因为 1.5s 的能量窗太钝：
     /// 停下来之后还要再等 1.5s 才判没劲，会把弹卡推迟好几秒。
     private let motionWindowSeconds: TimeInterval = 0.5
@@ -986,7 +1090,7 @@ final class WatchSetMotionDetector {
         sampleRateHz: Double = 50.0,
         // BUILD169：5 秒 → 3 秒。大重量 3 次左右的组常常只有 4 秒左右，原来会被当成干扰丢掉。
         minActiveSeconds: TimeInterval = 3.0,
-        stopStillnessSeconds: TimeInterval = 2.5,
+        stopStillnessSeconds: TimeInterval = 1.8,
         genericFallbackEnabled: Bool = false,
         classifier: BojiMotionFamilyClassifier = BojiMotionFamilyClassifier(),
         repCounterParameters: BojiRepCounterParameters = .standard,
@@ -1032,23 +1136,40 @@ final class WatchSetMotionDetector {
             ringBuffer.removeFirst(ringBuffer.count - maxBufferCount)
         }
 
+        // 满 0.5s (25 帧) 即开始追踪真实发力起势与时长，避免刚结束休息重置检测器时丢掉前 1.5 秒的第 1 次动作。
+        let dt = lastSampleT.map { max(0, sample.t - $0) } ?? 0
+        lastSampleT = sample.t
+        let warmupMotionNow = ringBuffer.count >= 25 && isRecentEnergyActive(seconds: motionWindowSeconds)
+
         guard ringBuffer.count >= classificationWindow else {
+            if warmupMotionNow {
+                if motionStartAt == nil {
+                    motionStartAt = max(ringBuffer.first?.t ?? sample.t, sample.t - motionWindowSeconds)
+                }
+                activeMotionSeconds += dt
+                lastMotionAt = sample.t
+            }
             return WatchMotionDetectorOutput(
                 phase: phase,
                 predictedFamily: expectedFamily,
                 periodicityConfidence: 0,
-                activeDurationSeconds: 0
+                activeDurationSeconds: activeMotionSeconds
             )
         }
 
         sampleCounter += 1
-        // 每 0.5s (25 样本) 评估一次分类与自相关，大幅降低手表 CPU/电量消耗
+        // 每 0.5s (25 样本) 评估一次分类与双窗有符号自相关，兼顾快速开组与慢速离心
         if sampleCounter % 25 == 0 || cachedClassification == nil {
             let classWindow = Array(ringBuffer.suffix(classificationWindow))
             cachedClassification = classifier.classify(samples: classWindow, expectedFamily: expectedFamily)
 
-            let periodWindow = Array(ringBuffer.suffix(min(ringBuffer.count, periodicityWindow)))
-            lastPeriodicScore = computePeriodicityScore(periodWindow)
+            let longWindow = Array(ringBuffer.suffix(min(ringBuffer.count, periodicityWindow)))
+            var bestScore = computePeriodicityScore(longWindow)
+            if ringBuffer.count >= 120 {
+                let shortWindow = Array(ringBuffer.suffix(min(ringBuffer.count, shortPeriodicityWindow)))
+                bestScore = max(bestScore, computePeriodicityScore(shortWindow))
+            }
+            lastPeriodicScore = bestScore
             lastSegmentProbability = segmenter?.activeProbability(classWindow)
         }
 
@@ -1058,11 +1179,9 @@ final class WatchSetMotionDetector {
         /// 此刻还在动吗（0.5s 短窗）。用于判断一组什么时候结束。
         // BUILD188 #10：有分段模型时，模型很确定「还在一组里」也算在动（慢速离心、顶端停顿不会被切成两组）。
         let segmentP = lastSegmentProbability
-        let motionNow = isRecentEnergyActive(seconds: motionWindowSeconds) || (segmentP ?? 0) >= 0.8
+        let motionNow = warmupMotionNow || (segmentP ?? 0) >= 0.8
 
         // 按帧累计运动时长：一组做了多久 = 累计「确实在动」的时间。
-        let dt = lastSampleT.map { max(0, sample.t - $0) } ?? 0
-        lastSampleT = sample.t
         if motionNow {
             if motionStartAt == nil {
                 // 回溯 0.5s 短能量窗起点，保留第一下发力的完整起势
@@ -1116,17 +1235,21 @@ final class WatchSetMotionDetector {
                 if sampleCounter % 30 == 0, let start = activeStartAt {
                     let partial = ringBuffer.filter { $0.t >= start }
                     let live = repCounter.countReps(samples: partial, sampleRateHz: sampleRateHz)
-                    if live.reps > 0 { lastLiveReps = max(lastLiveReps, live.reps) }
+                    if live.reps > 0 && live.confidence >= 0.45 {
+                        lastLiveReps = live.reps
+                    } else if live.reps > lastLiveReps {
+                        lastLiveReps = live.reps
+                    }
                 }
             } else {
                 phase = .cooldownCheck
                 cooldownStartAt = lastMotionAt ?? sample.t
-                // 进入停顿时按已做部分估一次节奏：每次动作越慢，允许的停顿越长（2.5–4.5 秒）。
+                // 进入停顿时按已做部分估一次节奏：兼顾慢离心顶峰停顿与快速弹卡（1.8–3.2 秒）。
                 if let start = activeStartAt {
                     let partial = ringBuffer.filter { $0.t >= start && $0.t <= (cooldownStartAt ?? sample.t) }
                     let res = repCounter.countReps(samples: partial, sampleRateHz: sampleRateHz)
-                    if res.reps > 0 { lastLiveReps = max(lastLiveReps, res.reps) }
-                    adaptiveStillnessSeconds = res.tempoSecondsPerRep.map { min(4.5, max(stopStillnessSeconds, $0 * 1.6)) }
+                    if res.reps > 0 { lastLiveReps = res.reps }
+                    adaptiveStillnessSeconds = res.tempoSecondsPerRep.map { min(3.2, max(stopStillnessSeconds, $0 * 1.25)) }
                 }
             }
 
@@ -1219,7 +1342,8 @@ final class WatchSetMotionDetector {
         guard !recent.isEmpty else { return false }
         let accelRMS = sqrt(recent.map { pow($0.dynamicAccelMagnitude, 2) }.reduce(0, +) / Double(recent.count))
         let gyroRMS = sqrt(recent.map { pow($0.gyroMagnitude, 2) }.reduce(0, +) / Double(recent.count))
-        return !(accelRMS < 0.08 && gyroRMS < 0.30)
+        // 去重力后平滑绳索/器械线性加速度常在 0.06~0.10g，放宽至 0.055g 防止动作中段被误判停稳。
+        return !(accelRMS < 0.055 && gyroRMS < 0.24)
     }
 
     /// 导出最近高频 IMU 波形片段供 Phase 3 飞轮收集。
@@ -1227,49 +1351,35 @@ final class WatchSetMotionDetector {
         Array(ringBuffer.suffix(maxSamples))
     }
 
-    /// 8 秒长窗自相关：支持 0.22Hz ~ 2.2Hz 动作（单次动作 0.45s 至 4.5s）。
+    /// 有符号主轴 PCA 自相关：消除全波整流倍频问题，支持 0.22Hz ~ 2.2Hz 动作（单次 0.45s 至 4.5s）。
     func computePeriodicityScore(_ window: [BojiSenseMotionSample]) -> Double {
         guard window.count >= 50 else { return 0 }
-        
-        // 2 倍下采样平滑处理 (50Hz -> 25Hz)
-        var decimated: [Double] = []
-        decimated.reserveCapacity(window.count / 2)
-        for i in stride(from: 0, to: window.count - 1, by: 2) {
-            let sig0 = window[i].dynamicAccelMagnitude + window[i].gyroMagnitude * 0.25
-            let sig1 = window[i + 1].dynamicAccelMagnitude + window[i + 1].gyroMagnitude * 0.25
-            decimated.append((sig0 + sig1) * 0.5)
-        }
 
-        let n = decimated.count
-        guard n >= 25 else { return 0 }
-        let mean = decimated.reduce(0, +) / Double(n)
-        let centered = decimated.map { $0 - mean }
-        let energy = centered.reduce(0) { $0 + $1 * $1 }
-        let rms = sqrt(energy / Double(n))
-        guard rms >= 0.06, energy > 1e-5 else { return 0 }
+        // 2 倍下采样平滑处理 (50Hz -> 25Hz)，保留向量符号信息
+        var linVecs: [(Double, Double, Double)] = []
+        var gyroVecs: [(Double, Double, Double)] = []
+        linVecs.reserveCapacity(window.count / 2)
+        gyroVecs.reserveCapacity(window.count / 2)
+        for i in stride(from: 0, to: window.count - 1, by: 2) {
+            let a = window[i]
+            let b = window[i + 1]
+            let la = a.linearAccelVector
+            let lb = b.linearAccelVector
+            linVecs.append(((la.0 + lb.0) * 0.5, (la.1 + lb.1) * 0.5, (la.2 + lb.2) * 0.5))
+            gyroVecs.append(((a.gx + b.gx) * 0.5, (a.gy + b.gy) * 0.5, (a.gz + b.gz) * 0.5))
+        }
+        guard linVecs.count >= 25 else { return 0 }
+
+        let (projA, _) = BojiRepCounter.projectDominantPCA(linVecs)
+        let (projGRaw, _) = BojiRepCounter.projectDominantPCA(gyroVecs)
+        let projG = projGRaw.map { $0 * 0.28 }
 
         let effectiveRate = sampleRateHz / 2.0 // 25Hz
-        let minLag = max(6, Int(effectiveRate * 0.45))     // 约 0.45 秒
-        let maxLag = min(n / 2, Int(effectiveRate * 4.5))  // 约 4.5 秒 (支持慢速离心增肌动作)
-        guard minLag < maxLag else { return 0 }
+        let (corrA, rmsA) = BojiRepCounter.bestSignedAutocorrelation(projA, sampleRateHz: effectiveRate)
+        let (corrG, rmsG) = BojiRepCounter.bestSignedAutocorrelation(projG, sampleRateHz: effectiveRate)
 
-        var bestNormCorr = 0.0
-        for lag in minLag...maxLag {
-            var num = 0.0
-            var denomA = 0.0
-            var denomB = 0.0
-            for i in 0..<(n - lag) {
-                let a = centered[i]
-                let b = centered[i + lag]
-                num += a * b
-                denomA += a * a
-                denomB += b * b
-            }
-            let denom = sqrt(denomA * denomB)
-            if denom > 1e-6 {
-                bestNormCorr = max(bestNormCorr, num / denom)
-            }
-        }
-        return max(0, min(1.0, bestNormCorr * 0.80 + min(0.12, rms * 0.2)))
+        let scoreA = rmsA >= 0.04 ? max(0.0, min(1.0, corrA * 0.85 + min(0.15, rmsA * 0.35))) : 0.0
+        let scoreG = rmsG >= 0.04 ? max(0.0, min(1.0, corrG * 0.85 + min(0.15, rmsG * 0.35))) : 0.0
+        return max(scoreA, scoreG)
     }
 }
