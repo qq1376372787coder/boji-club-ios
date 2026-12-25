@@ -12,7 +12,7 @@ load_config
 detect_project
 
 show_signing_settings() {
-  log "Xcode 解析出的签名设置（$SCHEME / $CONFIGURATION）:"
+  log "Xcode 解析出的签名设置（${SCHEME} / ${CONFIGURATION}）:"
   xcodebuild "${PROJECT_ARGS[@]}" \
     -scheme "$SCHEME" \
     -configuration "$CONFIGURATION" \
