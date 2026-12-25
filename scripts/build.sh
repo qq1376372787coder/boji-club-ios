@@ -121,6 +121,13 @@ apply_signing_variant() {
       LC_ALL=C sed -i.bak 's|CODE_SIGN_IDENTITY = "Apple Distribution"; ||g' "$PBXPROJ"
       log "签名变体 ${variant}: 已从 pbxproj 移除 CODE_SIGN_IDENTITY"
       ;;
+    manual-style)
+      # 手动签名：Xcode 不再做「自动 vs 手动」的冲突判定，
+      # 而是直接找钥匙串里的签名身份与描述文件，找不到就按 -allowProvisioningUpdates 去找 Apple 要。
+      # SPM 包目标是它们自己工程里的，不受这个 pbxproj 影响。
+      LC_ALL=C sed -i.bak 's|CODE_SIGN_STYLE = Automatic;|CODE_SIGN_STYLE = Manual;|g' "$PBXPROJ"
+      log "签名变体 ${variant}: pbxproj 改为 CODE_SIGN_STYLE = Manual"
+      ;;
     *)
       log "签名变体 ${variant}: 保留 pbxproj 里的 CODE_SIGN_IDENTITY"
       ;;
@@ -170,7 +177,7 @@ if [[ "$HAS_VERSION_OVERRIDE" == "1" ]]; then
   archive_cmd+=("${versionOverride[@]}")
 fi
 
-SIGN_VARIANTS=("sdk-identity" "both-identity" "identity" "no-identity")
+SIGN_VARIANTS=("manual-style" "sdk-identity" "both-identity" "identity" "no-identity")
 
 ARCHIVE_OK=0
 set -o pipefail
