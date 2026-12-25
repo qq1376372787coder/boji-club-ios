@@ -11,7 +11,18 @@ MODE="${1:-archive}"
 load_config
 detect_project
 
+show_signing_settings() {
+  log "Xcode 解析出的签名设置（$SCHEME / $CONFIGURATION）:"
+  xcodebuild "${PROJECT_ARGS[@]}" \
+    -scheme "$SCHEME" \
+    -configuration "$CONFIGURATION" \
+    -showBuildSettings 2>/dev/null \
+    | grep -E '(^| )TARGET_NAME = |CODE_SIGN_IDENTITY|CODE_SIGN_STYLE|PROVISIONING_PROFILE|DEVELOPMENT_TEAM|PRODUCT_BUNDLE_IDENTIFIER|CODE_SIGN_ENTITLEMENTS' \
+    | head -40 || true
+}
+
 if [[ "$MODE" == "check" ]]; then
+  show_signing_settings
   log "设备 SDK 编译校验（配置 ${CONFIGURATION}，不签名不上传）"
   set -o pipefail
   xcodebuild build \
