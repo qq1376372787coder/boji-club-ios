@@ -229,6 +229,22 @@ struct BojiFilmMorning: View {
         .frame(width: f.w, height: f.h)
     }
 
+    /// 动作名小胶囊。整条修饰器链直接塞在 ForEach 里会让编译器类型检查超时，
+    /// 抽成独立的小 View 之后只按自身类型检查，稳。
+    private struct MoveChip: View {
+        let text: String
+        let u: CGFloat
+        var body: some View {
+            Text(text)
+                .font(.system(size: 12 * u, weight: .medium))
+                .foregroundStyle(BojiFilmPalette.ink.opacity(0.75))
+                .lineLimit(1)
+                .padding(.horizontal, 10 * u)
+                .padding(.vertical, 5 * u)
+                .background(Color.white.opacity(0.7), in: Capsule())
+        }
+    }
+
     private var todayCard: some View {
         let u = f.u, c = f.content
         return VStack(alignment: .leading, spacing: 10 * u) {
@@ -253,12 +269,7 @@ struct BojiFilmMorning: View {
                 .foregroundStyle(BojiFilmPalette.ink.opacity(0.6))
             HStack(spacing: 6 * u) {
                 ForEach(Array(c.moves.prefix(3).enumerated()), id: \.offset) { _, move in
-                    Text(move)
-                        .font(.system(size: 12 * u, weight: .medium))
-                        .foregroundStyle(BojiFilmPalette.ink.opacity(0.75))
-                        .lineLimit(1)
-                        .padding(.horizontal, 10 * u).padding(.vertical, 5 * u)
-                        .background(Color.white.opacity(0.7), in: Capsule())
+                    MoveChip(text: move, u: u)
                 }
             }
         }
