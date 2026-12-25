@@ -96,6 +96,7 @@ PBXPROJ=""
 for f in "$PROJECT_ROOT"/*.xcodeproj/project.pbxproj; do
   if [[ -f "$f" ]]; then PBXPROJ="$f"; break; fi
 done
+SIGN_MAP_FILE="${SIGN_MAP_FILE:-$ROOT_DIR/config/ios-sign.env}"
 PBXPROJ_BACKUP="$BUILD_DIR/project.pbxproj.orig"
 if [[ -n "$PBXPROJ" ]]; then
   cp "$PBXPROJ" "$PBXPROJ_BACKUP"
@@ -123,10 +124,22 @@ apply_signing_variant() {
       ;;
     manual-style)
       # 手动签名：Xcode 不再做「自动 vs 手动」的冲突判定，
-      # 而是直接找钥匙串里的签名身份与描述文件，找不到就按 -allowProvisioningUpdates 去找 Apple 要。
+      # 而是直接用我们装进钥匙串的证书和描述文件。
       # SPM 包目标是它们自己工程里的，不受这个 pbxproj 影响。
       LC_ALL=C sed -i.bak 's|CODE_SIGN_STYLE = Automatic;|CODE_SIGN_STYLE = Manual;|g' "$PBXPROJ"
-      log "签名变体 ${variant}: pbxproj 改为 CODE_SIGN_STYLE = Manual"
+      if [[ -f "$SIGN_MAP_FILE" ]]; then
+        while IFS='|' read -r map_bundle map_profile || [[ -n "$map_bundle" ]]; do
+          map_bundle="${map_bundle%%[[:space:]]*}"
+          map_profile="${map_profile%$'\r'}"
+          map_profile="${map_profile# }"
+          map_profile="${map_profile% }"
+          if [[ -z "$map_bundle" || "$map_bundle" == \#* ]]; then
+            continue
+          fi
+          LC_ALL=C sed -i.bak "s|PRODUCT_BUNDLE_IDENTIFIER = $map_bundle;|PRODUCT_BUNDLE_IDENTIFIER = $map_bundle; PROVISIONING_PROFILE_SPECIFIER = \"$map_profile\";|g" "$PBXPROJ"
+        done < "$SIGN_MAP_FILE"
+      fi
+      log "签名变体 ${variant}: pbxproj 改为手动签名并按 config/ios-sign.env 填描述文件"
       ;;
     manual-style-no-id)
       LC_ALL=C sed -i.bak \
@@ -141,9 +154,7 @@ apply_signing_variant() {
   esac
 }
 
-exportOptions="$BUILD_DIR/ExportOptions.plist"
-sed -e "s/__TEAM_ID__/$TEAM_ID/g" \
-    "$ROOT_DIR/config/export.options.template.plist" > "$exportOptions"
+
 
 # bash 3.2（macOS 自带）下空数组展开会触发 unbound variable，用 ${arr[@]+...} 保护
 # 默认不传 DEVELOPMENT_TEAM：工程 pbxproj 里已经写死团队（GYFUN6MZ9J），
@@ -189,10 +200,12 @@ fi
 SIGN_VARIANTS=("manual-style" "manual-style-no-id" "sdk-identity" "identity" "no-identity")
 
 ARCHIVE_OK=0
+ARCHIVE_VARIANT=""
 set -o pipefail
 for variant in "${SIGN_VARIANTS[@]}"; do
   apply_signing_variant "$variant"
   rm -rf "$ARCHIVE_PATH"
+  ARCHIVE_VARIANT="$variant"
   log "archive（签名变体 ${variant}）: scheme=$SCHEME build=$BUILD_NUMBER"
   if "${archive_cmd[@]}" 2>&1 | tee "$LOG_DIR/archive.log"; then
     ARCHIVE_OK=1
@@ -205,6 +218,14 @@ for variant in "${SIGN_VARIANTS[@]}"; do
   break
 done
 [[ "$ARCHIVE_OK" == "1" ]] || die "archive 失败（日志: $LOG_DIR/archive.log）"
+
+# 导出用的 plist：手动签名变体要用「按 bundle id 指定描述文件」的写法
+exportOptions="$BUILD_DIR/ExportOptions.plist"
+exportOptionsTemplate="$ROOT_DIR/config/export.options.template.plist"
+if [[ "${ARCHIVE_VARIANT:-}" == "manual-style" ]]; then
+  exportOptionsTemplate="$ROOT_DIR/config/export.options.manual.plist"
+fi
+sed -e "s/__TEAM_ID__/$TEAM_ID/g" "$exportOptionsTemplate" > "$exportOptions"
 
 [[ -d "$ARCHIVE_PATH" ]] || die "archive 失败，产物不存在（日志: $LOG_DIR/archive.log）"
 
