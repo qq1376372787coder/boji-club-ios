@@ -1217,12 +1217,18 @@ final class WatchSetMotionDetector {
             // 通用识别：分类器判静息时，仍可用周期+能量认一组
             return genericFallbackEnabled && periodicScore >= 0.42 && recentEnergyActive
         }()
-        // 开组：周期 + 近窗能量。有分段模型时：模型很确定就开组；模型说不在做组（< 0.2）时不开，挡住走动、调配重这类误报。
+        // 开组：周期 + 近窗能量 + TinyHAR 分段模型双保险融合：
+        // - 模型强否决（< 0.12）：直接拦截走动、抬腕看表、静息误触；
+        // - 模型偏低（< 0.22）：仅当平滑器械/拉背呈现出极强周期节奏（>= 0.62）时才放行；
+        // - 模型高置信（>= 0.70）且有能量：直接开组，兼顾慢速离心和短组。
         let ruleStart = familyActive && periodicScore >= 0.38 && recentEnergyActive
         let candidateStart: Bool = {
             guard let segmentP else { return ruleStart }
-            if segmentP < 0.2 { return false }
-            return ruleStart || (segmentP >= 0.7 && recentEnergyActive)
+            if segmentP < 0.12 { return false }
+            if segmentP < 0.22 {
+                return expectedFamily != .nonExerciseRest && periodicScore >= 0.62 && recentEnergyActive
+            }
+            return ruleStart || (segmentP >= 0.70 && recentEnergyActive)
         }()
 
         switch phase {

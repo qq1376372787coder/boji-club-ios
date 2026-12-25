@@ -1007,21 +1007,21 @@ private struct RestHeartRateIndicator: View {
 
             if recovered {
                 if bpm > 30 {
-                    Text(compact ? "\(bpm) bpm 已回落" : "\(bpm) bpm  心率已回落，可提前开始")
-                        .font(.system(size: compact ? 11.5 : 13, weight: .semibold).monospacedDigit())
+                    Text(compact ? "\(bpm) 可开组" : "\(bpm) bpm  心率已回落，可提前开始")
+                        .font(.system(size: compact ? 11 : 13, weight: .semibold).monospacedDigit())
                         .foregroundStyle(BojiColor.emerald)
                         .contentTransition(.numericText())
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                 } else {
-                    Text(compact ? "心率已回落" : "心率已回落，可提前开始")
-                        .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
+                    Text(compact ? "可开组" : "心率已回落，可提前开始")
+                        .font(.system(size: compact ? 11 : 13, weight: .semibold))
                         .foregroundStyle(BojiColor.emerald)
                         .lineLimit(1)
                 }
             } else {
                 Text("\(bpm) bpm")
-                    .font(.system(size: compact ? 12 : 13, weight: .semibold).monospacedDigit())
+                    .font(.system(size: compact ? 11 : 13, weight: .semibold).monospacedDigit())
                     .foregroundStyle(compact ? BojiColor.heartPulse : BojiColor.textPrimary)
                     .contentTransition(.numericText())
                     .animation(.easeOut(duration: 0.2), value: bpm)
@@ -1075,7 +1075,7 @@ enum WorkoutPage219: Int, CaseIterable, Hashable {
 
 /// 底部无边框渐隐毛玻璃悬浮操作台（常态三胶囊 ⇄ 休息态紧凑玻璃条 + 右侧跳过圆钮 + 底部三图标页签）。
 struct WorkoutFloatingDock219: View {
-    static let dockReserveHeight: CGFloat = 158
+    static let dockReserveHeight: CGFloat = 142
 
     @Binding var activePage: WorkoutPage219
     let showActions: Bool
@@ -1248,46 +1248,22 @@ struct WorkoutFloatingDock219: View {
     // MARK: 休息态形变（左侧玻璃休息条 + 品牌蓝底光进度 + 右侧跳过圆钮）
 
     /// 将 4Hz TimelineView 严格隔离在倒计时文本和进度底光两个微子视图内，避免下拉 Menu 和按钮被每秒重算 4 次导致抖动。
+    /// 智能休息依据与手表实时心率直接集成在「智能休息」同一张玻璃休息卡首行，整行宽敞不截断，也不再浮出突兀的第二条胶囊。
     private func restMorphRow(_ rest: WorkoutRestContext) -> some View {
         let smartReason: String? = (rest.isSmart && rest.reasonSummary?.isEmpty == false) ? rest.reasonSummary : nil
         let showHeart = rest.heartRecovered || rest.heartRate > 30
+        let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
 
-        return VStack(spacing: 7) {
-            if smartReason != nil || showHeart {
-                HStack(spacing: 8) {
-                    if let smartReason {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(BojiColor.timerAccent)
-                            Text(smartReason)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(BojiColor.textSecondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-
-                    if showHeart {
-                        RestHeartRateIndicator(bpm: rest.heartRate, recovered: rest.heartRecovered, compact: true)
-                    }
-                }
-                .padding(.horizontal, 13)
-                .frame(height: 30)
-                .frame(maxWidth: .infinity)
-                .bojiLiquidGlass(in: Capsule(), interactive: false)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-
-            HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                // 第一行：智能休息开关菜单 + 智能休息依据 + 手表心率（整卡全宽，不挤压）
+                HStack(spacing: 6) {
                     Menu {
                         if let summary = rest.reasonSummary, rest.isSmart, !summary.isEmpty {
                             Text("智能依据：\(summary)")
+                        }
+                        if rest.heartRate > 30 {
+                            Text(rest.heartRecovered ? "手表心率 \(rest.heartRate) bpm，已回落至可开组" : "手表实时心率 \(rest.heartRate) bpm")
                         }
                         Button {
                             BojiHaptics.tick()
@@ -1327,16 +1303,36 @@ struct WorkoutFloatingDock219: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 3) {
-                            Text(rest.pausedRemaining != nil ? "休息已暂停" : (rest.isSmart ? "智能休息" : "组间休息"))
-                                .font(.system(size: 11.5, weight: .semibold))
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
+                        HStack(spacing: 5) {
+                            HStack(spacing: 2.5) {
+                                Text(rest.pausedRemaining != nil ? "休息已暂停" : (rest.isSmart ? "智能休息" : "组间休息"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .bold))
+                            }
+                            .foregroundStyle(BojiColor.timerAccent)
+                            .fixedSize()
+
+                            if let smartReason {
+                                Text(smartReason)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(BojiColor.textSecondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
                         }
-                        .foregroundStyle(BojiColor.timerAccent)
                     }
                     .buttonStyle(.plain)
 
+                    Spacer(minLength: 4)
+
+                    if showHeart {
+                        RestHeartRateIndicator(bpm: rest.heartRate, recovered: rest.heartRecovered, compact: true)
+                    }
+                }
+
+                // 第二行：下一组动作 + 品牌蓝倒计时 + ±15s 微调
+                HStack(spacing: 6) {
                     Button {
                         if rest.nextTitle != nil {
                             BojiHaptics.selection()
@@ -1350,37 +1346,38 @@ struct WorkoutFloatingDock219: View {
                             .truncationMode(.tail)
                     }
                     .buttonStyle(.plain)
-                }
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-                RestCountdownClock219(rest: rest, scenePhase: scenePhase)
+                    RestCountdownClock219(rest: rest, scenePhase: scenePhase)
 
-                if rest.pausedRemaining != nil {
-                    Button {
-                        BojiHaptics.tick()
-                        onRestResume()
-                    } label: {
-                        Text("继续")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(BojiColor.timerAccent)
-                            .padding(.horizontal, 10)
-                            .frame(height: 32)
-                            .background(BojiColor.timerAccentSoft.opacity(0.18), in: Capsule())
-                    }
-                    .buttonStyle(.bojiTap)
-                } else {
-                    HStack(spacing: 2) {
-                        compactAdjustKey("−15") { onRestAdjust(-15) }
-                        compactAdjustKey("+15") { onRestAdjust(15) }
+                    if rest.pausedRemaining != nil {
+                        Button {
+                            BojiHaptics.tick()
+                            onRestResume()
+                        } label: {
+                            Text("继续")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(BojiColor.timerAccent)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(BojiColor.timerAccentSoft.opacity(0.18), in: Capsule())
+                        }
+                        .buttonStyle(.bojiTap)
+                    } else {
+                        HStack(spacing: 1) {
+                            compactAdjustKey("−15") { onRestAdjust(-15) }
+                            compactAdjustKey("+15") { onRestAdjust(15) }
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .frame(height: 58)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(minHeight: 62)
             .background(alignment: .leading) {
-                RestProgressWash219(rest: rest, colorScheme: colorScheme, scenePhase: scenePhase)
+                RestProgressWash219(rest: rest, colorScheme: colorScheme, scenePhase: scenePhase, cornerRadius: 24)
             }
-            .bojiLiquidGlass(in: Capsule(), interactive: true)
+            .bojiLiquidGlass(in: cardShape, interactive: true)
             .accessibilityElement(children: .contain)
 
             // 方案 A：右侧独立曜石黑/霜白玻璃圆钮，一键结束当前休息
@@ -1397,9 +1394,8 @@ struct WorkoutFloatingDock219: View {
             }
             .buttonStyle(.bojiTap)
             .accessibilityLabel("跳过休息，开始下一组")
-            }
-            .clubGlassGroup(spacing: 10)
         }
+        .clubGlassGroup(spacing: 10)
     }
 
     private func compactAdjustKey(_ title: String, action: @escaping () -> Void) -> some View {
@@ -1408,9 +1404,9 @@ struct WorkoutFloatingDock219: View {
             action()
         } label: {
             Text(title)
-                .font(.system(size: 13.5, weight: .semibold, design: .rounded).monospacedDigit())
+                .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(BojiColor.textPrimary)
-                .frame(minWidth: 34, minHeight: 36)
+                .frame(minWidth: 31, minHeight: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.bojiTap)
@@ -1477,7 +1473,7 @@ private struct RestCountdownClock219: View {
             let rem = remaining(at: context.date)
             let urgent = rest.pausedRemaining == nil && rem > 0 && rem <= 3
             Text(BojiRestFormat.clock(Int(ceil(rem))))
-                .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
+                .font(.system(size: 19, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(urgent ? Color.red : BojiColor.timerAccent)
                 .contentTransition(.numericText(countsDown: true))
                 .fixedSize()
@@ -1491,6 +1487,7 @@ private struct RestProgressWash219: View {
     let rest: WorkoutRestContext
     let colorScheme: ColorScheme
     let scenePhase: ScenePhase
+    var cornerRadius: CGFloat = 24
 
     private func remaining(at now: Date) -> TimeInterval {
         if let paused = rest.pausedRemaining { return max(0, paused) }
@@ -1515,7 +1512,7 @@ private struct RestProgressWash219: View {
                 .frame(width: max(0, geo.size.width * frac))
                 .animation(.linear(duration: 0.25), value: frac)
             }
-            .clipShape(Capsule())
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .allowsHitTesting(false)
         }
     }
@@ -1757,8 +1754,10 @@ struct WorkoutMusicPage219: View {
                 Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + 52).accessibilityHidden(true)
             }
             .padding(ClubUI.pageInset)
-            .padding(.top, topInset)
+            .padding(.top, bojiLegacyWorkoutTopInset(topInset))
         }
+        .bojiWorkoutTopScrollMargins(topInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear { music.start() }
         .sheet(isPresented: $showPicker) { BojiMusicPickerSheet() }
     }
@@ -1941,8 +1940,10 @@ struct WorkoutStatsPage219: View {
                 Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + 52).accessibilityHidden(true)
             }
             .padding(ClubUI.pageInset)
-            .padding(.top, topInset)
+            .padding(.top, bojiLegacyWorkoutTopInset(topInset))
         }
+        .bojiWorkoutTopScrollMargins(topInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private func metricTile(title: String, value: String, detail: String, accent: Color) -> some View {
@@ -1964,6 +1965,25 @@ struct WorkoutStatsPage219: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
+    }
+}
+
+/// iOS 17+ 用 contentMargins 给全屏延展的训练页滚动视图留出真实顶栏安全区（内容滑过顶栏不被裁剪，且滚动条/scrollTo 都从顶栏下方起算）；iOS 16 回落为内边距。
+func bojiLegacyWorkoutTopInset(_ topInset: CGFloat) -> CGFloat {
+    if #available(iOS 17.0, *) { return 0 }
+    return topInset
+}
+
+extension View {
+    @ViewBuilder
+    func bojiWorkoutTopScrollMargins(_ topInset: CGFloat) -> some View {
+        if #available(iOS 17.0, *) {
+            self
+                .contentMargins(.top, topInset, for: .scrollContent)
+                .contentMargins(.top, topInset, for: .scrollIndicators)
+        } else {
+            self
+        }
     }
 }
 

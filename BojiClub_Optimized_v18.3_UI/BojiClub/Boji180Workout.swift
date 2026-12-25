@@ -906,7 +906,7 @@ enum BojiWorkoutRecordCollector219 {
                 let sets = confirmed.completedSets
                 let vol = validExs.reduce(0.0) { $0 + $1.totalVolume }
                 let mins: Int = {
-                    if let st = day.workoutStartedAt, let en = day.workoutEndedAt ?? day.workoutSavedAt, en > st {
+                    if let st = confirmed.workoutStartedAt, let en = confirmed.workoutEndedAt ?? confirmed.workoutSavedAt, en > st {
                         return max(1, Int((min(en.timeIntervalSince(st), 12 * 3600) / 60.0).rounded()))
                     }
                     return max(1, sets * 2)
@@ -921,7 +921,7 @@ enum BojiWorkoutRecordCollector219 {
                     sessionID: sid,
                     dateKey: key,
                     date: date,
-                    startedAt: day.workoutStartedAt ?? day.workoutSavedAt,
+                    startedAt: confirmed.workoutStartedAt ?? confirmed.workoutSavedAt,
                     title: title,
                     shortTag: tag,
                     durationMinutes: mins,
@@ -1621,11 +1621,8 @@ struct BojiTrainingEffortCalendarView219: View {
         let days = monthDays
         let validDates = days.compactMap { $0 }
         let monthItems = BojiWorkoutRecordCollector219.collect(store: store, keys: validDates.map(ClubDates.key))
-        // ViewBuilder 里不能直接写 for 循环（会被当成 buildForEach 要求产出 View），
-        // 这里用 reduce 把当月记录按日期分组。
-        let byKey = monthItems.reduce(into: [String: [BojiWorkoutRecordItem219]]()) { acc, item in
-            acc[item.dateKey, default: []].append(item)
-        }
+        var byKey: [String: [BojiWorkoutRecordItem219]] = [:]
+        for item in monthItems { byKey[item.dateKey, default: []].append(item) }
         let selectedKey = ClubDates.key(selectedDate)
         let selectedSessions = byKey[selectedKey] ?? BojiWorkoutRecordCollector219.collect(store: store, keys: [selectedKey])
 

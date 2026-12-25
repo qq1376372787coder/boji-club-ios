@@ -154,35 +154,35 @@ def export_coreml(segmenter: BojiQ1SetSegmenterNet, classifier: BojiQ1ExerciseCl
     example = torch.randn(1, 6, WINDOW_LEN, dtype=torch.float32)
     precision = ct.precision.FLOAT16 if fp16 else ct.precision.FLOAT32
 
-    # 1. BojiSetSegmenter.mlmodel — exact interface match for BojiSetSegmenter.swift!
+    # 1. BojiQ1Segmenter.mlmodel — single-file Core ML NeuralNetwork matching BojiSetSegmenter.swift!
     traced_seg = torch.jit.trace(segmenter, example)
     ml_seg = ct.convert(
         traced_seg,
+        convert_to="neuralnetwork",
         inputs=[ct.TensorType(name="imu", shape=(1, 6, WINDOW_LEN), dtype=np.float32)],
         outputs=[ct.TensorType(name="p_active", dtype=np.float32)],
-        minimum_deployment_target=ct.target.watchOS9,
-        compute_precision=precision,
+        minimum_deployment_target=ct.target.watchOS7,
     )
     ml_seg.author = "BojiClub"
-    ml_seg.short_description = "BOJI Q1.0 TinyHAR Watch Set Segmenter (50Hz 2s window -> p_active)"
-    ml_seg.version = "1.0.0"
-    seg_path = os.path.join(export_dir, "BojiSetSegmenter.mlpackage")
+    ml_seg.short_description = "BOJI Q1.0 TinyHAR Watch Set Segmenter (50Hz 2.0s IMU -> p_active)"
+    ml_seg.version = "1.0.1"
+    seg_path = os.path.join(export_dir, "BojiQ1Segmenter.mlmodel")
     ml_seg.save(seg_path)
     print(f"EXPORTED_OK: {seg_path}")
 
-    # 2. BojiSenseClassifierQ1.mlpackage
+    # 2. BojiSenseClassifierQ1.mlmodel
     traced_cls = torch.jit.trace(classifier, example)
     ml_cls = ct.convert(
         traced_cls,
+        convert_to="neuralnetwork",
         inputs=[ct.TensorType(name="imu", shape=(1, 6, WINDOW_LEN), dtype=np.float32)],
         outputs=[ct.TensorType(name="family_probs", dtype=np.float32)],
-        minimum_deployment_target=ct.target.watchOS9,
-        compute_precision=precision,
+        minimum_deployment_target=ct.target.watchOS7,
     )
     ml_cls.author = "BojiClub"
     ml_cls.short_description = "BOJI Q1.0 TinyHAR Movement Family Classifier (" + ", ".join(BOJI_FAMILIES) + ")"
-    ml_cls.version = "1.0.0"
-    cls_path = os.path.join(export_dir, "BojiSenseClassifierQ1.mlpackage")
+    ml_cls.version = "1.0.1"
+    cls_path = os.path.join(export_dir, "BojiSenseClassifierQ1.mlmodel")
     ml_cls.save(cls_path)
     print(f"EXPORTED_OK: {cls_path}")
 

@@ -206,13 +206,37 @@ def load_recofit_dir(recofit_dir: str) -> Tuple[List[np.ndarray], List[int], Lis
                 y_active.append(act)
                 y_family.append(fam)
 
-    # 2. Raw RecoFit `.mat` format (`exerciseConstants` / `subject_data` structs)
+    # 2. Raw RecoFit `.mat` format (supports BOTH `multionly.mat` with `activityStartMatrix` AND `singleonly.mat`)
     mat_files = sorted(glob.glob(os.path.join(recofit_dir, "**", "*.mat"), recursive=True))
     if mat_files:
         try:
             from scipy.io import loadmat
         except ImportError:
             mat_files = []
+
+        recofit_neg = {
+            "non-exercise", "walk", "rest", "tap right device", "tap left device", "tap imu device",
+            "device on table", "arm band adjustment", "arm straight up",
+            "static stretch", "static stretch (at your own pace)", "dynamic stretch (at your own pace)", "repetitive stretching",
+        }
+        recofit_ignore = {
+            "<initial activity>", "note", "invalid", "unlisted exercise",
+            "plank", "side plank right side", "side plank left side", "wall squat", "power boat pose",
+            "running (treadmill)", "elliptical machine", "rowing machine",
+            "dumbbell row (knee on bench) (left arm)", "triceps kickback (knee on bench) (left arm)",
+            "triceps extension (lying down) (left arm)", "lawnmower (left arm)",
+        }
+
+        def _iter_structs(cell):
+            if cell is None:
+                return
+            if hasattr(cell, "data"):
+                yield cell
+                return
+            if isinstance(cell, np.ndarray) and cell.size > 0:
+                for el in cell.flat:
+                    yield from _iter_structs(el)
+
         for mf in mat_files:
             try:
                 mat = loadmat(mf, squeeze_me=True, struct_as_record=False)
@@ -221,29 +245,66 @@ def load_recofit_dir(recofit_dir: str) -> Tuple[List[np.ndarray], List[int], Lis
             sd = mat.get("subject_data")
             if sd is None:
                 continue
-            entries = sd.flat if hasattr(sd, "flat") else (sd if isinstance(sd, (list, tuple)) else [sd])
-            for item in entries:
+            for item in _iter_structs(sd):
                 try:
-                    name = str(getattr(item, "activityName", "") or "")
                     data_obj = getattr(item, "data", None)
                     if data_obj is None:
                         continue
-                    accel = np.asarray(getattr(data_obj, "accelDataMatrix", []), dtype=np.float32)
-                    gyro = np.asarray(getattr(data_obj, "gyroDataMatrix", []), dtype=np.float32)
+                    accel = np.asarray(getattr(data_obj, "accelDataMatrix", []), dtype=np.float64)
+                    gyro = np.asarray(getattr(data_obj, "gyroDataMatrix", []), dtype=np.float64)
                     if accel.ndim != 2 or accel.shape[1] < 4 or gyro.ndim != 2 or gyro.shape[1] < 4:
                         continue
-                    t_a = accel[:, 0].astype(np.float64)
-                    t_g = gyro[:, 0].astype(np.float64)
-                    # RecoFit gyro is deg/s -> convert to rad/s; accel is already in g
-                    g_rad = np.stack([np.interp(t_a, t_g, gyro[:, c]) for c in (1, 2, 3)], axis=1) * (math.pi / 180.0)
-                    ch6 = np.concatenate([accel[:, 1:4], g_rad], axis=1).astype(np.float32)
-                    seq50 = resample_to_50hz(t_a, ch6)
-                    fam = infer_family_index(name)
-                    act = 0 if fam == FAMILY_TO_IDX["nonExerciseRest"] else 1
-                    for w in slice_windows(seq50):
-                        xs.append(w)
-                        y_active.append(act)
-                        y_family.append(fam)
+                    t_a, t_g = accel[:, 0], gyro[:, 0]
+                    t0, t1 = max(float(t_a[0]), float(t_g[0])), min(float(t_a[-1]), float(t_g[-1]))
+                    if t1 - t0 < 2.2:
+                        continue
+                    n = int(math.floor((t1 - t0) * 50.0)) + 1
+                    t_grid = t0 + np.arange(n, dtype=np.float64) * 0.02
+                    ch6 = np.empty((n, 6), dtype=np.float32)
+                    for c in range(3):
+                        ch6[:, c] = np.interp(t_grid, t_a, accel[:, 1 + c]).astype(np.float32)
+                        ch6[:, 3 + c] = (np.interp(t_grid, t_g, gyro[:, 1 + c]) * (math.pi / 180.0)).astype(np.float32)
+
+                    asm = getattr(item, "activityStartMatrix", None)
+                    if asm is not None:
+                        asm_arr = np.asarray(asm, dtype=object)
+                        if asm_arr.ndim == 1 and asm_arr.size >= 3:
+                            asm_arr = asm_arr.reshape(1, -1)
+                        for row in asm_arr:
+                            nm = str(row[0]).strip() if row[0] is not None else ""
+                            s_low = nm.lower()
+                            if not s_low or s_low in recofit_ignore:
+                                continue
+                            try:
+                                st, et = float(row[1]), float(row[2])
+                            except (TypeError, ValueError):
+                                continue
+                            if et - st < 2.2:
+                                continue
+                            is_neg = s_low in recofit_neg
+                            i0 = int(np.searchsorted(t_grid, st + (1.0 if is_neg else 0.4)))
+                            i1 = int(np.searchsorted(t_grid, et - (1.0 if is_neg else 0.4)))
+                            if i1 - i0 < WINDOW_LEN:
+                                continue
+                            fam = FAMILY_TO_IDX["nonExerciseRest"] if is_neg else infer_family_index(nm)
+                            act = 0 if is_neg else 1
+                            stride = 150 if is_neg else 50
+                            for w in slice_windows(ch6[i0:i1], stride=stride):
+                                xs.append(w)
+                                y_active.append(act)
+                                y_family.append(fam)
+                    else:
+                        nm = str(getattr(item, "activityName", "") or "").strip()
+                        s_low = nm.lower()
+                        if not s_low or s_low in recofit_ignore:
+                            continue
+                        is_neg = s_low in recofit_neg
+                        fam = FAMILY_TO_IDX["nonExerciseRest"] if is_neg else infer_family_index(nm)
+                        act = 0 if is_neg else 1
+                        for w in slice_windows(ch6, stride=50):
+                            xs.append(w)
+                            y_active.append(act)
+                            y_family.append(fam)
                 except Exception:
                     continue
     return xs, y_active, y_family

@@ -24,9 +24,9 @@ struct BojiProgressiveTopFade: View {
                 )
             LinearGradient(
                 stops: [
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.92 : 0.90), location: 0.0),
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.72 : 0.68), location: 0.54),
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.28 : 0.24), location: 0.82),
+                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.84 : 0.82), location: 0.0),
+                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.56 : 0.52), location: 0.52),
+                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.18 : 0.14), location: 0.82),
                     .init(color: Color.appBackground.opacity(0.0), location: 1.0)
                 ],
                 startPoint: .top,

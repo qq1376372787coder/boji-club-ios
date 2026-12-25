@@ -99,6 +99,7 @@ struct WorkoutView: View {
     @State private var lastTimeSets: [UUID: [TrainingSet]] = [:]
     /// BUILD219：左负一页（音乐） / 主页（记录组数） / 右负一页（本场实时仪表盘）
     @State private var activePage: WorkoutPage219 = .sets
+    @State private var scrolledPage: WorkoutPage219? = .sets
     @State private var showTitleEditor = false
     @State private var titleDraft = ""
     @State private var jumpToExerciseID: UUID? = nil
@@ -285,59 +286,25 @@ struct WorkoutView: View {
     }
 
     private var workoutContent: some View {
-        GeometryReader { proxy in
-            let topInset = proxy.safeAreaInsets.top
+        GeometryReader { outer in
+            let topInset = outer.safeAreaInsets.top
             ZStack(alignment: .top) {
                 if !isFuture && !isPreWorkoutPreview {
-                    // BUILD219：TabView(.page) 必须同时忽略顶部和底部容器安全区，内部三个 ScrollView 才不会被
-                    // UIPageViewController 截断在导航栏下沿，滚过顶栏时才能顺滑潜入渐变毛玻璃。
-                    TabView(selection: $activePage) {
-                        WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: topInset)
-                            .ignoresSafeArea(.container, edges: [.top, .bottom])
-                            .tag(WorkoutPage219.music)
-
-                        workoutSetsScrollContent(topInset: topInset)
-                            .ignoresSafeArea(.container, edges: [.top, .bottom])
-                            .tag(WorkoutPage219.sets)
-
-                        WorkoutStatsPage219(
-                            exercises: log.exercises,
-                            session: day.workoutSessions?.first(where: { $0.id == day.activeWorkoutSessionID }),
-                            fallbackStart: log.workoutStartedAt ?? day.workoutStartedAt,
-                            bodyKG: store.effectiveWeightKilograms(for: selectedDate) ?? store.state.profile.weight,
-                            watchSync: watchSyncRef,
-                            topInset: topInset,
-                            onJumpToExercise: { exID in
-                                expandedExerciseIDs.insert(exID)
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
-                                    activePage = .sets
-                                }
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                                    jumpToExerciseID = exID
-                                }
-                            }
-                        )
-                        .ignoresSafeArea(.container, edges: [.top, .bottom])
-                        .tag(WorkoutPage219.stats)
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .ignoresSafeArea(.container, edges: [.top, .bottom])
-                    .scrollDisabled(keypad.isOpen)
-                    .bojiOnChange(of: keypad.isOpen) { _, open in
-                        if open && activePage != .sets { activePage = .sets }
-                    }
+                    workoutHorizontalPager(topInset: topInset)
                 } else {
                     workoutSetsScrollContent(topInset: topInset)
-                        .ignoresSafeArea(.container, edges: [.top, .bottom])
                 }
 
                 if !confirmFinish {
+                    // 覆盖状态栏 + 导航栏并向下羽化 18pt，让滚入顶栏下方的卡片自然穿过渐变毛玻璃。
                     BojiProgressiveTopFade()
-                        .frame(height: max(88, topInset) + 26)
+                        .frame(height: topInset + 18)
+                        .allowsHitTesting(false)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea(.container, edges: .top)
         }
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
         .bojiOnChange(of: consoleHeight) { _, height in updateConsoleReserve(height) }
         .onAppear { updateConsoleReserve(consoleHeight) }
         // BUILD179 #6：离开训练页时一定收起键盘，避免工具条残留到别的页面。
@@ -349,7 +316,96 @@ struct WorkoutView: View {
         }
     }
 
-    private func workoutSetsScrollContent(topInset: CGFloat) -> some View {
+    @ViewBuilder
+    private func workoutHorizontalPager(topInset: CGFloat) -> some View {
+        if #available(iOS 17.0, *) {
+            // BUILD219：原生 ScrollView(.horizontal) 整页分页 + 延展至屏幕顶端（ignoresSafeArea .top），
+            // 彻底根治 TabView(.page) 切左右负一页卡在中间、无法滚回顶部，以及顶栏硬切线实心遮挡问题。
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: topInset)
+                        .containerRelativeFrame([.horizontal, .vertical], alignment: .top)
+                        .id(WorkoutPage219.music)
+
+                    workoutSetsScrollContent(topInset: topInset)
+                        .containerRelativeFrame([.horizontal, .vertical], alignment: .top)
+                        .id(WorkoutPage219.sets)
+
+                    WorkoutStatsPage219(
+                        exercises: log.exercises,
+                        session: day.workoutSessions?.first(where: { $0.id == day.activeWorkoutSessionID }),
+                        fallbackStart: log.workoutStartedAt ?? day.workoutStartedAt,
+                        bodyKG: store.effectiveWeightKilograms(for: selectedDate) ?? store.state.profile.weight,
+                        watchSync: watchSyncRef,
+                        topInset: topInset,
+                        onJumpToExercise: { exID in
+                            expandedExerciseIDs.insert(exID)
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                                activePage = .sets
+                                scrolledPage = .sets
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                                jumpToExerciseID = exID
+                            }
+                        }
+                    )
+                    .containerRelativeFrame([.horizontal, .vertical], alignment: .top)
+                    .id(WorkoutPage219.stats)
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $scrolledPage)
+            .scrollIndicators(.hidden)
+            .scrollDisabled(keypad.isOpen)
+            .onAppear {
+                if scrolledPage != activePage { scrolledPage = activePage }
+            }
+            .bojiOnChange(of: scrolledPage) { _, next in
+                if let next, activePage != next { activePage = next }
+            }
+            .bojiOnChange(of: keypad.isOpen) { _, open in
+                if open && activePage != .sets {
+                    activePage = .sets
+                    scrolledPage = .sets
+                }
+            }
+        } else {
+            TabView(selection: $activePage) {
+                WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: topInset)
+                    .tag(WorkoutPage219.music)
+
+                workoutSetsScrollContent(topInset: topInset)
+                    .tag(WorkoutPage219.sets)
+
+                WorkoutStatsPage219(
+                    exercises: log.exercises,
+                    session: day.workoutSessions?.first(where: { $0.id == day.activeWorkoutSessionID }),
+                    fallbackStart: log.workoutStartedAt ?? day.workoutStartedAt,
+                    bodyKG: store.effectiveWeightKilograms(for: selectedDate) ?? store.state.profile.weight,
+                    watchSync: watchSyncRef,
+                    topInset: topInset,
+                    onJumpToExercise: { exID in
+                        expandedExerciseIDs.insert(exID)
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                            activePage = .sets
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                            jumpToExerciseID = exID
+                        }
+                    }
+                )
+                .tag(WorkoutPage219.stats)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .scrollDisabled(keypad.isOpen)
+            .bojiOnChange(of: keypad.isOpen) { _, open in
+                if open && activePage != .sets { activePage = .sets }
+            }
+        }
+    }
+
+    private func workoutSetsScrollContent(topInset: CGFloat = 0) -> some View {
         ScrollViewReader { proxy in
         ScrollView {
             // BUILD179 #6：原来外层、内层都是 LazyVStack。每保存一组，store 一变所有动作卡重算，
@@ -367,8 +423,10 @@ struct WorkoutView: View {
                 }
             }
             .padding(ClubUI.pageInset)
-            .padding(.top, topInset)
+            .padding(.top, bojiLegacyWorkoutTopInset(topInset))
         }
+        .bojiWorkoutTopScrollMargins(topInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .scrollDismissesKeyboard(.interactively)
         // 打开键盘时，把正在填的那一组滚到操作台上方。
         .bojiOnChange(of: keypad.target?.setID) { _, id in
@@ -447,7 +505,6 @@ struct WorkoutView: View {
         .bojiOnChange(of: log.exercises.map(\.id)) { _, _ in refreshLastTimeSets() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .modifier(SoftTopScrollEdge())
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if !isFuture && !isPreWorkoutPreview {
@@ -1008,7 +1065,13 @@ struct WorkoutView: View {
                 }
 
                 WorkoutFloatingDock219(
-                    activePage: $activePage,
+                    activePage: Binding(
+                        get: { activePage },
+                        set: { next in
+                            activePage = next
+                            if scrolledPage != next { scrolledPage = next }
+                        }
+                    ),
                     showActions: !hasFinished && !log.exercises.isEmpty,
                     showPager: !isPreWorkoutPreview,
                     rest: restContext,

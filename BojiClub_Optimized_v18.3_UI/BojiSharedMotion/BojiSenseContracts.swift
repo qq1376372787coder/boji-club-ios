@@ -107,9 +107,9 @@ enum BojiQ1ModelIdentity {
     static let name = "BOJI Q1.0"
     static let displayTitle = "BOJI Q1.0 动作识别模型"
     static let shortTitle = "BOJI Q1.0"
-    static let engineVersion = "1.0.0"
+    static let engineVersion = "1.0.1"
     static let archetypeCount = 32
-    static let capabilitiesSummary = "重力对齐坐标系  个人发力指纹自学习  末段掉速感知"
+    static let capabilitiesSummary = "TinyHAR 端侧神经网络  个人发力指纹  末段掉速感知"
 }
 
 /// BOJI Q1.0 单动作个人熟悉度分级。
@@ -361,10 +361,10 @@ enum BojiMotionFamily: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 /// BUILD188 #10：Apple Watch 自动识别按动作分三档，宁可少而准。
-/// · autoCount 自动计次：手腕动作幅度大、节奏清楚的少数动作，手表数次数（动作由计划决定，不需要识别「是什么动作」）；
-/// · autoSet 自动分组：大部分动作，只判断「一组开始、一组结束」，次数按计划、抬手一点确认；
-/// · unsupported 不支持：腕部几乎不动的动作（腿举、腿屈伸、静态支撑等），请手动记录；
-/// · cardio 有氧：不靠手腕记组，只记心率、时长和消耗。
+/// - autoCount 自动计次：手腕动作幅度大、节奏清楚的少数动作，手表数次数（动作由计划决定，不需要识别「是什么动作」）；
+/// - autoSet 自动分组：大部分动作，只判断「一组开始、一组结束」，次数按计划、抬手一点确认；
+/// - unsupported 不支持：腕部几乎不动的动作（腿举、腿屈伸、静态支撑等），请手动记录；
+/// - cardio 有氧：不靠手腕记组，只记心率、时长和消耗。
 /// 白名单要靠评测扩充：每个动作 × 至少 10 人 × 3 组，「±1 次以内 ≥ 90%」才放进 autoCount。
 enum BojiSenseTier: String, Codable, CaseIterable, Sendable {
     case autoCount
@@ -463,7 +463,7 @@ struct AirPodsRunPostureReport: Codable, Identifiable, Equatable, Sendable {
     var pitchSamples: [Double]
 }
 
-/// Boji Sense · 5天训练感知画像（纯本地统计与规则建模，零大模型推理成本）。
+/// Boji Sense 5天训练感知画像（纯本地统计与规则建模，零大模型推理成本）。
 struct BojiSenseFiveDayProfile: Equatable, Sendable {
     var learnedDays: Int
     var dailyProgress: [Bool]

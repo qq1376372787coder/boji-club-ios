@@ -265,16 +265,13 @@ struct BojiVinylLayout {
 
     init(size: CGSize) {
         showsCapsule = size.height >= 196
-        let capsuleGap: CGFloat = size.height >= 260 ? 18 : 14
-        let capsuleSpace: CGFloat = showsCapsule ? (capsuleGap + 44) : 0
-        let maxD = min(size.height - capsuleSpace - 12, size.width * 0.68)
+        let capsuleSpace: CGFloat = showsCapsule ? 60 : 0
+        let maxD = min(size.height - capsuleSpace - 6, size.width * 0.64)
         discR = max(46, maxD / 2)
-        let totalContentHeight = discR * 2 + capsuleSpace
-        let topOffset = max(6, (size.height - totalContentHeight) * 0.46)
-        center = CGPoint(x: size.width / 2 - discR * 0.14, y: topOffset + discR)
+        center = CGPoint(x: size.width / 2 - discR * 0.14, y: discR + 3)
         pivot = CGPoint(x: center.x + discR * 1.04, y: center.y - discR * 0.78)
         armLength = discR * 1.46
-        capsuleCenterY = center.y + discR + capsuleGap + 22
+        capsuleCenterY = center.y + discR + 14 + 22
     }
 
     /// 唱臂从「竖直向下」顺时针转 phi 度时，唱针的位置。

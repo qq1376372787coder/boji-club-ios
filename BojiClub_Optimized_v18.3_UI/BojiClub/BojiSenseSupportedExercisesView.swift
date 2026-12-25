@@ -108,10 +108,10 @@ struct BojiSenseSupportedExercisesView: View {
             HStack(alignment: .top, spacing: 12) {
                 ClubAIIconTile(symbol: "waveform.path.ecg")
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(BojiQ1ModelIdentity.displayTitle) 三档支持")
+                    Text("\(BojiQ1ModelIdentity.shortTitle) 支持范围")
                         .font(.headline.weight(.bold))
                         .foregroundStyle(BojiColor.textPrimary)
-                    Text("\(BojiQ1ModelIdentity.shortTitle) 通过 50Hz 重力对齐坐标系与个人发力指纹识别每组节奏和次数。弯举、推肩、高位下拉、坐姿划船等手腕大幅运动类支持高精度自动计次；卧推、深蹲、划船等提供参考计次并随确认自动学习专属指纹；腹部、腿部器械、静力支撑等手腕静止类如实标记为手动记录，绝不乱弹误报。")
+                    Text("按手腕运动幅度分为三档：大幅动作自动计次，推拉类自动分组并记住你的节奏，手腕静止类保持手动记录。")
                         .font(.caption)
                         .foregroundStyle(BojiColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)

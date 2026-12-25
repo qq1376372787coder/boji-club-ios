@@ -122,9 +122,6 @@ struct BojiWeightHistoryPage196: View {
             }
             .modifier(SoftTopScrollEdge())
 
-            BojiProgressiveBottomFade()
-                .frame(height: 116)
-
             bottomActionDock
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)

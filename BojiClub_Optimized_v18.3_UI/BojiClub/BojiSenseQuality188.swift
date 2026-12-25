@@ -633,92 +633,122 @@ struct BojiSenseReviewCard: View {
     }
 }
 
-// MARK: - 识别准确率页（智能识别 › 识别准确率）
+// MARK: - 已学习的动作与识别记录（从 Apple Watch › 已学习的动作 进入，不含重复开关）
 
 struct BojiSenseAccuracyView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var account: AccountService
+    @EnvironmentObject private var watchSync: BojiWatchSyncService
     @ObservedObject private var center = BojiSenseQualityCenter.shared
     @State private var exported: URL?
     @State private var confirmReset: BojiSenseExerciseStats?
+    @State private var confirmResetTemplate: BojiQ1PersonalTemplate?
+
+    private var templates: [BojiQ1PersonalTemplate] {
+        _ = center.q1TemplateRevision
+        return BojiQ1PersonalTemplateStore.shared.allTemplates()
+    }
 
     var body: some View {
         List {
-            Section {
-                Toggle(isOn: $center.uploadConsent) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("帮助改进手表识别")
-                        Text("上传每组手表识别的结果（动作、识别次数、你确认的次数），用来让手表认得更准。不含姓名、手机号；随时可以关。")
-                            .font(.caption)
-                            .foregroundStyle(BojiColor.textSecondary)
+            if !templates.isEmpty {
+                Section {
+                    ForEach(templates) { tpl in
+                        templateRow(tpl)
+                            .swipeActions(edge: .trailing) {
+                                Button("重置", role: .destructive) { confirmResetTemplate = tpl }
+                            }
+                            .clubSettingsRowChrome()
                     }
-                }
-                .bojiOnChange(of: center.uploadConsent) { _, on in
-                    if on { Task { await center.uploadIfNeeded(account: account, force: true) } }
-                }
-                if center.uploadConsent {
-                    Toggle(isOn: $center.includeSamples) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("附带手腕传感器数据")
-                            Text("每组识别那 6 秒的加速度和角速度，用来评测计次、训练识别模型。")
-                                .font(.caption)
-                                .foregroundStyle(BojiColor.textSecondary)
-                        }
-                    }
-                    HStack {
-                        Text("上次上传")
-                        Spacer()
-                        Text(center.lastUploadAt.map { ClubDates.label($0, format: "M月d日 HH:mm") } ?? "还没有")
-                            .foregroundStyle(BojiColor.textSecondary)
-                    }
-                    if let note = center.lastUploadNote {
-                        Text(note).font(.caption).foregroundStyle(BojiColor.textSecondary)
-                    }
-                }
-            } footer: {
-                if let rules = center.remoteRules {
-                    Text("识别规则版本 \(rules.version)，共 \(rules.rules.count) 条")
+                } header: {
+                    Text("已记住的动作节奏")
+                } footer: {
+                    Text("左滑任意动作可清除并重新学习。")
                 }
             }
 
-            Section("每个动作") {
+            Section {
                 if center.allStats.isEmpty {
-                    Text("戴着手表练几组，这里会显示手表数得准不准。")
+                    Text("戴着手表完成并确认几组后，这里会汇总各动作的识别准确度。")
+                        .font(.subheadline)
                         .foregroundStyle(BojiColor.textSecondary)
+                        .clubSettingsRowChrome()
                 }
                 ForEach(center.allStats, id: \.key) { stats in
                     statsRow(stats)
-                        .swipeActions {
-                            Button("重新校准") { confirmReset = stats }
+                        .swipeActions(edge: .trailing) {
+                            Button("重置", role: .destructive) { confirmReset = stats }
                         }
+                        .clubSettingsRowChrome()
                 }
+            } header: {
+                Text("识别记录")
             }
 
+            #if DEBUG || BOJI_TESTFLIGHT
             Section {
                 Button("导出评测数据") {
                     exported = center.exportForEvaluation()
                 }
                 .disabled(center.outcomes.isEmpty)
-            } footer: {
-                Text("导出的 labeled_sets.jsonl 可以直接给评测脚本（scripts/sense_eval）用；只包含带传感器数据、确认过次数的组。")
+                .clubSettingsRowChrome()
+            } header: {
+                Text("开发工具")
             }
+            #endif
         }
-        .navigationTitle("识别准确率")
+        .clubSettingsListChrome()
+        .navigationTitle("已学习的动作")
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(SoftTopScrollEdge())
         .onAppear { center.bind(owner: store.editingAccountID) }
         .task { await center.refreshRulesIfNeeded(account: account) }
         .sheet(item: Binding(get: { exported.map { BojiSenseExportItem(url: $0) } }, set: { if $0 == nil { exported = nil } })) { item in
             ShareSheet(items: [item.url])
         }
-        .confirmationDialog("重新校准这个动作？", isPresented: Binding(get: { confirmReset != nil }, set: { if !$0 { confirmReset = nil } }), titleVisibility: .visible) {
-            Button("重新校准") {
+        .confirmationDialog("重置这个动作的识别记录？", isPresented: Binding(get: { confirmReset != nil }, set: { if !$0 { confirmReset = nil } }), titleVisibility: .visible) {
+            Button("重置并重新学习", role: .destructive) {
                 if let key = confirmReset?.key { center.resetPersonal(key: key) }
                 confirmReset = nil
             }
             Button("取消", role: .cancel) { confirmReset = nil }
         } message: {
-            Text("之前的记录不再用来调整这个动作的识别方式（比如你换了戴法）。")
+            Text("下次佩戴手表训练时会重新记录该动作的节奏。")
         }
+        .confirmationDialog("清除这个动作的节奏记忆？", isPresented: Binding(get: { confirmResetTemplate != nil }, set: { if !$0 { confirmResetTemplate = nil } }), titleVisibility: .visible) {
+            Button("清除并重新学习", role: .destructive) {
+                if let key = confirmResetTemplate?.exerciseKey {
+                    center.resetQ1Template(key: key)
+                    watchSync.syncPlan(from: store, on: Date())
+                }
+                confirmResetTemplate = nil
+            }
+            Button("取消", role: .cancel) { confirmResetTemplate = nil }
+        } message: {
+            Text("清除后，下次确认该动作时将重新学习你的节奏。")
+        }
+    }
+
+    private func templateRow(_ tpl: BojiQ1PersonalTemplate) -> some View {
+        let tint: Color = tpl.familiarity == .locked ? BojiColor.timerAccent : BojiColor.textSecondary
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(tpl.exerciseName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                Text(String(format: "已学 %d 组  平均 %.1f 秒/次", tpl.sampleCount, tpl.medianCycleSeconds))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(BojiColor.textSecondary)
+            }
+            Spacer(minLength: 8)
+            Text(tpl.familiarity.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(tint.opacity(0.12), in: Capsule())
+        }
+        .padding(.vertical, 4)
     }
 
     private func statsRow(_ stats: BojiSenseExerciseStats) -> some View {
@@ -735,18 +765,12 @@ struct BojiSenseAccuracyView: View {
             HStack(spacing: 12) {
                 Text("识别 \(stats.detections) 组")
                 if let precision = stats.precision { Text(String(format: "确认 %.0f%%", precision * 100)) }
-                if let rate = stats.within1Rate { Text(String(format: "次数 ±1 %.0f%%", rate * 100)) }
+                if let rate = stats.within1Rate { Text(String(format: "误差 ±1 内 %.0f%%", rate * 100)) }
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(BojiColor.textSecondary)
-            if resolution.source == .personal {
-                Text(resolution.tier == .autoCount ? "按你的确认记录，手表已经能数这个动作的次数"
-                     : resolution.tier == .autoSet ? "你做这个动作时手表常数错，先只分组、次数按计划"
-                     : "这个动作误报太多，先关掉自动识别；左滑可以重新校准")
-                    .font(.caption)
-                    .foregroundStyle(BojiColor.textTertiary)
-            }
         }
+        .padding(.vertical, 4)
     }
 }
 

@@ -14,7 +14,6 @@ struct BojiObservationHubView: View {
     @EnvironmentObject private var notifications: AppNotificationService
     @EnvironmentObject private var health: HealthDataService
     @EnvironmentObject private var watchSync: BojiWatchSyncService
-    @EnvironmentObject private var airpods: BojiAirPodsMotionService
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @Namespace private var reportNS
@@ -49,9 +48,9 @@ struct BojiObservationHubView: View {
             .sorted { $0.date > $1.date }
     }
 
-    // BUILD183 #17：首页重做——一行状态 + 紧凑日报卡（168×120）+ 一行周报 + 两张半宽设备卡 + 智能休息卡 +（有才出现的）待确认。
-    // 「生成规则与设置」「更多」两块列表收进右上角 ⚙︎；设备的开关列表放进点开后的详情页。不出现 sparkles 和紫色。
-    @State private var openedSense: B183SenseRoute?
+    // BUILD219：端侧引擎统一展示 BOJI Q1.0 动作识别与智能休息两张同族卡片，
+    // 去掉重复的硬件壳页面，穿戴设备统一在「我的 › 穿戴设备」管理；点击 BOJI Q1.0 一步直达 Apple Watch 唯一页。
+    @State private var showBojiQ1Page = false
     @State private var showSmartRestLab = false
     @State private var smartRestLearnedCount = 0
     @State private var smartRestRecoveryLabel = "无手表也能用"
@@ -85,9 +84,8 @@ struct BojiObservationHubView: View {
                         .id("daily-carousel")
                     compactDailyStrip
                     weeklyLine
-                    senseRow
+                    onDeviceEngineSection
                         .id("sense-watch")
-                    smartRestRow
                     if let proposal = pendingProposals.first {
                         NavigationLink { WeeklyReviewHistoryDetail(review: proposal) } label: {
                             HStack {
@@ -146,11 +144,15 @@ struct BojiObservationHubView: View {
                 DailyReportPage(dateKey: key)
                     .modifier(ZoomNavigationModifier(id: "daily-\(key)", namespace: reportNS))
             }
-            .bojiDestination(item: $openedSense) { route in
-                B183SenseDetailPage(route: route)
+            .navigationDestination(isPresented: $showBojiQ1Page) {
+                BojiAppleWatchPage196()
+                    .clubPushDestination132()
+                    .toolbar(.hidden, for: .tabBar)
             }
             .navigationDestination(isPresented: $showSmartRestLab) {
                 ClubSmartRestLabView()
+                    .clubPushDestination132()
+                    .toolbar(.hidden, for: .tabBar)
             }
             .bojiOnChange(of: showSmartRestLab) { _, showing in
                 if !showing { refreshSmartRestSummary() }
@@ -160,12 +162,11 @@ struct BojiObservationHubView: View {
                     selectedCardID = dailyCards.first?.id
                 }
                 refreshSmartRestSummary()
-                airpods.startHeadPreview(allowSimulatorFallback: false)
+                BojiSenseQualityCenter.shared.bind(owner: store.editingAccountID)
                 watchSync.syncPlan(from: store, on: Date())
                 if initialAnchor == .settings { settingsAnchor = .settings; showSettings = true }
                 if initialAnchor == .sense { DispatchQueue.main.async { proxy.scrollTo("sense-watch", anchor: .top) } }
             }
-            .onDisappear { airpods.stopHeadPreviewIfIdle() }
             .task {
                 guard !introSeen else { return }
                 try? await Task.sleep(for: .milliseconds(350))
@@ -351,46 +352,40 @@ struct BojiObservationHubView: View {
         .accessibilityIdentifier("weekly-report-card")
     }
 
-    // MARK: 感知
+    // MARK: 端侧智能（BOJI Q1.0 动作识别 + 智能休息）
 
-    private var senseRow: some View {
+    private var onDeviceEngineSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("感知")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(BojiColor.textPrimary)
-                .padding(.horizontal, 4)
-            HStack(spacing: 10) {
-                Button { BojiHaptics.tick(); openedSense = .watch } label: { B183WatchSenseCard() }
-                    .buttonStyle(.bojiTap)
-                Button { BojiHaptics.tick(); openedSense = .airpods } label: { B183AirPodsSenseCard() }
-                    .buttonStyle(.bojiTap)
-            }
-        }
-    }
-
-    // MARK: 智能休息
-
-    private var smartRestRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("智能休息")
+            Text("端侧智能")
                 .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(BojiColor.textPrimary)
                 .padding(.horizontal, 4)
 
-            Button {
-                BojiHaptics.tick()
-                showSmartRestLab = true
-            } label: {
-                B183SmartRestSenseCard(
-                    enabled: smartRestEnabled,
-                    style: currentSmartRestStyle,
-                    learnedCount: smartRestLearnedCount,
-                    recoveryLabel: smartRestRecoveryLabel,
-                    recoverySlow: BojiSmartRest.recoveryFactor > 1.001
-                )
+            VStack(spacing: 12) {
+                Button {
+                    BojiHaptics.tick()
+                    showBojiQ1Page = true
+                } label: {
+                    B183BojiQ1SenseCard()
+                }
+                .buttonStyle(.bojiTap)
+                .accessibilityIdentifier("boji-q1-lab-card")
+
+                Button {
+                    BojiHaptics.tick()
+                    showSmartRestLab = true
+                } label: {
+                    B183SmartRestSenseCard(
+                        enabled: smartRestEnabled,
+                        style: currentSmartRestStyle,
+                        learnedCount: smartRestLearnedCount,
+                        recoveryLabel: smartRestRecoveryLabel,
+                        recoverySlow: BojiSmartRest.recoveryFactor > 1.001
+                    )
+                }
+                .buttonStyle(.bojiTap)
+                .accessibilityIdentifier("smart-rest-lab-card")
             }
-            .buttonStyle(.bojiTap)
-            .accessibilityIdentifier("smart-rest-lab-card")
         }
     }
 
@@ -568,81 +563,6 @@ struct B183WeekScoreBars: View {
             .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
         }
         .accessibilityHidden(true)
-    }
-}
-
-enum B183SenseRoute: String, Identifiable, Hashable {
-    case watch, airpods
-    var id: String { rawValue }
-}
-
-/// 设备详情页：原来首页上的开关列表、教程、支持的动作、体验一下都放在这里。
-struct B183SenseDetailPage: View {
-    let route: B183SenseRoute
-    @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var watchSync: BojiWatchSyncService
-    @EnvironmentObject private var airpods: BojiAirPodsMotionService
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Group {
-                    if route == .watch { B183WatchSenseCard() } else { B183AirPodsSenseCard() }
-                }
-                .frame(maxWidth: .infinity)
-                if route == .watch { watchList } else { airpodsList }
-                AppListCard {
-                    ClubListNavRow(symbol: "doc.text", title: "关于自动识别") {
-                        BojiSenseAboutView()
-                    }
-                    #if DEBUG || BOJI_TESTFLIGHT
-                    AppListHairline()
-                    ClubListNavRow(symbol: "waveform.path", title: "动作数据") {
-                        BojiSenseFlywheelDataView()
-                    }
-                    #endif
-                }
-            }
-            .bojiDuoReadableWidth(760)
-            .clubPageCardMargin()
-            .padding(.top, 10)
-            .padding(.bottom, 40)
-        }
-        .background(Color.appBackground.ignoresSafeArea())
-        .navigationTitle(route == .watch ? "Apple Watch" : "AirPods")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    // BUILD196 #9：Apple Watch 的开关和识别效果只在一个地方（穿戴设备 › Apple Watch），这里只留一行跳过去。
-    private var watchList: some View {
-        AppListCard {
-            ClubListInfoRow(symbol: "applewatch", title: "连接状态",
-                            statusText: BojiSenseStatusKit.watchText(watchSync),
-                            statusDotColor: BojiSenseStatusKit.watchColor(watchSync))
-            AppListHairline()
-            ClubListNavRow(symbol: "gearshape", title: "Apple Watch 设置与识别效果") {
-                BojiAppleWatchPage196()
-            }
-        }
-    }
-
-    private var airpodsList: some View {
-        AppListCard {
-            ClubListInfoRow(symbol: "airpodspro", title: "连接状态",
-                            statusText: BojiSenseStatusKit.airpodsText(airpods),
-                            statusDotColor: BojiSenseStatusKit.airpodsColor(airpods))
-            AppListHairline()
-            ClubListToggleRow(symbol: "airpodspro", title: "用点头确认", isOn: $airpods.nodConfirmEnabled)
-            AppListHairline()
-            ClubListToggleRow(symbol: "figure.run", title: "低头提醒", isOn: $airpods.headDownAlertEnabled)
-            AppListHairline()
-            ClubListToggleRow(symbol: "waveform.path.ecg", title: "跑姿与疲劳提醒", isOn: $airpods.fatigueAlertEnabled)
-            AppListHairline()
-            ClubListNavRow(symbol: "gearshape", title: "权限与校准",
-                           statusText: BojiSenseStatusKit.airpodsMotionText(airpods)) {
-                BojiAirPodsSettingsView()
-            }
-        }
     }
 }
 

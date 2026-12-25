@@ -1070,11 +1070,6 @@ struct BojiRecordsDashboard: View {
                 }
             }
             .overlay { recordsPanelScrim }
-            // BUILD219：底部柔和渐隐雾化底，防止时间轴美食照片与卡片滚过悬浮记餐条和 Tab 栏时透叠杂乱。
-            .overlay(alignment: .bottom) {
-                BojiProgressiveBottomFade()
-                    .frame(height: category == "饮食" ? 132 : 92)
-            }
             // BUILD195 #8：饮食页的「记一餐」浮在拇指区；往下滑时缩成一个相机圆钮。
             .overlay(alignment: .bottom) {
                 // v18：iOS 26 上这条已经放进系统 Tab 栏附件位（BojiStudioV3 的 BojiTrainingCapsuleHost），这里就不再叠一层。
@@ -5904,10 +5899,6 @@ struct BojiTrainingVolumeSheet: View {
                 .padding(.top, 8)
             }
             .modifier(SoftTopScrollEdge())
-
-            // 底部柔和渐隐衬底 + 悬浮液态玻璃操作台与三视图切换栏
-            BojiProgressiveBottomFade()
-                .frame(height: 126)
 
             workbenchBottomDock
                 .padding(.horizontal, 16)
