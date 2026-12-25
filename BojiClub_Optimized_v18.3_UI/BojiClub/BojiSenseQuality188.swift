@@ -653,17 +653,23 @@ struct BojiSenseAccuracyView: View {
         List {
             if !templates.isEmpty {
                 Section {
-                    ForEach(templates) { tpl in
+                    ForEach(Array(templates.enumerated()), id: \.element.id) { index, tpl in
                         templateRow(tpl)
                             .swipeActions(edge: .trailing) {
                                 Button("重置", role: .destructive) { confirmResetTemplate = tpl }
                             }
                             .clubSettingsRowChrome()
+                            .modifier(ConditionalSettingsRowDivider(shows: index < templates.count - 1))
                     }
                 } header: {
                     Text("已记住的动作节奏")
+                        .font(.footnote)
+                        .foregroundStyle(BojiColor.textSecondary)
+                        .textCase(nil)
                 } footer: {
                     Text("左滑任意动作可清除并重新学习。")
+                        .font(.footnote)
+                        .foregroundStyle(BojiColor.textTertiary)
                 }
             }
 
@@ -672,17 +678,23 @@ struct BojiSenseAccuracyView: View {
                     Text("戴着手表完成并确认几组后，这里会汇总各动作的识别准确度。")
                         .font(.subheadline)
                         .foregroundStyle(BojiColor.textSecondary)
+                        .padding(.vertical, 8)
                         .clubSettingsRowChrome()
+                        .listRowSeparator(.hidden)
                 }
-                ForEach(center.allStats, id: \.key) { stats in
+                ForEach(Array(center.allStats.enumerated()), id: \.element.key) { index, stats in
                     statsRow(stats)
                         .swipeActions(edge: .trailing) {
                             Button("重置", role: .destructive) { confirmReset = stats }
                         }
                         .clubSettingsRowChrome()
+                        .modifier(ConditionalSettingsRowDivider(shows: index < center.allStats.count - 1))
                 }
             } header: {
                 Text("识别记录")
+                    .font(.footnote)
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .textCase(nil)
             }
 
             #if DEBUG || BOJI_TESTFLIGHT
@@ -692,12 +704,17 @@ struct BojiSenseAccuracyView: View {
                 }
                 .disabled(center.outcomes.isEmpty)
                 .clubSettingsRowChrome()
+                .listRowSeparator(.hidden)
             } header: {
                 Text("开发工具")
+                    .font(.footnote)
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .textCase(nil)
             }
             #endif
         }
         .clubSettingsListChrome()
+        .listRowSeparator(.hidden)
         .navigationTitle("已学习的动作")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(SoftTopScrollEdge())

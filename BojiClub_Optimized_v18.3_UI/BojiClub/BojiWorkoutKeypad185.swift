@@ -1123,7 +1123,7 @@ struct WorkoutFloatingDock219: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.top, 26)
+        .padding(.top, 32)
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity)
         .background { bottomProgressiveGlassBackdrop }
@@ -1131,36 +1131,10 @@ struct WorkoutFloatingDock219: View {
         .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: activePage)
     }
 
-    /// 无硬边框的底部渐隐雾化毛玻璃，让滚过浮岛下方的卡片柔和虚化。
+    /// 真正通透的底部渐进毛玻璃，让下方卡片和动作图自然滑过浮岛与三图标背后并柔和虚化，不再糊成实心白块。
     private var bottomProgressiveGlassBackdrop: some View {
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .black.opacity(0.65), location: 0.34),
-                            .init(color: .black, location: 0.68),
-                            .init(color: .black, location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-            LinearGradient(
-                stops: [
-                    .init(color: Color.appBackground.opacity(0.0), location: 0.0),
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.55 : 0.48), location: 0.38),
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.88 : 0.84), location: 0.78),
-                    .init(color: Color.appBackground.opacity(0.96), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .ignoresSafeArea(edges: .bottom)
-        .allowsHitTesting(false)
+        BojiProgressiveEdgeBlur(edge: .bottom)
+            .ignoresSafeArea(edges: .bottom)
     }
 
     // MARK: 常态三胶囊（迷你音乐 / 添加动作 / 完成本组）
@@ -1587,6 +1561,7 @@ struct WorkoutMiniMusicCapsule219: View {
 struct WorkoutMusicPage219: View {
     let sessionID: UUID?
     var topInset: CGFloat = 0
+    var bottomInset: CGFloat = 0
 
     @ObservedObject private var music = BojiMusicCenter.shared
     @State private var showPicker = false
@@ -1751,12 +1726,12 @@ struct WorkoutMusicPage219: View {
                     .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
                 }
 
-                Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + 52).accessibilityHidden(true)
+                Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + bottomInset + 40).accessibilityHidden(true)
             }
             .padding(ClubUI.pageInset)
             .padding(.top, bojiLegacyWorkoutTopInset(topInset))
         }
-        .bojiWorkoutTopScrollMargins(topInset)
+        .bojiWorkoutScrollMargins(top: topInset, bottom: bottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear { music.start() }
         .sheet(isPresented: $showPicker) { BojiMusicPickerSheet() }
@@ -1786,6 +1761,7 @@ struct WorkoutStatsPage219: View {
     let bodyKG: Double?
     let watchSync: BojiWatchSyncService?
     var topInset: CGFloat = 0
+    var bottomInset: CGFloat = 0
     let onJumpToExercise: (UUID) -> Void
 
     @ObservedObject private var prMarks = BojiPRMarks196.shared
@@ -1937,12 +1913,12 @@ struct WorkoutStatsPage219: View {
                     .overlay(RoundedRectangle(cornerRadius: BojiRadius.card, style: .continuous).strokeBorder(BojiColor.outline, lineWidth: 0.5))
                 }
 
-                Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + 52).accessibilityHidden(true)
+                Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + bottomInset + 40).accessibilityHidden(true)
             }
             .padding(ClubUI.pageInset)
             .padding(.top, bojiLegacyWorkoutTopInset(topInset))
         }
-        .bojiWorkoutTopScrollMargins(topInset)
+        .bojiWorkoutScrollMargins(top: topInset, bottom: bottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
@@ -1976,11 +1952,12 @@ func bojiLegacyWorkoutTopInset(_ topInset: CGFloat) -> CGFloat {
 
 extension View {
     @ViewBuilder
-    func bojiWorkoutTopScrollMargins(_ topInset: CGFloat) -> some View {
+    func bojiWorkoutScrollMargins(top topInset: CGFloat, bottom bottomInset: CGFloat = 0) -> some View {
         if #available(iOS 17.0, *) {
             self
                 .contentMargins(.top, topInset, for: .scrollContent)
                 .contentMargins(.top, topInset, for: .scrollIndicators)
+                .contentMargins(.bottom, bottomInset, for: .scrollIndicators)
         } else {
             self
         }
