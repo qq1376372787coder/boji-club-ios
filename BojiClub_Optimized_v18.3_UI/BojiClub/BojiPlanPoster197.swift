@@ -54,6 +54,12 @@ final class BojiPlanLocalCoverStore197: ObservableObject {
     private init() {
         cache.countLimit = 48
         cache.totalCostLimit = 24 * 1024 * 1024
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        folderURL = docs.appendingPathComponent("BojiPlanCovers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        // 观察者要等所有存储属性都初始化完再注册：早于 folderURL 赋值捕获 self，
+        // Xcode 26 会报 "variable 'self.folderURL' used before being initialized"。
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -61,10 +67,6 @@ final class BojiPlanLocalCoverStore197: ObservableObject {
         ) { [weak self] _ in
             self?.cache.removeAllObjects()
         }
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        folderURL = docs.appendingPathComponent("BojiPlanCovers", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
     }
 
     private func sanitizedKey(_ id: String) -> String {
