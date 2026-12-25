@@ -57,6 +57,18 @@ require_signing_config
 install_asc_key
 resolve_build_number
 
+# CI 上没有登录 Apple ID，Xcode 的「签名证书」偏好默认是 Apple Development，
+# 自动签名就会去找需要设备列表的开发描述文件；团队没注册设备时会报
+# "Your team has no devices from which to generate a provisioning profile"。
+# 显式告诉 Xcode 这个团队用发布证书，archive 才会走 App Store 分发描述文件。
+if [[ -n "${TEAM_ID:-}" ]]; then
+  defaults write com.apple.dt.Xcode IDESigningCertificatePreferenceKey \\
+    -dict-add "$TEAM_ID" "Apple Distribution" 2>/dev/null || true
+  defaults write com.apple.dt.Xcode IDEProvisioningTeamByIdentifier \\
+    -dict-add "$TEAM_ID" "Apple Distribution" 2>/dev/null || true
+  log "Xcode 签名证书偏好: $TEAM_ID → Apple Distribution"
+fi
+
 exportOptions="$BUILD_DIR/ExportOptions.plist"
 sed -e "s/__TEAM_ID__/$TEAM_ID/g" \
     "$ROOT_DIR/config/export.options.template.plist" > "$exportOptions"
