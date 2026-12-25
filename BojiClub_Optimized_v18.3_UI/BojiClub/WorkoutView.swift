@@ -313,7 +313,9 @@ struct WorkoutView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ignoresSafeAreaEdges: []) {
+        // background 的第一个参数是 ShapeStyle：必须给一个样式，
+        // 否则闭包会被当成 ShapeStyle，报 "cannot conform to 'ShapeStyle'"。
+        .background(Color.clear, ignoresSafeAreaEdges: []) {
             GeometryReader { proxy in
                 Color.clear
                     .onAppear {
