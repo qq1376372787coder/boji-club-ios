@@ -315,9 +315,9 @@ struct WorkoutView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // background 的第一个参数是 ShapeStyle：必须给一个样式，
         // 否则闭包会被当成 ShapeStyle，报 "cannot conform to 'ShapeStyle'"。
-        // 另外 SwiftUI 还有 content 在 ignoresSafeAreaEdges 之前的重载，
-        // trailing closure 会判成多余闭包，所以这里显式写 content: 标签。
-        .background(Color.clear, ignoresSafeAreaEdges: [], content: {
+        // 带 ignoresSafeAreaEdges 的重载签名是 (style, content:, ignoresSafeAreaEdges:)，
+        // content 在前，所以这里显式写 content: 标签并按该顺序传参。
+        .background(Color.clear, content: {
             GeometryReader { proxy in
                 Color.clear
                     .onAppear {
@@ -331,7 +331,7 @@ struct WorkoutView: View {
                         if abs(viewportBottomInset - bottom) > 0.5 { viewportBottomInset = bottom }
                     }
             }
-        })
+        }, ignoresSafeAreaEdges: [])
         .bojiOnChange(of: consoleHeight) { _, height in updateConsoleReserve(height) }
         .onAppear { updateConsoleReserve(consoleHeight) }
         // BUILD179 #6：离开训练页时一定收起键盘，避免工具条残留到别的页面。
