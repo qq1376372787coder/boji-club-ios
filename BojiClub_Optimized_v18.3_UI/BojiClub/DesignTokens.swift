@@ -130,6 +130,8 @@ enum ListMetrics {
     static let chevronSize: CGFloat = 14
     /// 行内右侧状态文字（「需处理」「未安装」这类）。
     static let trailingFontSize: CGFloat = 15
+    /// 行内状态文字（「N 个动作」「开始测试」这类）。与 trailingFontSize 同一规格。
+    static let statusFontSize: CGFloat = trailingFontSize
     /// 分隔线从行首缩进到文字起点，按卡片左边缘起算。
     static let dividerLeadingInset: CGFloat = 64
     /// 分隔线右侧离卡片边缘的距离。裸线没有字形内缩，按 17 直接画。
