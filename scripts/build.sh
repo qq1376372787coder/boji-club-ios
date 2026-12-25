@@ -128,6 +128,13 @@ apply_signing_variant() {
       LC_ALL=C sed -i.bak 's|CODE_SIGN_STYLE = Automatic;|CODE_SIGN_STYLE = Manual;|g' "$PBXPROJ"
       log "签名变体 ${variant}: pbxproj 改为 CODE_SIGN_STYLE = Manual"
       ;;
+    manual-style-no-id)
+      LC_ALL=C sed -i.bak \
+        -e 's|CODE_SIGN_STYLE = Automatic;|CODE_SIGN_STYLE = Manual;|g' \
+        -e 's|CODE_SIGN_IDENTITY = "Apple Distribution"; ||g' \
+        "$PBXPROJ"
+      log "签名变体 ${variant}: pbxproj 改为手动签名且不指定签名身份"
+      ;;
     *)
       log "签名变体 ${variant}: 保留 pbxproj 里的 CODE_SIGN_IDENTITY"
       ;;
@@ -172,12 +179,14 @@ archive_cmd=(xcodebuild archive
 if [[ "$HAS_TEAM_FLAGS" == "1" ]]; then
   archive_cmd+=("${teamFlags[@]}")
 fi
-archive_cmd+=(CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD_NUMBER")
+# 注意：不要在命令行传 CODE_SIGN_STYLE。命令行设置的优先级高于 pbxproj，
+# 传了会把 pbxproj 里的 Manual/Automatic 全部盖掉（手动签名变体就是这么失效的）。
+archive_cmd+=(CURRENT_PROJECT_VERSION="$BUILD_NUMBER")
 if [[ "$HAS_VERSION_OVERRIDE" == "1" ]]; then
   archive_cmd+=("${versionOverride[@]}")
 fi
 
-SIGN_VARIANTS=("manual-style" "sdk-identity" "both-identity" "identity" "no-identity")
+SIGN_VARIANTS=("manual-style" "manual-style-no-id" "sdk-identity" "identity" "no-identity")
 
 ARCHIVE_OK=0
 set -o pipefail
