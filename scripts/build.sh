@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # 编译 + 导出 IPA（自动签名 + App Store Connect API Key）
-# 用法: build.sh [archive|preview]
+# 用法: build.sh [archive|preview|check]
 #   archive  默认：archive + exportArchive，产出 build/export/*.ipa
 #   preview  模拟器编译（不签名），给 AI 迭代用
+#   check    设备 SDK 编译校验（不签名不上传）
 
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
@@ -62,36 +63,48 @@ resolve_build_number
 # "Your team has no devices from which to generate a provisioning profile"。
 # 显式告诉 Xcode 这个团队用发布证书，archive 才会走 App Store 分发描述文件。
 #
-# 注意：defaults 的参数带空格，整条命令必须写在同一行；
-# 行尾多一个反斜杠会被 bash 解析成「字面反斜杠」传进 defaults，
-# defaults 报 Could not parse: "\" 后返回 1，set -e 会直接中断整个构建。
+# 两个坑：
+# 1) defaults 的参数带空格，整条命令必须写在同一行；行尾多一个反斜杠会被
+#    bash 解析成「字面反斜杠」传进 defaults，defaults 报 Could not parse: "\"
+#    后返回 1，set -e 会直接中断整个构建。
+# 2) IDEProvisioningTeamByIdentifier 是 Xcode 自己缓存已登录团队用的内部结构，
+#    往里塞字符串会让 Xcode 26 在读团队缓存时直接崩溃
+#    （*** Terminating app due to uncaught exception 'NSInvalidArgumentException'），
+#    所以这个键一律不写。
+#
+# 证书偏好本身的结构在不同 Xcode 版本间会变，而且写错不会报错、只会让 Xcode
+# 崩溃，所以这里按几种结构依次尝试：崩了就换下一种重试（崩溃发生在编译前，
+# 重试几乎不花时间）。
+SIGNING_PREF_SHAPES=("string" "array")
+
 configure_signing_preferences() {
+  local shape="$1"
   local team="${TEAM_ID:-}"
   if [[ -z "$team" ]]; then
     warn "TEAM_ID 为空，跳过 Xcode 签名证书偏好设置"
     return 0
   fi
 
-  defaults write com.apple.dt.Xcode IDESigningCertificatePreferenceKey -dict-add "$team" "Apple Distribution" >/dev/null 2>&1 || true
-  defaults write com.apple.dt.Xcode IDEProvisioningTeamByIdentifier -dict-add "$team" "$team" >/dev/null 2>&1 || true
+  # 清掉上一次尝试留下的写法
+  defaults delete com.apple.dt.Xcode IDESigningCertificatePreferenceKey >/dev/null 2>&1 || true
+  defaults delete com.apple.dt.Xcode IDEProvisioningTeamByIdentifier >/dev/null 2>&1 || true
 
-  local cert_pref=""
-  cert_pref="$(defaults read com.apple.dt.Xcode IDESigningCertificatePreferenceKey 2>/dev/null || true)"
-
-  if [[ -z "$cert_pref" ]]; then
-    # 回退路径：用 CFPreferences 写（与 defaults 同一后端）
+  if [[ "$shape" == "array" ]]; then
+    # { team: ["Apple Distribution"] }，用 CFPreferences 写（defaults 不好表达嵌套数组）
     python3 "$SCRIPTS_DIR/xcode_signing_pref.py" "$team" >/dev/null 2>&1 || true
-    cert_pref="$(defaults read com.apple.dt.Xcode IDESigningCertificatePreferenceKey 2>/dev/null || true)"
+  else
+    # { team: "Apple Distribution" }
+    defaults write com.apple.dt.Xcode IDESigningCertificatePreferenceKey -dict-add "$team" "Apple Distribution" >/dev/null 2>&1 || true
   fi
 
-  if [[ -n "$cert_pref" ]]; then
-    log "Xcode 签名证书偏好: $cert_pref"
+  local pref=""
+  pref="$(defaults read com.apple.dt.Xcode IDESigningCertificatePreferenceKey 2>/dev/null || true)"
+  if [[ -n "$pref" ]]; then
+    log "Xcode 签名证书偏好（${shape}）: $pref"
   else
-    warn "Xcode 签名证书偏好未写入成功，Xcode 可能仍按 Apple Development 自动签名"
+    warn "Xcode 签名证书偏好（${shape}）写入失败"
   fi
-  log "Xcode 签名团队偏好: $(defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier 2>/dev/null || echo '未设置')"
 }
-configure_signing_preferences
 
 exportOptions="$BUILD_DIR/ExportOptions.plist"
 sed -e "s/__TEAM_ID__/$TEAM_ID/g" \
@@ -103,34 +116,56 @@ sed -e "s/__TEAM_ID__/$TEAM_ID/g" \
 # "conflicting provisioning settings ... automatically signed for development"。
 # 需要覆盖时才设 IOS_SHIP_PASS_TEAM=1。
 teamFlags=()
+HAS_TEAM_FLAGS=0
 if [[ "${IOS_SHIP_PASS_TEAM:-0}" == "1" && -n "${TEAM_ID:-}" ]]; then
   teamFlags=(DEVELOPMENT_TEAM="$TEAM_ID")
+  HAS_TEAM_FLAGS=1
   log "按 IOS_SHIP_PASS_TEAM=1 显式传 DEVELOPMENT_TEAM=$TEAM_ID"
 fi
 
 versionOverride=()
+HAS_VERSION_OVERRIDE=0
 if [[ -n "${MARKETING_VERSION:-}" ]]; then
   versionOverride=(MARKETING_VERSION="$MARKETING_VERSION")
+  HAS_VERSION_OVERRIDE=1
   log "覆盖版本号: $MARKETING_VERSION"
 fi
 
-log "archive: scheme=$SCHEME build=$BUILD_NUMBER"
+archive_cmd=(xcodebuild archive
+  "${PROJECT_ARGS[@]}"
+  -scheme "$SCHEME"
+  -configuration "$CONFIGURATION"
+  -destination 'generic/platform=iOS'
+  -archivePath "$ARCHIVE_PATH"
+  -allowProvisioningUpdates
+  -authenticationKeyPath "$ASC_KEY_PATH"
+  -authenticationKeyID "$ASC_KEY_ID"
+  -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+if [[ "$HAS_TEAM_FLAGS" == "1" ]]; then
+  archive_cmd+=("${teamFlags[@]}")
+fi
+archive_cmd+=(CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD_NUMBER")
+if [[ "$HAS_VERSION_OVERRIDE" == "1" ]]; then
+  archive_cmd+=("${versionOverride[@]}")
+fi
+
+ARCHIVE_OK=0
 set -o pipefail
-xcodebuild archive \
-  "${PROJECT_ARGS[@]}" \
-  -scheme "$SCHEME" \
-  -configuration "$CONFIGURATION" \
-  -destination 'generic/platform=iOS' \
-  -archivePath "$ARCHIVE_PATH" \
-  -allowProvisioningUpdates \
-  -authenticationKeyPath "$ASC_KEY_PATH" \
-  -authenticationKeyID "$ASC_KEY_ID" \
-  -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-  ${teamFlags[@]+"${teamFlags[@]}"} \
-  CODE_SIGN_STYLE=Automatic \
-  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-  ${versionOverride[@]+"${versionOverride[@]}"} \
-  2>&1 | tee "$LOG_DIR/archive.log"
+for shape in "${SIGNING_PREF_SHAPES[@]}"; do
+  configure_signing_preferences "$shape"
+  rm -rf "$ARCHIVE_PATH"
+  log "archive（签名偏好结构 ${shape}）: scheme=$SCHEME build=$BUILD_NUMBER"
+  if "${archive_cmd[@]}" 2>&1 | tee "$LOG_DIR/archive.log"; then
+    ARCHIVE_OK=1
+    break
+  fi
+  if grep -q "Terminating app due to uncaught exception" "$LOG_DIR/archive.log"; then
+    warn "Xcode 因签名偏好结构崩溃（${shape}），换下一种结构重试"
+    continue
+  fi
+  break
+done
+[[ "$ARCHIVE_OK" == "1" ]] || die "archive 失败（日志: $LOG_DIR/archive.log）"
 
 [[ -d "$ARCHIVE_PATH" ]] || die "archive 失败，产物不存在（日志: $LOG_DIR/archive.log）"
 

@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""用 CFPreferences 写 Xcode 的签名证书偏好（defaults 命令的回退路径）。
+"""用 CFPreferences 写 Xcode 的签名证书偏好（数组结构）。
 
 用法: xcode_signing_pref.py <TEAM_ID>
 
-defaults 命令如果因为参数解析问题写不进去，就用这里的 CFPreferences
-写同一份偏好（同一个后端 cfprefsd），再由 build.sh 用 defaults read 校验。
+写入 com.apple.dt.Xcode 的 IDESigningCertificatePreferenceKey:
+    { <TEAM_ID>: ["Apple Distribution"] }
+
+defaults 命令不好表达嵌套数组，所以用 CFPreferences 写（同一个后端 cfprefsd），
+写完再由 build.sh 用 defaults read 校验。
+
+注意：不要碰 IDEProvisioningTeamByIdentifier —— 那是 Xcode 自己缓存已登录
+团队用的内部结构，往里塞字符串会让 Xcode 读团队缓存时直接崩溃。
 """
 
 import sys
@@ -31,15 +37,11 @@ def main() -> int:
 
     domain = "com.apple.dt.Xcode"
 
-    def set_pref(key: str, value: str) -> None:
-        current = CFPreferencesCopyAppValue(key, domain)
-        table = dict(current) if isinstance(current, dict) else {}
-        table[team] = value
-        CFPreferencesSetAppValue(key, table, domain)
-        CFPreferencesAppSynchronize(domain)
-
-    set_pref("IDESigningCertificatePreferenceKey", "Apple Distribution")
-    set_pref("IDEProvisioningTeamByIdentifier", team)
+    current = CFPreferencesCopyAppValue("IDESigningCertificatePreferenceKey", domain)
+    table = dict(current) if isinstance(current, dict) else {}
+    table[team] = ["Apple Distribution"]
+    CFPreferencesSetAppValue("IDESigningCertificatePreferenceKey", table, domain)
+    CFPreferencesAppSynchronize(domain)
     print("ok")
     return 0
 
