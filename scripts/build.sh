@@ -59,19 +59,29 @@ install_asc_key
 resolve_build_number
 
 # ---------------------------------------------------------------- 签名策略
-# Xcode 会把「手动指定的签名身份」和「自动签名的解析结果」对比，不一致就直接报：
-#   "X is automatically signed for development, but a conflicting code signing
-#    identity Apple Distribution has been manually specified."
-# 工程 pbxproj 里给 Release / TestFlight 配置写了 CODE_SIGN_IDENTITY = "Apple Distribution"，
-# 而 CI 上 Xcode 的自动签名解析成了 development，于是直接冲突，连签名流程都进不去。
+# CI 上（空钥匙串、无登录账号）的 Xcode 自动签名行为，和本机 Xcode 不一样：
+#   * 工程里不写签名身份时，自动签名会解析成「开发证书」，于是去找
+#     "iOS App Development provisioning profiles"，而团队 0 台注册设备，必然失败：
+#       "Your team has no devices from which to generate a provisioning profile"
+#   * 工程里写无条件形式的 CODE_SIGN_IDENTITY = "Apple Distribution" 时，
+#     自动签名的解析结果仍然是 development，于是报冲突：
+#       "X is automatically signed for development, but a conflicting code signing
+#        identity Apple Distribution has been manually specified"
 #
-# 这里不改仓库里的工程文件（用户本地 Xcode 还要用），而是在 CI 的临时工作区里
+# 真正决定用哪种证书的字段是 **带 sdk 条件的那个**：
+#   "CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";
+# Xcode 模板默认写的是这个形式（GitHub 全库 1.8 万处），无条件形式只是给老版本用的。
+# 只写无条件形式，Xcode 26 的自动签名解析不出来，就退回默认的开发证书。
+#
+# 所以这里不改仓库里的工程文件（用户本地 Xcode 还要用），而是在 CI 的临时工作区里
 # 按变体临时改 pbxproj 再 archive：
-#   no-identity  去掉手动指定的 CODE_SIGN_IDENTITY，让 Xcode 的自动签名自己决定
-#   identity     保持原样
-# 两种变体都在真正编译之前就能判定成败，失败的变体几乎不花时间。
+#   sdk-identity   只写 sdk 条件形式（Xcode 模板的标准写法）
+#   both-identity  两种形式都写（EhPanda / BlueWallet 的 CI 都这么写）
+#   identity       只写无条件形式（旧写法）
+#   no-identity    两种都不写（让 Xcode 完全自动决定）
+# 各变体都在真正编译之前就能判定成败，失败的变体几乎不花时间。
 #
-# 之前踩过的三个坑（都记在这里免得再犯）：
+# 之前踩过的坑（记在这里免得再犯）：
 # 1) defaults 的参数带空格，整条命令必须写在同一行；行尾多一个反斜杠会被 bash
 #    解析成「字面反斜杠」传进 defaults，defaults 报 Could not parse: "\" 后返回 1，
 #    set -e 会直接中断整个构建。
@@ -99,8 +109,16 @@ apply_signing_variant() {
   fi
   cp "$PBXPROJ_BACKUP" "$PBXPROJ"
   case "$variant" in
+    sdk-identity)
+      LC_ALL=C sed -i.bak 's|CODE_SIGN_IDENTITY = "Apple Distribution";|"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";|g' "$PBXPROJ"
+      log "签名变体 ${variant}: pbxproj 只保留 sdk 条件形式的 CODE_SIGN_IDENTITY"
+      ;;
+    both-identity)
+      LC_ALL=C sed -i.bak 's|CODE_SIGN_IDENTITY = "Apple Distribution";|CODE_SIGN_IDENTITY = "Apple Distribution"; "CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";|g' "$PBXPROJ"
+      log "签名变体 ${variant}: pbxproj 同时写两种形式的 CODE_SIGN_IDENTITY"
+      ;;
     no-identity)
-      LC_ALL=C sed -i.bak 's/CODE_SIGN_IDENTITY = "Apple Distribution"; //g' "$PBXPROJ"
+      LC_ALL=C sed -i.bak 's|CODE_SIGN_IDENTITY = "Apple Distribution"; ||g' "$PBXPROJ"
       log "签名变体 ${variant}: 已从 pbxproj 移除 CODE_SIGN_IDENTITY"
       ;;
     *)
@@ -152,7 +170,7 @@ if [[ "$HAS_VERSION_OVERRIDE" == "1" ]]; then
   archive_cmd+=("${versionOverride[@]}")
 fi
 
-SIGN_VARIANTS=("no-identity" "identity")
+SIGN_VARIANTS=("sdk-identity" "both-identity" "identity" "no-identity")
 
 ARCHIVE_OK=0
 set -o pipefail
@@ -181,7 +199,8 @@ mkdir -p "$EXPORT_DIR"
 exportBase=(-exportArchive
   -archivePath "$ARCHIVE_PATH"
   -exportOptionsPlist "$exportOptions"
-  -exportPath "$EXPORT_DIR")
+  -exportPath "$EXPORT_DIR"
+  -allowProvisioningUpdates)
 authFlags=(-authenticationKeyPath "$ASC_KEY_PATH"
   -authenticationKeyID "$ASC_KEY_ID"
   -authenticationKeyIssuerID "$ASC_ISSUER_ID")
