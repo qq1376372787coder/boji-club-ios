@@ -1728,10 +1728,12 @@ struct WorkoutMusicPage219: View {
 
                 Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + bottomInset + 40).accessibilityHidden(true)
             }
-            .padding(ClubUI.pageInset)
-            .padding(.top, bojiLegacyWorkoutTopInset(topInset))
+            .padding(.horizontal, ClubUI.pageInset)
+            .padding(.top, 8 + bojiLegacyWorkoutTopInset(topInset))
+            .padding(.bottom, ClubUI.pageInset)
         }
         .bojiWorkoutScrollMargins(top: topInset, bottom: bottomInset)
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear { music.start() }
         .sheet(isPresented: $showPicker) { BojiMusicPickerSheet() }
@@ -1915,10 +1917,12 @@ struct WorkoutStatsPage219: View {
 
                 Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + bottomInset + 40).accessibilityHidden(true)
             }
-            .padding(ClubUI.pageInset)
-            .padding(.top, bojiLegacyWorkoutTopInset(topInset))
+            .padding(.horizontal, ClubUI.pageInset)
+            .padding(.top, 8 + bojiLegacyWorkoutTopInset(topInset))
+            .padding(.bottom, ClubUI.pageInset)
         }
         .bojiWorkoutScrollMargins(top: topInset, bottom: bottomInset)
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 

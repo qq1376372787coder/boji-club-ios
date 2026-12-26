@@ -101,9 +101,6 @@ struct WorkoutView: View {
     @State private var activePage: WorkoutPage219 = .sets
     @State private var scrolledPage: WorkoutPage219? = nil
     @State private var pagerReady = false
-    /// 由不忽略安全区的后台探针实时读取真实顶栏与底栏安全区高度，避免 GeometryReader 包裹 ScrollView 截断安全区穿透。
-    @State private var viewportTopInset: CGFloat = 0
-    @State private var viewportBottomInset: CGFloat = 0
     @State private var showTitleEditor = false
     @State private var titleDraft = ""
     @State private var jumpToExerciseID: UUID? = nil
@@ -290,48 +287,32 @@ struct WorkoutView: View {
     }
 
     private var workoutContent: some View {
-        ZStack(alignment: .top) {
-            Group {
-                if !isFuture && !isPreWorkoutPreview {
-                    workoutHorizontalPager(topInset: viewportTopInset, bottomInset: viewportBottomInset)
-                } else {
-                    workoutSetsScrollContent(topInset: viewportTopInset, bottomInset: viewportBottomInset)
-                }
-            }
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
+        // 用不忽略安全区的 GeometryReader 同步拿到真实顶栏(topInset)与底栏(bottomInset)高度，
+        // 再把整块全屏容器显式定为 (width: fullW, height: fullH) 并上移 -topInset 精准铺满 y = 0 .. screenHeight。
+        // 彻底根治 containerRelativeFrame(.vertical) 把纵向 ScrollView 缩成 634pt 导致底部/顶部被硬切一刀的 bug。
+        GeometryReader { safe in
+            let topInset = safe.safeAreaInsets.top
+            let bottomInset = safe.safeAreaInsets.bottom
+            let fullWidth = max(1, safe.size.width)
+            let fullHeight = max(1, safe.size.height + topInset + bottomInset)
+            let fullSize = CGSize(width: fullWidth, height: fullHeight)
 
-            if !confirmFinish {
-                // 精准贴齐屏幕物理顶沿 (y = 0) 覆盖状态栏 + 导航栏并向下羽化 24pt，
-                // 卡片滑入导航栏与状态栏背后时真实透过渐变毛玻璃虚化。
-                VStack(spacing: 0) {
-                    BojiProgressiveEdgeBlur(edge: .top)
-                        .frame(height: max(1, viewportTopInset + 24))
-                    Spacer(minLength: 0)
+            ZStack(alignment: .top) {
+                if !isFuture && !isPreWorkoutPreview {
+                    workoutHorizontalPager(pageSize: fullSize, topInset: topInset, bottomInset: bottomInset)
+                } else {
+                    workoutSetsScrollContent(pageSize: fullSize, topInset: topInset, bottomInset: bottomInset)
                 }
-                .ignoresSafeArea(.container, edges: .top)
-                .allowsHitTesting(false)
+
+                if !confirmFinish {
+                    // 覆盖物理顶沿 y = 0 到导航栏下沿 + 20pt 羽化区，让滑过顶栏与状态栏的卡片真实透出渐进毛玻璃。
+                    BojiProgressiveEdgeBlur(edge: .top)
+                        .frame(width: fullWidth, height: max(1, topInset + 20))
+                        .allowsHitTesting(false)
+                }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // 用最基础的 background(content:) 重载：
-        // iOS 16 SDK 里没有「style + content + ignoresSafeAreaEdges」三合一的重载，
-        // 写成 .background(ignoresSafeAreaEdges: []) { … } 会被判成
-        // "cannot conform to 'ShapeStyle'" 或 "extra trailing closure"。
-        // background 会铺满整个视图区域（含安全区外），GeometryReader 才能读到真实 inset。
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear {
-                        viewportTopInset = proxy.safeAreaInsets.top
-                        viewportBottomInset = proxy.safeAreaInsets.bottom
-                    }
-                    .bojiOnChange(of: proxy.safeAreaInsets.top) { _, top in
-                        if abs(viewportTopInset - top) > 0.5 { viewportTopInset = top }
-                    }
-                    .bojiOnChange(of: proxy.safeAreaInsets.bottom) { _, bottom in
-                        if abs(viewportBottomInset - bottom) > 0.5 { viewportBottomInset = bottom }
-                    }
-            }
+            .frame(width: fullWidth, height: fullHeight, alignment: .top)
+            .offset(y: -topInset)
         }
         .bojiOnChange(of: consoleHeight) { _, height in updateConsoleReserve(height) }
         .onAppear { updateConsoleReserve(consoleHeight) }
@@ -345,10 +326,10 @@ struct WorkoutView: View {
     }
 
     @ViewBuilder
-    private func workoutHorizontalPager(topInset: CGFloat, bottomInset: CGFloat) -> some View {
+    private func workoutHorizontalPager(pageSize: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         if #available(iOS 17.0, *) {
-            // BUILD219：与记录页一致，使用 ForEach + scrollTargetLayout + scrollPosition(id:) + 水平居中锚点，
-            // 确保开训第一帧即稳稳落在中间「记录组数」页（绝不跳去左负一页音乐），且三页均上下全屏穿透毛玻璃。
+            // BUILD219：与记录页一致，使用 ForEach + scrollTargetLayout + scrollPosition(id:) + 水平居中锚点；
+            // 每页使用显式全屏 pageSize（绝不用会扣减安全区的 containerRelativeFrame(.vertical)），上下真正穿透毛玻璃。
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
                     ForEach(WorkoutPage219.allCases, id: \.self) { page in
@@ -357,7 +338,7 @@ struct WorkoutView: View {
                             case .music:
                                 WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: topInset, bottomInset: bottomInset)
                             case .sets:
-                                workoutSetsScrollContent(topInset: topInset, bottomInset: bottomInset)
+                                workoutSetsScrollContent(pageSize: pageSize, topInset: topInset, bottomInset: bottomInset)
                             case .stats:
                                 WorkoutStatsPage219(
                                     exercises: log.exercises,
@@ -380,12 +361,14 @@ struct WorkoutView: View {
                                 )
                             }
                         }
-                        .containerRelativeFrame([.horizontal, .vertical], alignment: .top)
+                        .frame(width: pageSize.width, height: pageSize.height, alignment: .top)
                         .id(page)
                     }
                 }
                 .scrollTargetLayout()
             }
+            .frame(width: pageSize.width, height: pageSize.height)
+            .ignoresSafeArea(.container, edges: [.top, .bottom])
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $scrolledPage)
             .defaultScrollAnchor(UnitPoint(x: 0.5, y: 0.0))
@@ -419,7 +402,7 @@ struct WorkoutView: View {
                 WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: topInset, bottomInset: bottomInset)
                     .tag(WorkoutPage219.music)
 
-                workoutSetsScrollContent(topInset: topInset, bottomInset: bottomInset)
+                workoutSetsScrollContent(pageSize: pageSize, topInset: topInset, bottomInset: bottomInset)
                     .tag(WorkoutPage219.sets)
 
                 WorkoutStatsPage219(
@@ -442,6 +425,7 @@ struct WorkoutView: View {
                 )
                 .tag(WorkoutPage219.stats)
             }
+            .frame(width: pageSize.width, height: pageSize.height)
             .tabViewStyle(.page(indexDisplayMode: .never))
             .scrollDisabled(keypad.isOpen)
             .bojiOnChange(of: keypad.isOpen) { _, open in
@@ -450,7 +434,7 @@ struct WorkoutView: View {
         }
     }
 
-    private func workoutSetsScrollContent(topInset: CGFloat = 0, bottomInset: CGFloat = 0) -> some View {
+    private func workoutSetsScrollContent(pageSize: CGSize? = nil, topInset: CGFloat = 0, bottomInset: CGFloat = 0) -> some View {
         ScrollViewReader { proxy in
         ScrollView {
             // BUILD179 #6：原来外层、内层都是 LazyVStack。每保存一组，store 一变所有动作卡重算，
@@ -467,10 +451,13 @@ struct WorkoutView: View {
                     Color.clear.frame(height: max(isFuture ? 156 : WorkoutFloatingDock219.dockReserveHeight + 48, consoleReserve) + bottomInset).accessibilityHidden(true)
                 }
             }
-            .padding(ClubUI.pageInset)
-            .padding(.top, bojiLegacyWorkoutTopInset(topInset))
+            .padding(.horizontal, ClubUI.pageInset)
+            .padding(.top, 8 + bojiLegacyWorkoutTopInset(topInset))
+            .padding(.bottom, ClubUI.pageInset)
         }
         .bojiWorkoutScrollMargins(top: topInset, bottom: bottomInset)
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        .frame(width: pageSize?.width, height: pageSize?.height, alignment: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .scrollDismissesKeyboard(.interactively)
         // 打开键盘时，把正在填的那一组滚到操作台上方。

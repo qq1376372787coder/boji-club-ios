@@ -49,8 +49,8 @@ struct BojiProgressiveEdgeBlur: View {
     var body: some View {
         let start: UnitPoint = edge == .top ? .top : .bottom
         let end: UnitPoint = edge == .top ? .bottom : .top
-        let tintPeak: Double = colorScheme == .dark ? 0.36 : 0.30
-        let tintMid: Double = colorScheme == .dark ? 0.14 : 0.10
+        let tintPeak: Double = colorScheme == .dark ? 0.32 : 0.24
+        let tintMid: Double = colorScheme == .dark ? 0.12 : 0.08
 
         ZStack {
             // 第一层：宽范围极轻毛玻璃，让靠近边缘的卡片开始柔和起雾
