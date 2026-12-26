@@ -99,42 +99,6 @@ struct BojiProgressiveEdgeBlur: View {
     }
 }
 
-/// 底部渐隐雾化毛玻璃衬托：防止饮食时间轴图片与卡片滚到悬浮记餐胶囊和 Tab Bar 后面时互相透叠杂乱。
-struct BojiProgressiveBottomFade: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .black.opacity(0.65), location: 0.34),
-                            .init(color: .black, location: 0.68),
-                            .init(color: .black, location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-            LinearGradient(
-                stops: [
-                    .init(color: Color.appBackground.opacity(0.0), location: 0.0),
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.38 : 0.32), location: 0.36),
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.82 : 0.80), location: 0.72),
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.96 : 0.94), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .ignoresSafeArea(edges: .bottom)
-        .allowsHitTesting(false)
-    }
-}
-
 struct BojiTabHeader<Trailing: View>: View {
     static var contentTopInset: CGFloat { 68 }
 

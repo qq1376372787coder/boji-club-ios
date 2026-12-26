@@ -121,6 +121,15 @@ struct WorkoutView: View {
         if store.addExercises(librarySelection, on: selectedDate) {
             librarySelection = []
             showLibrary = false
+            // 空白自由开练首次添加动作时，立即开启本场计时与手表心率监测，不必等到勾完第 1 组。
+            if !isFuture && !hasFinished && log.workoutStartedAt == nil && Calendar.current.isDateInToday(selectedDate) {
+                _ = store.beginWorkout(on: selectedDate)
+                if let sid = store.log(for: selectedDate).activeWorkoutSessionID {
+                    BojiWorkoutLocationCapture.shared.captureIfAuthorized(for: sid)
+                }
+                updateActivity()
+            }
+            watchSyncRef?.syncPlan(from: store, on: selectedDate)
         } else {
             actionError = store.takeMessage(fallback: "添加失败，请重试。")
         }
@@ -301,7 +310,8 @@ struct WorkoutView: View {
                 if !isFuture && !isPreWorkoutPreview {
                     workoutHorizontalPager(pageSize: fullSize, topInset: topInset, bottomInset: bottomInset)
                 } else {
-                    workoutSetsScrollContent(pageSize: fullSize, topInset: topInset, bottomInset: bottomInset)
+                    workoutSetsScrollContent(topInset: topInset, bottomInset: bottomInset)
+                        .frame(width: fullWidth, height: fullHeight, alignment: .top)
                 }
 
                 if !confirmFinish {
@@ -338,7 +348,7 @@ struct WorkoutView: View {
                             case .music:
                                 WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: topInset, bottomInset: bottomInset)
                             case .sets:
-                                workoutSetsScrollContent(pageSize: pageSize, topInset: topInset, bottomInset: bottomInset)
+                                workoutSetsScrollContent(topInset: topInset, bottomInset: bottomInset)
                             case .stats:
                                 WorkoutStatsPage219(
                                     exercises: log.exercises,
@@ -402,7 +412,7 @@ struct WorkoutView: View {
                 WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: topInset, bottomInset: bottomInset)
                     .tag(WorkoutPage219.music)
 
-                workoutSetsScrollContent(pageSize: pageSize, topInset: topInset, bottomInset: bottomInset)
+                workoutSetsScrollContent(topInset: topInset, bottomInset: bottomInset)
                     .tag(WorkoutPage219.sets)
 
                 WorkoutStatsPage219(
@@ -434,7 +444,7 @@ struct WorkoutView: View {
         }
     }
 
-    private func workoutSetsScrollContent(pageSize: CGSize? = nil, topInset: CGFloat = 0, bottomInset: CGFloat = 0) -> some View {
+    private func workoutSetsScrollContent(topInset: CGFloat = 0, bottomInset: CGFloat = 0) -> some View {
         ScrollViewReader { proxy in
         ScrollView {
             // BUILD179 #6：原来外层、内层都是 LazyVStack。每保存一组，store 一变所有动作卡重算，
@@ -457,7 +467,6 @@ struct WorkoutView: View {
         }
         .bojiWorkoutScrollMargins(top: topInset, bottom: bottomInset)
         .ignoresSafeArea(.container, edges: [.top, .bottom])
-        .frame(width: pageSize?.width, height: pageSize?.height, alignment: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .scrollDismissesKeyboard(.interactively)
         // 打开键盘时，把正在填的那一组滚到操作台上方。

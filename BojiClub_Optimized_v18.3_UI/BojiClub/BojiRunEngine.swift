@@ -407,7 +407,7 @@ final class BojiRunTrackStore: ObservableObject {
         if let draft {
             try? ensureFolder(url)
             if let data = try? JSONEncoder().encode(draft) {
-                try? data.write(to: url, options: [.atomic, .completeFileProtection])
+                try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             }
         } else {
             try? FileManager.default.removeItem(at: url)
@@ -444,6 +444,10 @@ final class BojiRunTrackStore: ObservableObject {
            let data = try? Data(contentsOf: dURL),
            let decoded = try? JSONDecoder().decode(BojiRunDraft.self, from: data) {
             pendingDraft = decoded
+            if let current = (try? FileManager.default.attributesOfItem(atPath: dURL.path)[.protectionKey]) as? FileProtectionType,
+               current == .complete {
+                try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dURL.path)
+            }
         } else {
             pendingDraft = nil
         }

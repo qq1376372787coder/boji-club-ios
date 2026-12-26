@@ -323,8 +323,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     /// 不能每次同步都重建识别器，否则做组做到一半状态被清空，自动记组永远出不来。
     private var detectorFamily: BojiMotionFamily?
     private var detectorFallback = false
-    /// BUILD188 #10：当前识别器用的计次参数、可选分段模型（手表 bundle 里没有模型文件时不可用，走原来的规则）。
+    /// BUILD188 #10 + BOJI Q1.0 v2：当前识别器用的计次参数、动作运动学上下文与端侧分段验证模型。
     private var detectorParameters: BojiRepCounterParameters = .standard
+    private var detectorKinematicContext: BojiExerciseKinematicContext?
     private let segmenter = BojiSetSegmenter()
     private var isStartingSession = false
     private var pendingAbandonTask: Task<Void, Never>?
@@ -545,13 +546,20 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     /// BUILD178i：用户在手表上手动选的动作和时间；计划同步时 15 分钟内保持在这个动作上。
     private var manualSelection: (id: UUID, at: Date)?
 
-    /// 手机点「开始训练」后由系统回调：手表直接进入训练。已经在练就忽略（重复拉起不会开第二场）。
+    /// 手机点「开始训练」后由系统回调：手表直接进入训练与心率监测。已经在运行同一场就忽略。
     func startFromPhone(_ configuration: HKWorkoutConfiguration) {
         cancelRemoteCountdown()
         // BUILD178i：正在「体验一下」时也要让位给真正的训练（原来直接忽略）。
         if tryOutPhase != .idle || tryOutOwnedSession != nil { endTryOut(sendCancel: true) }
-        guard workoutSession == nil, wristWorkout == nil, !isFinalizing, !canResumePhoneMonitor,
-              plan?.activeBlock?.paused != true, plan?.sessionPaused != true else { return }
+        // 若残留的是已结束/已停止的旧体能会话句柄，先清掉再启动新会话，避免误拦。
+        if let existing = workoutSession, existing.state == .ended || existing.state == .stopped {
+            workoutSession = nil
+            workoutBuilder = nil
+            currentSegmentKey = nil
+            isSessionActive = false
+        }
+        guard workoutSession == nil, wristWorkout == nil, !isFinalizing, !isSessionPaused else { return }
+        if canResumePhoneMonitor, configuration.activityType != .traditionalStrengthTraining { return }
         remoteStartConfiguration = configuration
         remoteStartedAt = Date()
         startedFromRemote = true
@@ -561,7 +569,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         }
         watchEndedSessionKey = nil
         planFinished = false
-        lastAutoStartAttemptAt = Date()   // 计划随后到达时不再重复自动开始
+        lastAutoStartAttemptAt = Date()
         statusMessage = "手机已开始训练"
         startWatchSession()
     }
@@ -1713,6 +1721,17 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             }
             WKInterfaceDevice.current().play(.start)
             self.tryOutPhase = .active
+            // 倒计时结束后立即通知 iPhone 切换至实时计次舞台，避免满 2 次锁定期间停留在「1」倒计时页
+            self.emitTryOut(
+                BojiWatchTryOutMessage(
+                    id: message.id,
+                    stage: .active,
+                    exerciseName: message.exerciseName,
+                    family: message.family,
+                    targetReps: message.targetReps,
+                    detectedReps: 0
+                )
+            )
             self.startTryOutMotion(family: message.family)
 
             // 60s 超时或达到目标+3
@@ -1778,6 +1797,13 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     private func startTryOutMotion(family: BojiMotionFamily) {
         let tpl = BojiQ1PersonalTemplateStore.shared.template(libraryID: nil, exerciseName: tryOutExerciseName)
+        let tryOutCtx = BojiExerciseKinematicContext.infer(
+            exerciseName: tryOutExerciseName,
+            muscle: "",
+            targetWeightKg: 0,
+            targetReps: tryOutTargetReps,
+            expectedFamily: family
+        )
         tryOutDetector = WatchSetMotionDetector(
             expectedFamily: family,
             sampleRateHz: 50,
@@ -1785,7 +1811,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             stopStillnessSeconds: 2.0,
             genericFallbackEnabled: true,
             classifier: classifier,
-            personalTemplate: tpl
+            segmenter: segmenter,
+            personalTemplate: tpl,
+            kinematicContext: tryOutCtx
         )
         ensureTryOutWorkoutSession()
         guard motionManager.isDeviceMotionAvailable else {
@@ -1807,15 +1835,18 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             let completed = output?.phase == .setCompleted
             let shouldEstimate = self.tryOutSamples.count % 25 == 0
             let liveCount: Int = {
-                if let reps { return reps }
-                guard shouldEstimate, self.tryOutSamples.count >= 50 else { return -1 }
-                return BojiRepCounter(personalTemplate: tpl).countReps(samples: self.tryOutSamples, sampleRateHz: 50).reps
+                if let reps, reps >= 2 { return reps }
+                if let detLive = output?.liveDetectedReps, detLive >= 2 { return detLive }
+                guard shouldEstimate, self.tryOutSamples.count >= 100 else { return -1 }
+                let liveRes = BojiRepCounter(personalTemplate: tpl, kinematicContext: tryOutCtx)
+                    .countReps(samples: self.tryOutSamples, sampleRateHz: 50, anchorEnd: false)
+                return (liveRes.reps >= 2 && liveRes.confidence >= 0.48) ? liveRes.reps : -1
             }()
             self.imuLock.unlock()
 
             Task { @MainActor [weak self] in
                 guard let self, self.tryOutPhase == .active, let id = self.tryOutMessageID else { return }
-                if liveCount >= 0, liveCount != self.tryOutLiveReps {
+                if liveCount >= 2, liveCount != self.tryOutLiveReps {
                     self.tryOutLiveReps = liveCount
                     let now = Date()
                     if now.timeIntervalSince(self.lastTryOutEmitAt) >= 1.0 {
@@ -1845,16 +1876,36 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         let duration = Int(Date().timeIntervalSince(tryOutStartedAt ?? Date()))
         motionManager.stopDeviceMotionUpdates()
         discardTryOutWorkout()
+        imuLock.lock()
+        let detectorWindow = tryOutDetector?.snapshotLastCompletedSet(maxSamples: 300) ?? []
+        let rawSamples = tryOutSamples
         tryOutDetector = nil
+        imuLock.unlock()
         tryOutPhase = .finished
 
         if success {
+            // 使用检测器截出的纯做组时间区间裁剪 50Hz 原始样本，剔除拿器材前的静止与结束后 2 秒停稳尾段
+            let evalSamples: [BojiSenseMotionSample] = {
+                if let firstT = detectorWindow.first?.t, let lastT = detectorWindow.last?.t, lastT - firstT >= 1.5 {
+                    let sliced = rawSamples.filter { $0.t >= firstT && $0.t <= lastT }
+                    if sliced.count >= 75 { return sliced }
+                }
+                return rawSamples
+            }()
             let exKey = BojiSenseExerciseKey.make(libraryID: nil, name: tryOutExerciseName)
             let existingTpl = BojiQ1PersonalTemplateStore.shared.template(forKey: exKey)
-            let result = BojiRepCounter(personalTemplate: existingTpl).countReps(samples: tryOutSamples, sampleRateHz: 50)
+            let tryOutCtx = BojiExerciseKinematicContext.infer(
+                exerciseName: tryOutExerciseName,
+                muscle: "",
+                targetWeightKg: 0,
+                targetReps: tryOutTargetReps,
+                expectedFamily: tryOutFamily
+            )
+            let result = BojiRepCounter(personalTemplate: existingTpl, kinematicContext: tryOutCtx)
+                .countReps(samples: evalSamples, sampleRateHz: 50)
             let reps = max(tryOutLiveReps, result.reps)
             let learnedTpl = BojiQ1PersonalTemplateExtractor.extract(
-                from: tryOutSamples,
+                from: evalSamples,
                 confirmedReps: max(1, reps > 0 ? reps : tryOutTargetReps),
                 detectedReps: reps > 0 ? reps : nil,
                 exerciseKey: exKey,
@@ -2002,12 +2053,19 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             try? await healthStore.requestAuthorization(toShare: shareTypes, read: readTypes)
             guard wristID == wristWorkout?.id, !isFinalizing, !isSessionPaused else { return }
 
-            if let recovered = try? await healthStore.recoverActiveWorkoutSession() {
+            if let recovered = try? await healthStore.recoverActiveWorkoutSession(),
+               recovered.state != .ended, recovered.state != .stopped {
                 attachRecovered(recovered)
             } else {
                 beginWatchWorkoutPipeline()
             }
             if wristWorkout?.run == .outdoor { startRouteCapture() }
+            if wristWorkout == nil, workoutSession != nil, !sessionStartedForBlock,
+               let currentPlan = plan, currentPlan.sessionActive == true {
+                phoneSessionKeyWhileRecording = currentPlan.sessionKey ?? currentPlan.dateKey
+            }
+            // 若在等待健康授权期间已收到最新计划（如切换成了有氧），立即对齐体能会话类型。
+            switchSegmentIfNeeded()
         }
     }
 
@@ -2352,10 +2410,23 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         }
     }
 
+    private func resolvedKinematicContext(for exercise: BojiWatchExerciseItem?) -> BojiExerciseKinematicContext {
+        let family = exercise?.motionFamily ?? .pushPress
+        return BojiExerciseKinematicContext.infer(
+            exerciseName: exercise?.name ?? "",
+            muscle: exercise?.muscle ?? "",
+            targetWeightKg: exercise?.targetWeight ?? 0,
+            targetReps: exercise?.targetReps ?? 0,
+            isBodyweight: exercise?.isBodyweight == true,
+            expectedFamily: family
+        )
+    }
+
     private func rebuildDetector() {
         let family = currentExercise?.motionFamily ?? .pushPress
         let parameters = currentExercise?.repCounterParameters ?? .standard
         let template = resolvedQ1Template(for: currentExercise)
+        let kinematicContext = resolvedKinematicContext(for: currentExercise)
         let newDetector = WatchSetMotionDetector(
             expectedFamily: family,
             sampleRateHz: 50.0,
@@ -2363,7 +2434,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             classifier: classifier,
             repCounterParameters: parameters,
             segmenter: segmenter,
-            personalTemplate: template
+            personalTemplate: template,
+            kinematicContext: kinematicContext
         )
         imuLock.lock()
         detector = newDetector
@@ -2371,7 +2443,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         detectorFamily = family
         detectorFallback = plan?.genericFallbackEnabled == true
         detectorParameters = parameters
+        detectorKinematicContext = kinematicContext
         detectorPhase = .idle
+        liveDetectedReps = 0
         periodicityScore = 0
         activeSeconds = 0
     }
@@ -2442,7 +2516,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 self.periodicityScore = output.periodicityConfidence
                 self.activeSeconds = output.activeDurationSeconds
                 if output.phase == .activeSet || output.phase == .cooldownCheck {
-                    self.liveDetectedReps = output.liveDetectedReps ?? self.liveDetectedReps
+                    self.liveDetectedReps = output.liveDetectedReps ?? 0
                 } else {
                     self.liveDetectedReps = 0
                 }
@@ -2515,18 +2589,19 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             let gyroRMS = sqrt(window.map { pow($0.gyroMagnitude, 2) }.reduce(0, +) / Double(window.count))
             return linRMS + gyroRMS * 0.28
         }()
-        // 统一门控：与 WatchSetMotionDetector（3s 最小有效做组时长）对齐，不再误杀 3~5 次大重量组与平滑绳索动作。
+        // 统一门控：与 BOJI Q1.0 v2 生物力学 + 满 2 次锁定策略对齐，杜绝 0/1 次微抖误弹卡，同时兼容大重量换气深蹲与 2~5 次力量组。
         let reps = output.detectedReps ?? 0
         let repConf = output.repConfidence ?? 0
         let strongCountedSet = output.activeDurationSeconds >= 3.0
             && output.periodicityConfidence >= 0.50
-            && reps >= 3
-            && repConf >= 0.50
-            && combinedEnergy >= 0.10
+            && ((reps >= 3 && repConf >= 0.45) || (reps == 2 && repConf >= 0.62 && output.activeDurationSeconds >= 3.2))
+            && combinedEnergy >= 0.11
         let strongSustainedSet = tier == .autoSet
             && output.activeDurationSeconds >= 6.5
             && output.periodicityConfidence >= 0.58
-            && combinedEnergy >= 0.10
+            && reps >= 2
+            && repConf >= 0.42
+            && combinedEnergy >= 0.11
         guard strongCountedSet || strongSustainedSet else { return }
         WKInterfaceDevice.current().play(.notification)
 
@@ -2885,18 +2960,32 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             return
         }
         guard !isFinalizing else { return }
+        // BUILD219 关键修复：iPhone 刚通过 startWatchApp 远程拉起手表（startedFromRemote && 15 秒内），
+        // 随后新场次计划到达时，手表本地缓存的 previous 仍是上一场（甚至可能是刚被舍弃的旧场次）；
+        // 此时必须优先识别 freshlyStartedForIncoming 并直接承接刚开启的新心率会话，绝不能被旧场次舍弃或切场次逻辑误杀。
+        let sameSession = previous?.workoutSessionID == incoming.workoutSessionID
+            && previous?.ownerID == incoming.ownerID && previous?.dateKey == incoming.dateKey
+        let freshlyStartedForIncoming = startedFromRemote
+            && (remoteStartedAt.map { Date().timeIntervalSince($0) < 15 } ?? false)
+            && (previous?.ownerID == nil || previous?.ownerID == incoming.ownerID)
+            && (incoming.sessionActive == true || incoming.activeBlock != nil)
         // BUILD199：手机舍弃了手表正在记录的这一场（手机发起的训练）：立刻放弃，不等 4 秒防抖，也不写入健康。
-        if workoutSession != nil, !sessionStartedForBlock, phoneSessionKeyWhileRecording != nil,
+        if !freshlyStartedForIncoming, workoutSession != nil, !sessionStartedForBlock, phoneSessionKeyWhileRecording != nil,
            let recordingID = previous?.workoutSessionID, isDiscarded(recordingID, startedAt: sessionWallStartAt) {
             phoneSessionKeyWhileRecording = nil
             abandonWatchSession()
         }
-        let sameSession = previous?.workoutSessionID == incoming.workoutSessionID
-            && previous?.ownerID == incoming.ownerID && previous?.dateKey == incoming.dateKey
-        if !sameSession, let previous, (workoutSession != nil || segmentSwitchTask != nil),
-           previous.activeBlock?.id != incoming.activeBlock?.id || previous.activeBlock == nil {
-            if previous.ownerID != incoming.ownerID { abandonWatchSession() }
-            else { stopWatchSession() }
+        if !sameSession {
+            // 新场次允许立即自动开启心率，不受上一场的冷却计时器阻塞。
+            if !freshlyStartedForIncoming {
+                lastAutoStartAttemptAt = .distantPast
+            }
+            if let previous, (workoutSession != nil || segmentSwitchTask != nil),
+               !freshlyStartedForIncoming,
+               (previous.activeBlock?.id != incoming.activeBlock?.id || previous.activeBlock == nil) {
+                if previous.ownerID != incoming.ownerID { abandonWatchSession() }
+                else { stopWatchSession() }
+            }
         }
         if !sameSession || previous?.activeBlock?.id != incoming.activeBlock?.id {
             cancelRestCountdown()
@@ -3009,11 +3098,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         refreshEditingTarget()
         updateDetectorIfNeeded()
 
-        // 手机正在进行训练、当天还有没做完的组 → 自动开启心率与腕上感知。
-        // 之前必须手动左滑点「开始」才有心率，用户实际看到的就是「没有心率、自动记组没用」。
+        // 手机正在进行训练（无论大计划详情是否在传、或刚开空白自由训练）→ 立刻自动开启心率与腕上感知。
         // BUILD170：手机开了一段有氧 / 跑步（哪怕不在力量训练里）也自动开心率。
         let blockRunning = payload.activeBlock.map { $0.id != stoppedPhoneBlockID } ?? false
-        let mayAutoStart = payload.detailsPending != true || blockRunning
         let phoneKey = payload.sessionKey ?? payload.dateKey
         let queuedFinish = wrist.pending.contains { $0.run == nil && $0.sessionID != nil && $0.sessionID == payload.workoutSessionID }
         if queuedFinish || alreadyEndedCardio(payload.workoutSessionID) { watchEndedSessionKey = phoneKey }
@@ -3058,13 +3145,15 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 }
             }
         }
-        if !finished, mayAutoStart, segmentSwitchTask == nil,
+        let strengthRunning = !planIsStale && payload.sessionActive == true && payload.activeBlock == nil
+            && (hasIncomplete || payload.exercises.isEmpty || payload.detailsPending == true)
+            && watchEndedSessionKey != phoneKey
+        if !finished, segmentSwitchTask == nil, !isStartingSession,
            (workoutSession == nil || workoutSession?.state == .ended || workoutSession?.state == .stopped),
-           ((!planIsStale && hasIncomplete && payload.sessionActive == true && payload.activeBlock == nil
-               && watchEndedSessionKey != phoneKey) || blockRunning),
+           (strengthRunning || blockRunning),
            payload.sessionPaused != true, payload.activeBlock?.paused != true,
            !predatesDiscard(payload), !predatesFinish(payload),
-           Date().timeIntervalSince(lastAutoStartAttemptAt) > (blockRunning ? 5 : 30) {
+           Date().timeIntervalSince(lastAutoStartAttemptAt) > 4 {
             if workoutSession != nil {
                 workoutSession = nil
                 workoutBuilder = nil
@@ -3315,13 +3404,21 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         }
     }
 
-    /// 只有当前动作或识别模式真的变了才重建识别器；计划同步很频繁，重建会清掉做组状态。
+    /// 只有当前动作、运动学上下文或识别模式真的变了才重建识别器；做组中若只是同动作微调负重目标不打断当前组。
     private func updateDetectorIfNeeded() {
         let family = currentExercise?.motionFamily ?? .pushPress
         let fallback = plan?.genericFallbackEnabled == true
         let parameters = currentExercise?.repCounterParameters ?? .standard
+        let kinematicContext = resolvedKinematicContext(for: currentExercise)
+        let inActiveSet = detectorPhase == .activeSet || detectorPhase == .cooldownCheck
         if detector == nil || family != detectorFamily || fallback != detectorFallback || parameters != detectorParameters {
             rebuildDetector()
+        } else if kinematicContext != detectorKinematicContext {
+            let exerciseChanged = kinematicContext.exerciseName != detectorKinematicContext?.exerciseName
+                || kinematicContext.archetype != detectorKinematicContext?.archetype
+            if !inActiveSet || exerciseChanged {
+                rebuildDetector()
+            }
         }
     }
 
@@ -3531,6 +3628,37 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     func enableWorkoutSensors() {
         guard !isSessionPaused, !isSessionActive else { return }
+        startWatchSession()
+    }
+
+    /// 抬腕切回前台或刚进入训练界面时，如果手机端正在进行训练但手表心率会话尚未拉起，自动补开监测，无需手动左滑点「开启监测」。
+    func ensureSensorsRunningIfNeeded() {
+        guard !isSessionActive, !isSessionPaused, !isStartingSession, !isFinalizing, segmentSwitchTask == nil else { return }
+        if wristWorkout != nil {
+            if workoutSession == nil || workoutSession?.state == .ended || workoutSession?.state == .stopped {
+                workoutSession = nil
+                workoutBuilder = nil
+                currentSegmentKey = nil
+                startWatchSession()
+            }
+            return
+        }
+        guard let payload = plan, !planFinished, !planIsStale else { return }
+        let blockRunning = payload.activeBlock.map { $0.id != stoppedPhoneBlockID && $0.paused != true } ?? false
+        let phoneKey = payload.sessionKey ?? payload.dateKey
+        let strengthRunning = payload.sessionActive == true && payload.sessionPaused != true && payload.activeBlock == nil
+            && watchEndedSessionKey != phoneKey
+        guard (strengthRunning || blockRunning), !predatesDiscard(payload), !predatesFinish(payload) else { return }
+        guard Date().timeIntervalSince(lastAutoStartAttemptAt) > 3 else { return }
+        if let existing = workoutSession, existing.state == .ended || existing.state == .stopped {
+            workoutSession = nil
+            workoutBuilder = nil
+            currentSegmentKey = nil
+        }
+        guard workoutSession == nil else { return }
+        lastAutoStartAttemptAt = Date()
+        sessionStartedForBlock = payload.sessionActive != true
+        if payload.sessionActive == true { phoneSessionKeyWhileRecording = phoneKey }
         startWatchSession()
     }
 

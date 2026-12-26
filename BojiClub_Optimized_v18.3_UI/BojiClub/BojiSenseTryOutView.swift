@@ -48,10 +48,7 @@ struct BojiSenseTryOutView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(navBarColorScheme, for: .navigationBar)
-        .bojiOnChange(of: watchSync.tryOutMessage?.id) { _, _ in
-            handleIncoming()
-        }
-        .bojiOnChange(of: watchSync.tryOutMessage?.stage) { _, _ in
+        .bojiOnChange(of: watchSync.tryOutMessage) { _, _ in
             handleIncoming()
         }
         .onDisappear {
@@ -269,6 +266,11 @@ struct BojiSenseTryOutView: View {
                     .foregroundStyle(.white)
                 Text("目标 \(targetReps) 次  \(selectedExercise)")
                     .foregroundStyle(.white.opacity(0.9))
+                if liveReps == 0 {
+                    Text("做满 2 次后自动锁定计次")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.68))
+                }
                 ProgressView(value: Double(liveReps), total: Double(max(1, targetReps)))
                     .tint(.white)
                     .padding(.horizontal, 40)

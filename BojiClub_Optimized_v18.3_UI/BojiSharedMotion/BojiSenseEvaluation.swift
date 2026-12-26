@@ -379,7 +379,15 @@ enum BojiSenseEvaluator {
         for (key, items) in grouped {
             let name = items[0].exerciseName
             let current = BojiSenseTier.tier(exerciseName: name, muscle: "", isCardio: false)
-            let standard = BojiRepCounter()
+            let family = BojiMotionFamily.infer(exerciseName: name, muscle: "", isCardio: false)
+            let evalContext = BojiExerciseKinematicContext.infer(
+                exerciseName: name,
+                muscle: "",
+                targetWeightKg: 0,
+                targetReps: 10,
+                expectedFamily: family
+            )
+            let standard = BojiRepCounter(kinematicContext: evalContext)
             var within1 = 0, exact = 0, absError = 0, fired = 0
             for item in items {
                 let counted = standard.countReps(samples: item.samples, sampleRateHz: 50).reps
@@ -453,10 +461,19 @@ enum BojiSenseEvaluator {
         for i in 1...pad {
             stream.append(BojiSenseMotionSample(t: last.t + Double(i) * dt, ax: gx, ay: gy, az: gz, gx: 0, gy: 0, gz: 0))
         }
+        let family = BojiMotionFamily.infer(exerciseName: name, muscle: "", isCardio: false)
+        let evalContext = BojiExerciseKinematicContext.infer(
+            exerciseName: name,
+            muscle: "",
+            targetWeightKg: 0,
+            targetReps: set.trueReps,
+            expectedFamily: family
+        )
         let detector = WatchSetMotionDetector(
-            expectedFamily: BojiMotionFamily.infer(exerciseName: name, muscle: "", isCardio: false),
+            expectedFamily: family,
             sampleRateHz: 50,
-            classifier: sharedClassifier
+            classifier: sharedClassifier,
+            kinematicContext: evalContext
         )
         var completed = 0
         for sample in stream where detector.ingest(sample).phase == .setCompleted { completed += 1 }
@@ -468,6 +485,15 @@ enum BojiSenseEvaluator {
     static func tuneParameters(_ sets: [BojiSenseLabeledSet]) -> (BojiRepCounterParameters, Int) {
         var best = BojiRepCounterParameters.standard
         var bestScore = -1
+        let sampleName = sets.first?.exerciseName ?? ""
+        let family = BojiMotionFamily.infer(exerciseName: sampleName, muscle: "", isCardio: false)
+        let evalContext = BojiExerciseKinematicContext.infer(
+            exerciseName: sampleName,
+            muscle: "",
+            targetWeightKg: 0,
+            targetReps: 10,
+            expectedFamily: family
+        )
         for smoothing in [0.05, 0.08, 0.12] {
             for prominence in [0.22, 0.27, 0.32, 0.38] {
                 for extrema in [0.25, 0.35, 0.5] {
@@ -477,7 +503,7 @@ enum BojiSenseEvaluator {
                         p.prominenceRatio = prominence
                         p.minExtremaSeconds = extrema
                         p.minCycleSeconds = minCycle
-                        let counter = BojiRepCounter(parameters: p)
+                        let counter = BojiRepCounter(parameters: p, kinematicContext: evalContext)
                         var score = 0
                         for set in sets where abs(counter.countReps(samples: set.samples, sampleRateHz: 50).reps - set.trueReps) <= 1 {
                             score += 1

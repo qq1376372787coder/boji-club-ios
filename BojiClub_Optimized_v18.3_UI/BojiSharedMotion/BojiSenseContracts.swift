@@ -107,9 +107,215 @@ enum BojiQ1ModelIdentity {
     static let name = "BOJI Q1.0"
     static let displayTitle = "BOJI Q1.0 动作识别模型"
     static let shortTitle = "BOJI Q1.0"
-    static let engineVersion = "1.0.1"
+    static let engineVersion = "2.0.0"
     static let archetypeCount = 32
-    static let capabilitiesSummary = "TinyHAR 端侧神经网络  个人发力指纹  末段掉速感知"
+    static let capabilitiesSummary = "多类 TinyHAR 动作验证  生物力学行程计次  个人发力指纹"
+}
+
+/// BOJI Q1.0 v2 精细生物力学动作原型：
+/// 决定物理计次主通道（前臂重力倾角 vs 世界系竖直位移积分 vs 水平主轴位移）与绝对物理行程底线，
+/// 并与 8 类多分类 TinyHAR Core ML 输出 `class_probs` 严格索引对齐。
+enum BojiKinematicArchetype: String, Codable, CaseIterable, Equatable, Sendable {
+    case curlArc          // class 1: 弯举类（前臂重力倾角大摆幅）
+    case armRaise         // class 2: 侧平举 / 前平举 / 俯身飞鸟（抬臂倾角大摆幅）
+    case extensionArc     // class 3: 绳索下压 / 颈后臂屈伸 / 仰卧臂屈伸 / 俯身臂屈伸（前臂倾角大摆幅）
+    case verticalPress    // class 4: 推肩 / 推举（世界系竖直位移 + 双向速度积分）
+    case horizontalPress  // class 5: 卧推 / 推胸（世界系/主轴位移 + 双向速度积分）
+    case plantedPress     // class 5: 俯卧撑 / 双杠臂屈伸（手掌固定支撑，前臂俯仰角摆幅）
+    case pullRow          // class 6: 高位下拉 / 引体 / 坐姿划船 / 哑铃划船 / 面拉（主轴位移 + 倾角协同）
+    case lowerCompound    // class 7: 深蹲 / 弓步 / 硬拉 / 壶铃摆（世界系竖直位移 + 双向速度积分）
+    case genericLinear    // 通用兜底（未知自定义动作或未传上下文时）
+
+    /// 对应 8 类 TinyHAR `class_probs` 向量中的索引（0 = nonExerciseRest）。
+    var neuralClassIndex: Int? {
+        switch self {
+        case .curlArc: return 1
+        case .armRaise: return 2
+        case .extensionArc: return 3
+        case .verticalPress: return 4
+        case .horizontalPress, .plantedPress: return 5
+        case .pullRow: return 6
+        case .lowerCompound: return 7
+        case .genericLinear: return nil
+        }
+    }
+
+    /// 与当前原型兼容的神经网络动作类索引集合（覆盖相似运动学边界，防止边缘动作被误杀）。
+    var compatibleNeuralIndices: Set<Int> {
+        switch self {
+        case .curlArc: return [1, 3]
+        case .armRaise: return [2, 1]
+        case .extensionArc: return [3, 1, 6]
+        case .verticalPress: return [4, 5]
+        case .horizontalPress, .plantedPress: return [5, 4]
+        case .pullRow: return [6, 3, 7]
+        case .lowerCompound: return [7, 6]
+        case .genericLinear: return [1, 2, 3, 4, 5, 6, 7]
+        }
+    }
+
+    /// 是否以「前臂重力倾角（度）」为主物理测量通道。
+    var usesGravityTiltChannel: Bool {
+        switch self {
+        case .curlArc, .armRaise, .extensionArc, .plantedPress: return true
+        default: return false
+        }
+    }
+
+    static func infer(exerciseName: String, muscle: String, expectedFamily: BojiMotionFamily) -> BojiKinematicArchetype {
+        let title = exerciseName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if title.isEmpty {
+            return fromFamily(expectedFamily)
+        }
+        // 1. 支撑推类（俯卧撑 / 双杠臂屈伸 / 凳上臂屈伸 / 倒立撑：手掌固定支撑，优先于「腿」「臂屈伸」规则）
+        if ["俯卧撑", "双杠臂屈伸", "双杠撑", "凳上臂屈伸", "板凳臂屈伸", "屈臂撑", "倒立撑", "push-up", "push up", "pushup", "handstand push"].contains(where: { title.contains($0) })
+            || (title.contains("双杠") && title.contains("臂屈伸"))
+            || title == "dip" || title.contains("臂屈伸撑") {
+            return .plantedPress
+        }
+        // 2. 拉背 / 划船类（优先于「臂屈伸架」「卧推式」修饰词，排除「弯举」和「直臂下压」）
+        if !title.contains("弯举") && !title.contains("curl") && !title.contains("直臂下压"),
+           ["下拉", "引体", "拉背", "划船", "面拉", "pulldown", "pull-down", "pull-up", "pull up", "chin-up", "row", "face pull", "lawnmower"].contains(where: { title.contains($0) }) {
+            return .pullRow
+        }
+        // 3. 弯举弧线类（排除腿弯举）
+        if !title.contains("腿") && !title.contains("leg") && !title.contains("腘绳"),
+           ["弯举", "curl"].contains(where: { title.contains($0) }) {
+            return .curlArc
+        }
+        // 4. 抬臂 / 飞鸟 / 夹胸宽弧线类（排除卧推和夹胸推）
+        if !title.contains("卧推") && !title.contains("夹胸推"),
+           ["侧平举", "前平举", "飞鸟", "反向飞鸟", "夹胸", "蝴蝶机", "lateral raise", "front raise", "back fly", "rear delt fly", "pec deck", "fly"].contains(where: { title.contains($0) }) {
+            return .armRaise
+        }
+        // 5. 三头下压 / 臂屈伸 / 直臂下压弧线类
+        if ["下压", "三头", "臂屈伸", "kickback", "pushdown", "tricep", "skull crusher", "extension"].contains(where: { title.contains($0) }),
+           !title.contains("腿") && !title.contains("leg") && !title.contains("背伸") && !title.contains("back extension") {
+            return .extensionArc
+        }
+        // 6. 水平推胸（卧推 / 推胸 / 夹胸推）
+        if ["卧推", "推胸", "夹胸推", "bench press", "chest press", "incline press", "decline press", "floor press"].contains(where: { title.contains($0) }) {
+            return .horizontalPress
+        }
+        // 7. 垂直推举（推肩 / 肩推 / 推举，排除小腿推举/腿推举）
+        if !title.contains("腿") && !title.contains("leg"),
+           ["推肩", "肩推", "阿诺德", "过头推", "推举", "shoulder press", "overhead press", "military press", "arnold press"].contains(where: { title.contains($0) }) {
+            return .verticalPress
+        }
+        // 8. 下肢复合（深蹲 / 弓步 / 硬拉 / 腿举 / 腿推 / 倒蹬 / 壶铃摆）
+        if ["深蹲", "弓步", "箭步", "硬拉", "腿举", "腿推", "倒蹬", "壶铃摆", "高翻", "抓举", "squat", "lunge", "deadlift", "leg press", "kettlebell swing", "swing"].contains(where: { title.contains($0) }) {
+            return .lowerCompound
+        }
+        return fromFamily(expectedFamily)
+    }
+
+    static func fromFamily(_ family: BojiMotionFamily) -> BojiKinematicArchetype {
+        switch family {
+        case .pushPress: return .verticalPress
+        case .horizontalPull, .verticalPull: return .pullRow
+        case .armIsolation: return .curlArc
+        case .lowerHold: return .lowerCompound
+        case .cardioRhythm, .nonExerciseRest: return .genericLinear
+        }
+    }
+}
+
+/// 器械物理特性：绳索/固定器械加速度更平滑、轨迹更受约束；自由重量加速度峰更尖锐。
+enum BojiExerciseEquipmentKind: String, Codable, Equatable, Sendable {
+    case barbell
+    case dumbbell
+    case cable
+    case machine
+    case kettlebell
+    case bodyweight
+    case unknown
+
+    static func infer(exerciseName: String, isBodyweight: Bool = false) -> BojiExerciseEquipmentKind {
+        let low = exerciseName.lowercased()
+        if ["绳索", "滑轮", "龙门架", "高位下拉", "坐姿划船", "cable", "pulley", "band", "弹力带"].contains(where: { low.contains($0) }) {
+            return .cable
+        }
+        if ["史密斯", "器械", "固定", "smith", "machine", "rack", "hack", "哈克"].contains(where: { low.contains($0) }) {
+            return .machine
+        }
+        if ["壶铃", "kettlebell"].contains(where: { low.contains($0) }) { return .kettlebell }
+        if ["哑铃", "dumbbell"].contains(where: { low.contains($0) }) { return .dumbbell }
+        if ["杠铃", "曲杆", "ez", "barbell"].contains(where: { low.contains($0) }) { return .barbell }
+        if isBodyweight || ["俯卧撑", "引体", "双杠", "自重", "徒手", "pushup", "push-up", "pull-up", "dip"].contains(where: { low.contains($0) }) {
+            return .bodyweight
+        }
+        return .unknown
+    }
+}
+
+/// BOJI Q1.0 v2 当前组运动学上下文：将「当前是什么动作 + 器械 + 计划重量 + 目标次数」真正接入物理计次与神经网络验证。
+struct BojiExerciseKinematicContext: Equatable, Sendable {
+    var exerciseName: String
+    var archetype: BojiKinematicArchetype
+    var equipment: BojiExerciseEquipmentKind
+    var targetWeightKg: Double
+    var targetReps: Int
+    var expectedFamily: BojiMotionFamily
+
+    /// 是否属于高负重低次数力量组（速度更慢、周期更长、稳态控制更强）。
+    var isHeavyStrengthLoad: Bool {
+        if targetReps > 0 && targetReps <= 6 { return true }
+        switch equipment {
+        case .barbell, .machine:
+            return targetWeightKg >= 55
+        case .dumbbell:
+            return targetWeightKg >= 20
+        case .cable:
+            return targetWeightKg >= 45
+        default:
+            return false
+        }
+    }
+
+    /// 绳索 / 固定器械动作速度曲线更平滑，位移与速度门槛适度柔和 12%，避免平滑拉背被误杀；
+    /// 大重量动作单次速度更慢，速度门槛柔和 12% 并放宽最长单次耗时。
+    var strokeFloorScale: Double {
+        var scale = 1.0
+        if equipment == .cable || equipment == .machine { scale *= 0.88 }
+        if isHeavyStrengthLoad { scale *= 0.92 }
+        return scale
+    }
+
+    var velocityFloorScale: Double {
+        var scale = 1.0
+        if equipment == .cable || equipment == .machine { scale *= 0.88 }
+        if isHeavyStrengthLoad { scale *= 0.85 }
+        return scale
+    }
+
+    var minCycleSeconds: Double {
+        if isHeavyStrengthLoad { return 0.90 }
+        if targetReps >= 14 { return 0.55 }
+        return archetype == .lowerCompound ? 0.80 : 0.65
+    }
+
+    var maxCycleSeconds: Double {
+        if isHeavyStrengthLoad { return 7.5 }
+        return archetype == .lowerCompound ? 7.0 : 6.5
+    }
+
+    static func infer(
+        exerciseName: String,
+        muscle: String,
+        targetWeightKg: Double,
+        targetReps: Int,
+        isBodyweight: Bool = false,
+        expectedFamily: BojiMotionFamily
+    ) -> BojiExerciseKinematicContext {
+        BojiExerciseKinematicContext(
+            exerciseName: exerciseName,
+            archetype: BojiKinematicArchetype.infer(exerciseName: exerciseName, muscle: muscle, expectedFamily: expectedFamily),
+            equipment: BojiExerciseEquipmentKind.infer(exerciseName: exerciseName, isBodyweight: isBodyweight),
+            targetWeightKg: max(0, targetWeightKg),
+            targetReps: max(0, targetReps),
+            expectedFamily: expectedFamily
+        )
+    }
 }
 
 /// BOJI Q1.0 单动作个人熟悉度分级。

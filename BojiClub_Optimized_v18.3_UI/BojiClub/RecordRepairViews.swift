@@ -16,6 +16,26 @@ struct RecordRepairView: View {
     @State private var selection: PhotosPickerItem?
     @State private var showPhotoPicker = false
     private var ownsAccount: Bool { owner != nil && owner == store.editingAccountID }
+    private var hasUploadPhotoIssues: Bool { store.photoSyncIssues.contains { !$0.isDownload } }
+    private var hasDownloadPhotoIssues: Bool { store.photoSyncIssues.contains { $0.isDownload } }
+    private var onlyDownloadPhotoIssues: Bool { hasDownloadPhotoIssues && !hasUploadPhotoIssues }
+    private var photoRetryButtonTitle: String {
+        if onlyDownloadPhotoIssues { return "立即重新下载" }
+        return hasDownloadPhotoIssues ? "立即重新同步" : "立即重新上传"
+    }
+    private var photoRetryingLabel: String {
+        if onlyDownloadPhotoIssues { return "正在重新下载…" }
+        return hasDownloadPhotoIssues ? "正在重新同步…" : "正在重新上传…"
+    }
+    private var photoSyncSectionSubtitle: String {
+        if onlyDownloadPhotoIssues {
+            return "饮食文字、热量和训练记录均已安全保存；以下餐食照片已在云端，仅需重新下载到本机。"
+        }
+        if hasDownloadPhotoIssues {
+            return "饮食文字、热量和训练记录均已安全保存在本机；以下餐食照片尚未完成上传或下载。"
+        }
+        return "饮食文字、热量和训练记录均已安全保存在本机；仅以下餐食图片尚未传完。"
+    }
     var body: some View {
         ClubNavigationStack132 {
             List {
@@ -49,7 +69,7 @@ struct RecordRepairView: View {
                     }
                 }
                 Section("照片同步") {
-                    Text("饮食文字、热量和训练记录均已安全保存在本机；仅以下餐食图片尚未传完。").font(.subheadline).foregroundStyle(BojiColor.textSecondary)
+                    Text(photoSyncSectionSubtitle).font(.subheadline).foregroundStyle(BojiColor.textSecondary)
                     if store.photoSyncIssues.isEmpty {
                         Label("所有照片已同步完成", systemImage: "checkmark.circle.fill")
                             .font(.subheadline.weight(.medium))
@@ -58,17 +78,28 @@ struct RecordRepairView: View {
                         Button {
                             BojiHaptics.light()
                             retryingPhotos = true
+                            let wasOnlyDownload = onlyDownloadPhotoIssues
+                            let hadDownload = hasDownloadPhotoIssues
                             let queuedNow = store.retryPhotos()
-                            feedback = queuedNow ? "已开始重新上传照片，完成后会自动消失。" : "当前正在同步，本轮结束后会自动重传照片。"
+                            if store.photoSyncIssues.isEmpty {
+                                retryingPhotos = false
+                                feedback = "所有照片均已正常，无需重新处理。"
+                            } else if wasOnlyDownload {
+                                feedback = queuedNow ? "已开始重新下载照片，完成后会自动消失。" : "当前正在同步，本轮结束后会自动重新下载照片。"
+                            } else if hadDownload {
+                                feedback = queuedNow ? "已开始重新同步照片，完成后会自动消失。" : "当前正在同步，本轮结束后会自动重新同步照片。"
+                            } else {
+                                feedback = queuedNow ? "已开始重新上传照片，完成后会自动消失。" : "当前正在同步，本轮结束后会自动重新上传照片。"
+                            }
                         } label: {
                             let uploading = retryingPhotos || (store.mediaSyncMessage?.contains("分开同步") == true)
                             if uploading {
                                 HStack(spacing: 8) {
                                     ProgressView().controlSize(.small).tint(BojiColor.invertedInk)
-                                    Text("正在重新上传…")
+                                    Text(photoRetryingLabel)
                                 }
                             } else {
-                                Label("立即重新上传（\(store.photoSyncIssues.count) 张）", systemImage: "arrow.clockwise")
+                                Label("\(photoRetryButtonTitle)（\(store.photoSyncIssues.count) 张）", systemImage: "arrow.clockwise")
                             }
                         }
                         .buttonStyle(BojiCanonicalButtonStyle(kind: .primary, size: .regular, fillsWidth: true))
@@ -80,7 +111,7 @@ struct RecordRepairView: View {
                                 Text("\(issue.dateKey)  \(issue.mealName)")
                                     .bojiFont(.cardTitle)
                                     .foregroundStyle(BojiColor.textPrimary)
-                                Text(isNetworkGlitch ? "\(issue.detail)（点上方「立即重新上传」即可，无需删图）" : issue.detail)
+                                Text(isNetworkGlitch ? "\(issue.detail)（点上方「\(photoRetryButtonTitle)」即可，无需删图）" : issue.detail)
                                     .font(.caption)
                                     .foregroundStyle(BojiColor.textSecondary)
                                 HStack(spacing: 12) {
@@ -99,7 +130,10 @@ struct RecordRepairView: View {
             }.clubListSurface().disabled(busy || !ownsAccount)
                 .navigationTitle("记录与照片修复").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton().disabled(busy) } }
-                .onAppear { owner = store.editingAccountID }
+                .onAppear {
+                    owner = store.editingAccountID
+                    store.pruneResolvedPhotoIssuesIfUnlocked()
+                }
                 .bojiOnChange(of: store.editingAccountID) { _, id in if id != owner { dismiss() } }
                 .bojiOnChange(of: store.mediaSyncMessage) { _, msg in
                     if retryingPhotos && (msg == nil || msg?.contains("分开同步") != true) {

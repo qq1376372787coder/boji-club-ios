@@ -904,6 +904,9 @@ final class AppStore: ObservableObject {
     private var syncTask: Task<Void, Never>?
     private var domainRetryTask: Task<Void, Never>?
     private var mediaSyncTask: Task<Void, Never>?
+    private var mediaSyncRunID: UUID?
+    private var mediaSyncDeferredUntilUnlock = false
+    private var mediaCleanupDeferredUntilUnlock = false
     private var widgetSnapshotTask: Task<Void, Never>?
     @Published private(set) var mediaSyncMessage: String?
     private var syncWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
@@ -926,7 +929,7 @@ final class AppStore: ObservableObject {
         var current: NSError? = error as NSError
         var hops = 0
         while let ns = current, hops < 6 {
-            if ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.fileReadNoPermission.rawValue {
+            if ns.domain == NSCocoaErrorDomain && (ns.code == CocoaError.fileReadNoPermission.rawValue || ns.code == CocoaError.fileWriteNoPermission.rawValue) {
                 return true
             }
             if ns.domain == NSPOSIXErrorDomain && (ns.code == Int(POSIXErrorCode.EPERM.rawValue) || ns.code == Int(POSIXErrorCode.EACCES.rawValue)) {
@@ -1182,7 +1185,8 @@ final class AppStore: ObservableObject {
         generation = UUID(); snapshotWriteGeneration = UUID(); localEditRevision = UUID()
         syncTask?.cancel(); syncTask = nil
         domainRetryTask?.cancel(); domainRetryTask = nil
-        mediaSyncTask?.cancel(); mediaSyncTask = nil; mediaRetryTask?.cancel(); mediaRetryTask = nil; mediaSyncMessage = nil
+        mediaSyncTask?.cancel(); mediaSyncTask = nil; mediaSyncRunID = nil; mediaRetryTask?.cancel(); mediaRetryTask = nil; mediaSyncMessage = nil
+        mediaSyncDeferredUntilUnlock = false; mediaCleanupDeferredUntilUnlock = false
         syncInProgress = false; needsAnotherSync = false
         finishSyncWaiters(completed: false)
         conflictNotice = nil; exportedMonth = nil; localRecovery = nil; awaitingProtectedDataUnlock = false; recoveryCandidate = nil; photoSyncIssues = []; photoRetryDates = [:]; photoSilentRetries = [:]; exportNotice = nil; mediaCleanupNotice = nil
@@ -1351,7 +1355,7 @@ final class AppStore: ObservableObject {
         let ticket = generation
         syncInProgress = true; needsAnotherSync = false; syncStatus = .syncing
         var retryDelay = 2.0
-        photoSyncIssues.removeAll { issue in state.days[issue.dateKey]?.meals.contains(where: { $0.id == issue.mealID && $0.photoFilename != nil }) != true }
+        pruneResolvedPhotoIssues()
         defer {
             if generation == ticket {
                 syncInProgress = false
@@ -1400,7 +1404,7 @@ final class AppStore: ObservableObject {
                     if let backup = computation.conflictBackup {
                         let conflictURL = fileURL.appendingPathExtension("conflict")
                         try await Task.detached(priority: .utility) {
-                            try backup.write(to: conflictURL, options: [.atomic, .completeFileProtection])
+                            try backup.write(to: conflictURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                         }.value
                         try checkContext(ticket, userID)
                         conflictNotice = "其他设备同时修改了 \(computation.conflicts) 处记录，合并时保留了本机修改。另一份记录已保存在本机，可在“导出与备份”中导出核对。"
@@ -4358,7 +4362,7 @@ final class AppStore: ObservableObject {
                     let name = UUID().uuidString.lowercased() + ".jpg"
                     try prepareMediaDirectory()
                     let file = mediaDirectory.appendingPathComponent(name)
-                    try data.write(to: file, options: [.atomic, .completeFileProtection])
+                    try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                     createdPhotos.append(file); day.meals[index].photoFilename = name
                 }
                 WeeklyVersions.restore(&day, deletedJobIDs: Set(state.deletedAIJobIDs ?? []))
@@ -4435,7 +4439,7 @@ final class AppStore: ObservableObject {
             let filename = UUID().uuidString.lowercased() + ".jpg"
             do {
                 try prepareMediaDirectory()
-                try photo.write(to: mediaDirectory.appendingPathComponent(filename), options: [.atomic, .completeFileProtection])
+                try photo.write(to: mediaDirectory.appendingPathComponent(filename), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 meal.photoFilename = filename
                 newPhotoURL = mediaDirectory.appendingPathComponent(filename)
             } catch {
@@ -4496,7 +4500,7 @@ final class AppStore: ObservableObject {
             let filename = UUID().uuidString.lowercased() + ".jpg"
             do {
                 try prepareMediaDirectory()
-                try photo.write(to: mediaDirectory.appendingPathComponent(filename), options: [.atomic, .completeFileProtection])
+                try photo.write(to: mediaDirectory.appendingPathComponent(filename), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 meal.photoFilename = filename
                 newPhotoURL = mediaDirectory.appendingPathComponent(filename)
             } catch {
@@ -4540,6 +4544,10 @@ final class AppStore: ObservableObject {
 
     private func cleanupUnreferencedMealPhotos() {
         guard canSave else { return }
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            mediaCleanupDeferredUntilUnlock = true
+            return
+        }
         let dir = mediaDirectory
         let ticket = generation
         let editSnapshot = localEditRevision
@@ -4563,8 +4571,12 @@ final class AppStore: ObservableObject {
             }.value
             guard let self, !Task.isCancelled, self.generation == ticket, self.canSave else { return }
             switch scanResult {
-            case .failure:
-                self.mediaCleanupNotice = "本机照片清理暂未完成，记录保留。请解锁设备后重试。"
+            case .failure(let error):
+                if Self.isFileProtectionLockedError(error) {
+                    self.mediaCleanupDeferredUntilUnlock = true
+                } else {
+                    self.mediaCleanupNotice = "本机照片清理暂未完成，记录保留。请解锁设备后重试。"
+                }
             case .success(let candidates):
                 guard !candidates.isEmpty else { self.mediaCleanupNotice = nil; return }
                 // 若扫描期间用户有新编辑（如刚拍新餐写盘），以最新引用表二次复核，杜绝误删新图。
@@ -4582,7 +4594,11 @@ final class AppStore: ObservableObject {
                     return count
                 }.value
                 guard !Task.isCancelled, self.generation == ticket else { return }
-                self.mediaCleanupNotice = failed > 0 ? "有 \(failed) 张已移除的附件尚未从本机清理。请解锁设备后重试。" : nil
+                if failed > 0 && !UIApplication.shared.isProtectedDataAvailable {
+                    self.mediaCleanupDeferredUntilUnlock = true
+                } else {
+                    self.mediaCleanupNotice = failed > 0 ? "有 \(failed) 张已移除的附件尚未从本机清理。请解锁设备后重试。" : nil
+                }
             }
         }
     }
@@ -4599,8 +4615,11 @@ final class AppStore: ObservableObject {
         try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: mediaDirectory.path)
         var folder = mediaDirectory; var values = URLResourceValues(); values.isExcludedFromBackup = true; try folder.setResourceValues(values)
-        let marker = mediaDirectory.appendingPathComponent(".protection-v5-afua")
+        let marker = mediaDirectory.appendingPathComponent(".protection-v6-afua")
         guard !FileManager.default.fileExists(atPath: marker.path) else { return }
+        // 必须等到设备解锁后才能把旧的 Class A（.complete）照片降级为 AfterFirstUnlock，
+        // 否则在锁屏后台唤醒时提前写入 marker 会导致存量 Class A 照片永久漏迁。
+        guard UIApplication.shared.isProtectedDataAvailable else { return }
         for location in [mediaDirectory, directory] {
             for file in try FileManager.default.contentsOfDirectory(at: location, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]) where validMediaID(file.lastPathComponent) {
                 let properties = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
@@ -4608,7 +4627,7 @@ final class AppStore: ObservableObject {
                 try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: file.path)
             }
         }
-        try Data("v5".utf8).write(to: marker, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try Data("v6".utf8).write(to: marker, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     func photoData(for meal: Meal) -> Data? {
@@ -4795,19 +4814,36 @@ final class AppStore: ObservableObject {
 
     private func scheduleMediaSync(_ account: AccountService, userID: Int, ticket: UUID) {
         guard mediaSyncTask == nil, generation == ticket, activeAccountID == userID else { return }
-        let pending = state.days.values.reduce(0) { total, day in
-            total + day.meals.filter { meal in
-                meal.photoFilename != nil && (meal.photoRemoteID == nil || !photoExists(for: meal))
-            }.count
+        pruneResolvedPhotoIssues()
+        let pendingMeals = state.days.values.flatMap(\.meals).filter { meal in
+            meal.photoFilename != nil && (meal.photoRemoteID == nil || !photoExists(for: meal))
         }
-        guard pending > 0 else { photosNeedDownload = false; mediaSyncMessage = nil; return }
+        guard !pendingMeals.isEmpty else {
+            photosNeedDownload = false
+            mediaSyncDeferredUntilUnlock = false
+            mediaSyncMessage = nil
+            return
+        }
+        // 锁屏后台唤醒时，若旧照片仍是 Class A（.complete）权限导致暂时不可读，切勿误判为缺失去重复下载或误报故障。
+        if !UIApplication.shared.isProtectedDataAvailable {
+            let hasLockedLocalFile = pendingMeals.contains { photoFile(for: $0) != nil }
+            let migrationPending = !FileManager.default.fileExists(atPath: mediaDirectory.appendingPathComponent(".protection-v6-afua").path)
+            if hasLockedLocalFile || migrationPending {
+                mediaSyncDeferredUntilUnlock = true
+                return
+            }
+        }
+        let pending = pendingMeals.count
+        let runID = UUID()
+        mediaSyncRunID = runID
         mediaSyncMessage = "记录与照片分开同步，还有 \(pending) 张照片待处理"
         mediaSyncTask = Task { [weak self] in
             guard let self else { return }
             var uploadedCount = 0
             defer {
-                if self.generation == ticket {
+                if self.generation == ticket && self.mediaSyncRunID == runID {
                     self.mediaSyncTask = nil
+                    self.mediaSyncRunID = nil
                     // BUILD219 修复：仅当本轮确实新上传成功了照片（uploadedCount > 0）才排程一次同步，
                     // 把新的 photoRemoteID 写回云端餐食记录；无新上传绝不排程，避免循环闪烁。
                     if uploadedCount > 0 {
@@ -4820,14 +4856,24 @@ final class AppStore: ObservableObject {
                 try self.checkContext(ticket, userID)
                 try await self.downloadMissingPhotos(account, userID: userID, ticket: ticket)
                 try self.checkContext(ticket, userID)
-                self.photosNeedDownload = false
+                guard self.mediaSyncRunID == runID else { return }
+                self.pruneResolvedPhotoIssues()
+                if !self.mediaSyncDeferredUntilUnlock {
+                    self.photosNeedDownload = false
+                }
                 let remaining = self.state.days.values.reduce(0) { total, day in
                     total + day.meals.filter { $0.photoFilename != nil && ($0.photoRemoteID == nil || !self.photoExists(for: $0)) }.count
                 }
-                self.mediaSyncMessage = remaining == 0 ? nil : "记录已保留，\(remaining) 张照片等待联网或重试"
+                self.mediaSyncMessage = (remaining == 0 || self.mediaSyncDeferredUntilUnlock) ? nil : "记录已保留，\(remaining) 张照片等待联网或重试"
             } catch {
-                guard self.generation == ticket, self.activeAccountID == userID else { return }
-                self.mediaSyncMessage = "照片暂未同步，原照片保留在本机；联网后继续。"
+                guard self.generation == ticket, self.activeAccountID == userID, self.mediaSyncRunID == runID else { return }
+                if error is CancellationError { return }
+                if Self.isFileProtectionLockedError(error) {
+                    self.mediaSyncDeferredUntilUnlock = true
+                    self.mediaSyncMessage = nil
+                } else {
+                    self.mediaSyncMessage = "照片暂未同步，原照片保留在本机；联网后继续。"
+                }
             }
         }
     }
@@ -4973,11 +5019,40 @@ final class AppStore: ObservableObject {
     @discardableResult
     func retryLocalRecordsIfNeeded() -> Bool {
         guard activeAccountID != nil else { return false }
+        guard UIApplication.shared.isProtectedDataAvailable else { return false }
+        if canSave {
+            resumeDeferredPhotoSyncAfterUnlock()
+        }
         guard awaitingProtectedDataUnlock || (!canSave && localRecovery != nil && localRecovery?.snapshotReadable == false) else {
             return false
         }
-        guard UIApplication.shared.isProtectedDataAvailable else { return false }
         return retryLocalRecords(silent: true)
+    }
+
+    /// 解锁态主动复核一次权限迁移与过期报错（供修复页打开时即时自愈）。
+    func pruneResolvedPhotoIssuesIfUnlocked() {
+        guard canSave, UIApplication.shared.isProtectedDataAvailable else { return }
+        let marker = mediaDirectory.appendingPathComponent(".protection-v6-afua")
+        if !FileManager.default.fileExists(atPath: marker.path) {
+            try? prepareMediaDirectory()
+        }
+        pruneResolvedPhotoIssues()
+    }
+
+    /// 设备解锁后自动完成旧 Class A 餐食照片权限降级、清理已自愈的照片报错，并续传锁屏期间延后的照片任务。
+    private func resumeDeferredPhotoSyncAfterUnlock() {
+        guard canSave, UIApplication.shared.isProtectedDataAvailable else { return }
+        pruneResolvedPhotoIssuesIfUnlocked()
+        if mediaCleanupDeferredUntilUnlock || mediaCleanupNotice != nil {
+            mediaCleanupDeferredUntilUnlock = false
+            cleanupUnreferencedMealPhotos()
+        }
+        if mediaSyncDeferredUntilUnlock {
+            mediaSyncDeferredUntilUnlock = false
+            if let account = accountService, let userID = activeAccountID, account.user?.id == userID, mediaSyncTask == nil {
+                scheduleMediaSync(account, userID: userID, ticket: generation)
+            }
+        }
     }
 
     func retryLocalRecords() -> Bool {
@@ -5293,14 +5368,32 @@ final class AppStore: ObservableObject {
     }
     private func validMediaID(_ value: String) -> Bool { Self.isValidMediaID(value) }
 
-    private func notePhotoIssue(_ day: String, _ meal: Meal, _ detail: String) {
-        let issue = PhotoSyncIssue(dateKey: day, mealID: meal.id, mealName: meal.name, detail: detail)
+    private func notePhotoIssue(_ day: String, _ meal: Meal, _ detail: String, isDownload: Bool = false) {
+        let issue = PhotoSyncIssue(dateKey: day, mealID: meal.id, mealName: meal.name, detail: detail, isDownload: isDownload)
         photoSyncIssues.removeAll { $0.id == issue.id }; photoSyncIssues.append(issue)
         photoRetryDates[issue.id] = Date().addingTimeInterval(300)
     }
     private func clearPhotoIssue(_ day: String, _ meal: Meal) {
         let key = day + "/" + meal.id.uuidString
         photoSyncIssues.removeAll { $0.id == key }; photoRetryDates.removeValue(forKey: key); photoSilentRetries.removeValue(forKey: key)
+    }
+    /// 自动清理已删除餐食、或已同时存在于云端与本机磁盘的过期照片报错，避免解锁/恢复后横幅永久残留。
+    private func pruneResolvedPhotoIssues() {
+        guard !photoSyncIssues.isEmpty else { return }
+        photoSyncIssues.removeAll { issue in
+            guard let meal = state.days[issue.dateKey]?.meals.first(where: { $0.id == issue.mealID }),
+                  meal.photoFilename != nil else {
+                photoRetryDates.removeValue(forKey: issue.id)
+                photoSilentRetries.removeValue(forKey: issue.id)
+                return true
+            }
+            if meal.photoRemoteID != nil && photoExists(for: meal) {
+                photoRetryDates.removeValue(forKey: issue.id)
+                photoSilentRetries.removeValue(forKey: issue.id)
+                return true
+            }
+            return false
+        }
     }
     private func isTransientPhotoError(_ error: Error) -> Bool {
         if let network = error as? URLError {
@@ -5323,8 +5416,12 @@ final class AppStore: ObservableObject {
             }
         }
     }
-    /// 瞬态网络/超时错误先静默退避重传 2 次（3s → 10s），不立即弹出全屏警告横幅；仅真失败或文件损坏才上报。
-    private func handlePhotoTransferFailure(_ account: AccountService, userID: Int, ticket: UUID, day: String, meal: Meal, key: String, error: Error, baseDelay: TimeInterval? = nil) {
+    /// 瞬态网络/超时错误先静默退避重传 2 次（3s → 10s），不立即弹出全屏警告横幅；锁屏文件权限受限时静默延后到解锁；仅真失败或文件损坏才上报。
+    private func handlePhotoTransferFailure(_ account: AccountService, userID: Int, ticket: UUID, day: String, meal: Meal, key: String, error: Error, baseDelay: TimeInterval? = nil, isDownload: Bool = false) {
+        if Self.isFileProtectionLockedError(error) {
+            mediaSyncDeferredUntilUnlock = true
+            return
+        }
         if isTransientPhotoError(error) {
             let attempts = (photoSilentRetries[key] ?? 0) + 1
             photoSilentRetries[key] = attempts
@@ -5338,13 +5435,26 @@ final class AppStore: ObservableObject {
                 return
             }
         }
-        notePhotoIssue(day, meal, AppErrorText.message(error))
+        notePhotoIssue(day, meal, AppErrorText.message(error), isDownload: isDownload)
     }
     /// BUILD181：返回是否真的排入了重试。同步进行中时不静默丢弃，交由 needsAnotherSync
     /// 在本轮结束后执行，让调用方能给出准确反馈（原来无论是否排上都提示「已安排重试」）。
     @discardableResult
     func retryPhotos() -> Bool {
         mediaRetryTask?.cancel(); mediaRetryTask = nil
+        mediaSyncTask?.cancel(); mediaSyncTask = nil; mediaSyncRunID = nil
+        mediaSyncDeferredUntilUnlock = false
+        pruneResolvedPhotoIssuesIfUnlocked()
+        let hasPending = state.days.values.contains { day in
+            day.meals.contains { meal in
+                meal.photoFilename != nil && (meal.photoRemoteID == nil || !photoExists(for: meal))
+            }
+        }
+        if photoSyncIssues.isEmpty && !hasPending {
+            photosNeedDownload = false
+            mediaSyncMessage = nil
+            return true
+        }
         photoRetryDates = [:]; photoSilentRetries = [:]; photosNeedDownload = true
         if syncInProgress {
             needsAnotherSync = true
@@ -5376,7 +5486,7 @@ final class AppStore: ObservableObject {
         try prepareMediaDirectory()
         let name = UUID().uuidString.lowercased() + ".jpg", old = state
         let file = mediaDirectory.appendingPathComponent(name)
-        try jpeg.write(to: file, options: [.atomic, .completeFileProtection])
+        try jpeg.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         let remote = state.days[issue.dateKey]?.meals[index].photoRemoteID
         state.days[issue.dateKey]?.meals[index].photoFilename = name; state.days[issue.dateKey]?.meals[index].photoRemoteID = nil
         if let remote, !state.days.values.contains(where: { $0.meals.contains(where: { $0.photoRemoteID == remote }) }) { state.deletedMediaIDs = Array(Set((state.deletedMediaIDs ?? []) + [remote])) }
@@ -5385,6 +5495,7 @@ final class AppStore: ObservableObject {
         cleanupUnreferencedMealPhotos(); photoChangeID = UUID()
     }
     private func uploadPendingPhotos(_ account: AccountService, userID: Int, ticket: UUID) async throws -> Int {
+        try prepareMediaDirectory()
         var uploadedCount = 0
         let photos = state.days.flatMap { date, log in log.meals.map { (date, $0) } }
         for (day, meal) in photos {
@@ -5393,12 +5504,19 @@ final class AppStore: ObservableObject {
             let key = day + "/" + meal.id.uuidString
             if let retry = photoRetryDates[key], retry > Date() { continue }
             do {
-                guard validMediaID(filename), let photo = photoData(for: meal) else { throw CloudSyncError.message("照片在本机缺失，可以重新选图或只保留文字记录。") }
+                guard validMediaID(filename) else { throw CloudSyncError.message("照片在本机缺失，可以重新选图或只保留文字记录。") }
+                guard let photo = photoData(for: meal) else {
+                    if !UIApplication.shared.isProtectedDataAvailable, photoFile(for: meal) != nil {
+                        mediaSyncDeferredUntilUnlock = true
+                        continue
+                    }
+                    throw CloudSyncError.message("照片在本机缺失，可以重新选图或只保留文字记录。")
+                }
                 guard photo.count <= 4 * 1024 * 1024, photo.starts(with: [0xff,0xd8,0xff]), RecordPhoto.isValidJPEG(photo) else { throw CloudSyncError.message("照片过大或损坏，请重新选图；选择后会自动压缩。") }
                 let response = try await account.cloudRequest(path: "/me/media/\(filename.lowercased())", method: "PUT", body: photo, contentType: "image/jpeg", expectedUserID: userID)
                 try checkContext(ticket, userID)
                 if response.statusCode == 429 {
-                    handlePhotoTransferFailure(account, userID: userID, ticket: ticket, day: day, meal: meal, key: key, error: CloudSyncError.message("照片上传较密集，稍后重试；文字记录会继续同步。（429）"), baseDelay: 8.0)
+                    handlePhotoTransferFailure(account, userID: userID, ticket: ticket, day: day, meal: meal, key: key, error: CloudSyncError.message("照片上传较密集，稍后重试；文字记录会继续同步。（429）"), baseDelay: 8.0, isDownload: false)
                     return uploadedCount
                 }
                 guard response.statusCode == 200 else { throw cloudError(response) }
@@ -5421,7 +5539,7 @@ final class AppStore: ObservableObject {
             } catch is CancellationError { throw CancellationError() }
               catch {
                   try checkContext(ticket, userID)
-                  handlePhotoTransferFailure(account, userID: userID, ticket: ticket, day: day, meal: meal, key: key, error: error)
+                  handlePhotoTransferFailure(account, userID: userID, ticket: ticket, day: day, meal: meal, key: key, error: error, isDownload: false)
                   if let network = error as? URLError, [.notConnectedToInternet, .networkConnectionLost, .timedOut].contains(network.code) { return uploadedCount }
               }
         }
@@ -5432,7 +5550,15 @@ final class AppStore: ObservableObject {
         let photos = state.days.flatMap { day, log in log.meals.map { (day, $0) } }
         for (day, meal) in photos {
             try checkContext(ticket, userID)
-            guard let remoteID = meal.photoRemoteID, let filename = meal.photoFilename, !photoExists(for: meal) else { continue }
+            guard let remoteID = meal.photoRemoteID, let filename = meal.photoFilename else { continue }
+            if photoExists(for: meal) {
+                clearPhotoIssue(day, meal)
+                continue
+            }
+            if !UIApplication.shared.isProtectedDataAvailable, photoFile(for: meal) != nil {
+                mediaSyncDeferredUntilUnlock = true
+                continue
+            }
             let key = day + "/" + meal.id.uuidString
             if let retry = photoRetryDates[key], retry > Date() { continue }
             do {
@@ -5442,12 +5568,12 @@ final class AppStore: ObservableObject {
                 guard response.statusCode == 200 else { throw cloudError(response) }
                 guard response.data.count <= 4 * 1024 * 1024, RecordPhoto.isValidJPEG(response.data) else { throw CloudSyncError.message("下载的照片无法读取，可以重试或重新选图。") }
                 guard state.days[day]?.meals.contains(where: { $0.id == meal.id && $0.photoRemoteID == remoteID && $0.photoFilename == filename }) == true else { continue }
-                try response.data.write(to: mediaDirectory.appendingPathComponent(filename), options: [.atomic, .completeFileProtection])
+                try response.data.write(to: mediaDirectory.appendingPathComponent(filename), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 clearPhotoIssue(day, meal); photoChangeID = UUID()
             } catch is CancellationError { throw CancellationError() }
               catch {
                   try checkContext(ticket, userID)
-                  handlePhotoTransferFailure(account, userID: userID, ticket: ticket, day: day, meal: meal, key: key, error: error)
+                  handlePhotoTransferFailure(account, userID: userID, ticket: ticket, day: day, meal: meal, key: key, error: error, isDownload: true)
                   if let network = error as? URLError, [.notConnectedToInternet, .networkConnectionLost, .timedOut].contains(network.code) { return }
               }
         }
@@ -5687,7 +5813,7 @@ final class AppStore: ObservableObject {
             guard response.statusCode == 200, let remote = response.envelope?.state else { throw CloudSyncError.message("尚未取得权威内容。") }
             guard before == (try? JSONEncoder().encode(state.days[date])) else { throw CloudSyncError.message("读取期间本机内容有变化，请重新核对。") }
             let backup = fileURL.appendingPathExtension("domain-conflict-" + UUID().uuidString)
-            try JSONEncoder().encode(state).write(to: backup, options: [.atomic, .completeFileProtection])
+            try JSONEncoder().encode(state).write(to: backup, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             let previous = state
             state.days[date] = remote.savedState().days[date]
             if let diet = DietDay218.merged([previous.days[date]?.diet218, state.days[date]?.diet218], key: date) {

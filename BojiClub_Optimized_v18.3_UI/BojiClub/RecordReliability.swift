@@ -112,6 +112,7 @@ struct PhotoSyncIssue: Identifiable, Equatable {
     var mealID: UUID
     var mealName: String
     var detail: String
+    var isDownload: Bool = false
     var id: String { dateKey + "/" + mealID.uuidString }
 }
 
@@ -219,14 +220,33 @@ final class AIJobDiskStore {
                 // entries remain readable, but partial loads must never be saved.
             }
         }
+        if unreadableJobIDs.isEmpty {
+            migrateProtectionIfNeeded(url, parts: parts)
+        }
         return jobs
+    }
+    private func migrateProtectionIfNeeded(_ url: URL, parts: URL) {
+        let fm = FileManager.default
+        let targetProtection = FileProtectionType.completeUntilFirstUserAuthentication
+        func downgrade(_ item: URL) {
+            guard fm.fileExists(atPath: item.path),
+                  let current = (try? fm.attributesOfItem(atPath: item.path)[.protectionKey]) as? FileProtectionType,
+                  current == .complete else { return }
+            try? fm.setAttributes([.protectionKey: targetProtection], ofItemAtPath: item.path)
+        }
+        downgrade(url)
+        downgrade(parts)
+        if let files = try? fm.contentsOfDirectory(at: parts, includingPropertiesForKeys: nil) {
+            for file in files { downgrade(file) }
+        }
     }
     func save(_ jobs: [AILocalJob], to url: URL) throws {
         if currentURL != url { _ = try load(url) }
         guard unreadableJobIDs.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
         guard Set(jobs.map(\.id)).count == jobs.count else { throw CocoaError(.fileWriteUnknown) }
         let folder = url.appendingPathExtension("parts")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: folder.path)
         var protected = folder; var values = URLResourceValues(); values.isExcludedFromBackup = true; try protected.setResourceValues(values)
         var entries: [Entry] = [], photos: [String: String] = [:], retained = Set<String>()
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
@@ -242,21 +262,21 @@ final class AIJobDiskStore {
                 photo = hash(bytes) + ".input"
                 if let photo {
                     let destination = folder.appendingPathComponent(photo)
-                    if !FileManager.default.fileExists(atPath: destination.path) { try bytes.write(to: destination, options: [.atomic, .completeFileProtection]) }
+                    if !FileManager.default.fileExists(atPath: destination.path) { try bytes.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
                     photos[job.id] = photo; retained.insert(photo)
                 }
             }
             let data = try encoder.encode(Record(job: copy, photo: photo)), name = hash(data) + ".job"
-            try data.write(to: folder.appendingPathComponent(name), options: [.atomic, .completeFileProtection])
+            try data.write(to: folder.appendingPathComponent(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             entries.append(Entry(id: job.id, file: name)); retained.insert(name)
         }
         // First migration keeps the old format as a protected recovery copy.
         if FileManager.default.fileExists(atPath: url.path), cachedEntries.isEmpty,
            let bytes = try? Data(contentsOf: url), (try? JSONDecoder().decode([AILocalJob].self, from: bytes)) != nil {
             let legacy = url.appendingPathExtension("legacy")
-            if !FileManager.default.fileExists(atPath: legacy.path) { try bytes.write(to: legacy, options: [.atomic, .completeFileProtection]) }
+            if !FileManager.default.fileExists(atPath: legacy.path) { try bytes.write(to: legacy, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
         }
-        try encoder.encode(Index(entries: entries)).write(to: url, options: [.atomic, .completeFileProtection])
+        try encoder.encode(Index(entries: entries)).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         cachedJobs = Dictionary(jobs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         cachedEntries = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }); cachedPhotos = photos
         do {

@@ -386,16 +386,27 @@ final class HealthDataService: ObservableObject {
         weightCache = HealthWeightCache(); weightCacheAvailable = true
         writeWeightsEnabled = id.map { UserDefaults.standard.bool(forKey: "health.write-weight.user-\($0)") } ?? false
         if let weightFile, FileManager.default.fileExists(atPath: weightFile.path) {
-            do { weightCache = try JSONDecoder().decode(HealthWeightCache.self, from: Data(contentsOf: weightFile)) } catch { weightCacheAvailable = false; message = "体重同步缓存无法读取，原文件保留。" }
+            do {
+                weightCache = try JSONDecoder().decode(HealthWeightCache.self, from: Data(contentsOf: weightFile))
+                migrateProtectionIfNeeded(weightFile)
+            } catch { weightCacheAvailable = false; message = "体重同步缓存无法读取，原文件保留。" }
         }
         writtenWorkoutSessionIDs = []; busy = false; preferredSource = ""; message = nil; storageAvailable = true
         guard let file, FileManager.default.fileExists(atPath: file.path) else { return }
         do {
             let saved = try JSONDecoder().decode(HealthLocalState.self, from: Data(contentsOf: file))
+            migrateProtectionIfNeeded(file)
             enabled = saved.enabled; writeWorkoutsEnabled = saved.writeWorkoutsEnabled
             writtenWorkoutSessionIDs = Set(saved.writtenWorkoutSessionIDs)
             preferredSource = saved.preferredSource; days = saved.days; imported = saved.imported
         } catch { storageAvailable = false; message = "本机健康记录暂时无法读取，请解锁设备后重启 App。" }
+    }
+    private func migrateProtectionIfNeeded(_ url: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path),
+              let current = (try? fm.attributesOfItem(atPath: url.path)[.protectionKey]) as? FileProtectionType,
+              current == .complete else { return }
+        try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
     }
     @discardableResult
     func eraseAccountData(_ id: Int) -> Bool {
@@ -429,7 +440,7 @@ final class HealthDataService: ObservableObject {
                 values.isExcludedFromBackup = true
                 try folder.setResourceValues(values)
                 let data = try JSONEncoder().encode(state)
-                try data.write(to: targetFile, options: [.atomic, .completeFileProtection])
+                try data.write(to: targetFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             } catch {}
         }
     }
@@ -1305,7 +1316,7 @@ final class HealthDataService: ObservableObject {
             anchor = page.2
             if let anchor { candidate.anchor = try NSKeyedArchiver.archivedData(withRootObject: anchor, requiringSecureCoding: true) }
             // Data and anchor commit atomically: an interrupted read never advances only the cursor.
-            try JSONEncoder().encode(candidate).write(to: target, options: [.atomic, .completeFileProtection])
+            try JSONEncoder().encode(candidate).write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             weightCache = candidate
             if page.0.count + page.1.count < 500 { return }
         }

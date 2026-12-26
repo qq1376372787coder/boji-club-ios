@@ -91,12 +91,16 @@ extension BojiRepCounterParameters {
 final class BojiRepCounter: Sendable {
     let parameters: BojiRepCounterParameters
     let personalTemplate: BojiQ1PersonalTemplate?
+    /// BOJI Q1.0 v2 动作运动学上下文（当前动作原型 + 器械类型 + 目标负重/次数）。
+    let kinematicContext: BojiExerciseKinematicContext?
 
     init(
         parameters: BojiRepCounterParameters = .standard,
-        personalTemplate: BojiQ1PersonalTemplate? = nil
+        personalTemplate: BojiQ1PersonalTemplate? = nil,
+        kinematicContext: BojiExerciseKinematicContext? = nil
     ) {
         self.personalTemplate = personalTemplate
+        self.kinematicContext = kinematicContext
         if let personalTemplate {
             self.parameters = personalTemplate.calibratedParameters(from: parameters)
         } else {
@@ -104,125 +108,464 @@ final class BojiRepCounter: Sendable {
         }
     }
 
-    /// 对一组运动样本执行世界系重力对齐主轴投影、个人指纹匹配与零相位峰谷闭环计次，并输出 VBT 末段掉速指标。
+    /// 动作物理特征包：优先使用 Apple Watch 硬件融合重力/世界系加速度，旧样本/原始 6 轴数据自动走 50Hz 陀螺-加计互补滤波。
+    struct ExtractedKinematics: Sendable {
+        let gravityUnit: [(Double, Double, Double)]
+        let userAccel: [(Double, Double, Double)]
+        let verticalAccel: [Double]
+        let forearmTiltDeg: [Double]
+        let gyroAngleDeg: [Double]
+    }
+
+    /// 对一组运动样本执行 BOJI Q1.0 v2 生物力学物理计次（前臂重力倾角 / 世界系速度位移双积分 + 双向速度门控 + VBT 末段掉速）。
     /// - Parameters:
     ///   - samples: 动作期间采集的原始 IMU 样本（建议采样率 25~50Hz）
     ///   - sampleRateHz: 采样频率
-    /// - Returns: 识别到的真实次数、时间戳、平均节奏、末段掉速与置信度
+    ///   - anchorEnd: 是否在尾段补齐回归锚点（整组结算为 true；组中实时预览为 false，避免未做完的半次抢跑）
     func countReps(
         samples: [BojiSenseMotionSample],
-        sampleRateHz: Double = 50.0
+        sampleRateHz: Double = 50.0,
+        anchorEnd: Bool = true
     ) -> BojiRepCountResult {
         guard samples.count >= max(30, Int(sampleRateHz * 1.5)) else {
             return .zero
         }
 
-        let n = samples.count
+        let kin = Self.extractKinematics(samples: samples, sampleRateHz: sampleRateHz)
+        let arch = kinematicContext?.archetype ?? .genericLinear
+        let scaleS = kinematicContext?.strokeFloorScale ?? 1.0
+        let scaleV = kinematicContext?.velocityFloorScale ?? 1.0
+        let baseProm = parameters.prominenceRatio
+        // 个人发力指纹的闭环倍率（0.65...1.45）同比微调各原型显著性门槛
+        let promScale = max(0.70, min(1.40, baseProm / BojiRepCounterParameters.standard.prominenceRatio))
 
-        // 1. BOJI Q1.0：优先使用四元数世界坐标系线性加速度 (wx, wy, wz) 消除手腕翻转干扰，旧样本自动回退。
-        var linVecs: [(Double, Double, Double)] = []
-        var gyroVecs: [(Double, Double, Double)] = []
-        var verticalSeries: [Double] = []
-        linVecs.reserveCapacity(n)
-        gyroVecs.reserveCapacity(n)
-        verticalSeries.reserveCapacity(n)
-        var hasVerticalCount = 0
-        for s in samples {
-            linVecs.append(s.worldLinearAccelVector)
-            gyroVecs.append((s.gx, s.gy, s.gz))
-            if let vz = s.verticalAccel {
-                verticalSeries.append(vz)
-                hasVerticalCount += 1
-            } else {
-                verticalSeries.append(0)
+        let minCycle: Double = {
+            if personalTemplate != nil {
+                return max(0.45, parameters.minCycleSeconds)
             }
+            if let ctx = kinematicContext {
+                return max(0.45, ctx.minCycleSeconds)
+            }
+            return parameters.minCycleSeconds
+        }()
+        let maxCycle: Double = {
+            if let ctx = kinematicContext {
+                return max(parameters.maxCycleSeconds, ctx.maxCycleSeconds)
+            }
+            return parameters.maxCycleSeconds
+        }()
+
+        switch arch {
+        case .curlArc, .armRaise:
+            let primary = countClosedLoopPhysical(
+                signal: kin.forearmTiltDeg,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.10,
+                minAbsoluteAmplitude: 32.0 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.38 * promScale)),
+                minExtremaSeconds: 0.32,
+                minCycleSeconds: max(minCycle, 0.65),
+                maxCycleSeconds: maxCycle,
+                auxVelocity: nil,
+                minAuxVelocity: 0,
+                maxCrestFactor: 99,
+                anchorEnd: anchorEnd
+            )
+            if primary.reps > 0 { return primary }
+            let gyroAbsP92 = Self.percentile(kin.gyroAngleDeg.map(abs).sorted(), 0.92)
+            if gyroAbsP92 >= 28.0 * scaleS {
+                return countClosedLoopPhysical(
+                    signal: kin.gyroAngleDeg,
+                    samples: samples,
+                    sampleRateHz: sampleRateHz,
+                    smoothingSeconds: 0.10,
+                    minAbsoluteAmplitude: 34.0 * scaleS,
+                    prominenceRatio: min(0.62, max(0.22, 0.38 * promScale)),
+                    minExtremaSeconds: 0.32,
+                    minCycleSeconds: max(minCycle, 0.65),
+                    maxCycleSeconds: maxCycle,
+                    auxVelocity: nil,
+                    minAuxVelocity: 0,
+                    maxCrestFactor: 99,
+                    anchorEnd: anchorEnd
+                )
+            }
+            return .zero
+
+        case .extensionArc:
+            let primary = countClosedLoopPhysical(
+                signal: kin.forearmTiltDeg,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.09,
+                minAbsoluteAmplitude: 30.0 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.38 * promScale)),
+                minExtremaSeconds: 0.28,
+                minCycleSeconds: max(minCycle, 0.60),
+                maxCycleSeconds: maxCycle,
+                auxVelocity: nil,
+                minAuxVelocity: 0,
+                maxCrestFactor: 99,
+                anchorEnd: anchorEnd
+            )
+            if primary.reps > 0 { return primary }
+            let gyroAbsP92 = Self.percentile(kin.gyroAngleDeg.map(abs).sorted(), 0.92)
+            if gyroAbsP92 >= 26.0 * scaleS {
+                return countClosedLoopPhysical(
+                    signal: kin.gyroAngleDeg,
+                    samples: samples,
+                    sampleRateHz: sampleRateHz,
+                    smoothingSeconds: 0.09,
+                    minAbsoluteAmplitude: 32.0 * scaleS,
+                    prominenceRatio: min(0.62, max(0.22, 0.38 * promScale)),
+                    minExtremaSeconds: 0.28,
+                    minCycleSeconds: max(minCycle, 0.60),
+                    maxCycleSeconds: maxCycle,
+                    auxVelocity: nil,
+                    minAuxVelocity: 0,
+                    maxCrestFactor: 99,
+                    anchorEnd: anchorEnd
+                )
+            }
+            return .zero
+
+        case .plantedPress:
+            // 俯卧撑 / 双杠臂屈伸：手掌支撑不动，靠前臂俯仰倾角闭环（12°+）精确计次
+            return countClosedLoopPhysical(
+                signal: kin.forearmTiltDeg,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.10,
+                minAbsoluteAmplitude: 12.0 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.38 * promScale)),
+                minExtremaSeconds: 0.32,
+                minCycleSeconds: max(minCycle, 0.70),
+                maxCycleSeconds: max(6.0, maxCycle),
+                auxVelocity: nil,
+                minAuxVelocity: 0,
+                maxCrestFactor: 99,
+                anchorEnd: anchorEnd
+            )
+
+        case .verticalPress:
+            let (vz, dz) = Self.leakyIntegrateVelocityAndDisplacement(kin.verticalAccel, sampleRateHz: sampleRateHz)
+            let primary = countClosedLoopPhysical(
+                signal: dz,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.08,
+                minAbsoluteAmplitude: 0.10 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.36 * promScale)),
+                minExtremaSeconds: 0.32,
+                minCycleSeconds: max(minCycle, 0.70),
+                maxCycleSeconds: maxCycle,
+                auxVelocity: vz,
+                minAuxVelocity: 0.18 * scaleV,
+                maxCrestFactor: 3.8,
+                anchorEnd: anchorEnd
+            )
+            if primary.reps > 0 { return primary }
+            let (uPca, _) = Self.projectDominantPCA(kin.userAccel)
+            let (vp, dp) = Self.leakyIntegrateVelocityAndDisplacement(uPca, sampleRateHz: sampleRateHz)
+            return countClosedLoopPhysical(
+                signal: dp,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.08,
+                minAbsoluteAmplitude: 0.10 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.38 * promScale)),
+                minExtremaSeconds: 0.32,
+                minCycleSeconds: max(minCycle, 0.70),
+                maxCycleSeconds: maxCycle,
+                auxVelocity: vp,
+                minAuxVelocity: 0.18 * scaleV,
+                maxCrestFactor: 3.8,
+                anchorEnd: anchorEnd
+            )
+
+        case .horizontalPress:
+            let (vz, dz) = Self.leakyIntegrateVelocityAndDisplacement(kin.verticalAccel, sampleRateHz: sampleRateHz)
+            let primary = countClosedLoopPhysical(
+                signal: dz,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.08,
+                minAbsoluteAmplitude: 0.09 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.36 * promScale)),
+                minExtremaSeconds: 0.32,
+                minCycleSeconds: max(minCycle, 0.70),
+                maxCycleSeconds: maxCycle,
+                auxVelocity: vz,
+                minAuxVelocity: 0.17 * scaleV,
+                maxCrestFactor: 3.8,
+                anchorEnd: anchorEnd
+            )
+            if primary.reps > 0 { return primary }
+            let (uPca, _) = Self.projectDominantPCA(kin.userAccel)
+            let (vp, dp) = Self.leakyIntegrateVelocityAndDisplacement(uPca, sampleRateHz: sampleRateHz)
+            return countClosedLoopPhysical(
+                signal: dp,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.08,
+                minAbsoluteAmplitude: 0.095 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.38 * promScale)),
+                minExtremaSeconds: 0.32,
+                minCycleSeconds: max(minCycle, 0.70),
+                maxCycleSeconds: maxCycle,
+                auxVelocity: vp,
+                minAuxVelocity: 0.17 * scaleV,
+                maxCrestFactor: 3.8,
+                anchorEnd: anchorEnd
+            )
+
+        case .pullRow:
+            let (uPca, _) = Self.projectDominantPCA(kin.userAccel)
+            let (vp, dp) = Self.leakyIntegrateVelocityAndDisplacement(uPca, sampleRateHz: sampleRateHz)
+            let (vz, dz) = Self.leakyIntegrateVelocityAndDisplacement(kin.verticalAccel, sampleRateHz: sampleRateHz)
+            let linearRes = countClosedLoopPhysical(
+                signal: dp,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.09,
+                minAbsoluteAmplitude: 0.095 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.35 * promScale)),
+                minExtremaSeconds: 0.28,
+                minCycleSeconds: max(minCycle, 0.65),
+                maxCycleSeconds: maxCycle,
+                auxVelocity: vp,
+                minAuxVelocity: 0.17 * scaleV,
+                maxCrestFactor: 3.8,
+                anchorEnd: anchorEnd
+            )
+            let verticalRes = countClosedLoopPhysical(
+                signal: dz,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.09,
+                minAbsoluteAmplitude: 0.095 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.35 * promScale)),
+                minExtremaSeconds: 0.28,
+                minCycleSeconds: max(minCycle, 0.65),
+                maxCycleSeconds: maxCycle,
+                auxVelocity: vz,
+                minAuxVelocity: 0.17 * scaleV,
+                maxCrestFactor: 3.8,
+                anchorEnd: anchorEnd
+            )
+            let tiltRes = countClosedLoopPhysical(
+                signal: kin.forearmTiltDeg,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.10,
+                minAbsoluteAmplitude: 28.0 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.37 * promScale)),
+                minExtremaSeconds: 0.28,
+                minCycleSeconds: max(minCycle, 0.65),
+                maxCycleSeconds: maxCycle,
+                auxVelocity: nil,
+                minAuxVelocity: 0,
+                maxCrestFactor: 99,
+                anchorEnd: anchorEnd
+            )
+            let candidates = [linearRes, verticalRes, tiltRes]
+            let validCandidates = candidates.filter { $0.reps >= 2 }
+            if let best = validCandidates.max(by: { lhs, rhs in
+                let sl = lhs.confidence * (0.90 + 0.02 * min(Double(lhs.reps), 15.0))
+                let sr = rhs.confidence * (0.90 + 0.02 * min(Double(rhs.reps), 15.0))
+                return sl < sr
+            }) {
+                return best
+            }
+            return linearRes.reps >= verticalRes.reps ? linearRes : verticalRes
+
+        case .lowerCompound:
+            let (vz, dz) = Self.leakyIntegrateVelocityAndDisplacement(kin.verticalAccel, sampleRateHz: sampleRateHz)
+            let primary = countClosedLoopPhysical(
+                signal: dz,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.09,
+                minAbsoluteAmplitude: 0.10 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.34 * promScale)),
+                minExtremaSeconds: 0.32,
+                minCycleSeconds: max(minCycle, 0.75),
+                maxCycleSeconds: max(7.0, maxCycle),
+                auxVelocity: vz,
+                minAuxVelocity: 0.17 * scaleV,
+                maxCrestFactor: 3.8,
+                anchorEnd: anchorEnd
+            )
+            if primary.reps > 0 { return primary }
+            let (uPca, _) = Self.projectDominantPCA(kin.userAccel)
+            let (vp, dp) = Self.leakyIntegrateVelocityAndDisplacement(uPca, sampleRateHz: sampleRateHz)
+            return countClosedLoopPhysical(
+                signal: dp,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.09,
+                minAbsoluteAmplitude: 0.10 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.35 * promScale)),
+                minExtremaSeconds: 0.32,
+                minCycleSeconds: max(minCycle, 0.75),
+                maxCycleSeconds: max(7.0, maxCycle),
+                auxVelocity: vp,
+                minAuxVelocity: 0.17 * scaleV,
+                maxCrestFactor: 3.8,
+                anchorEnd: anchorEnd
+            )
+
+        case .genericLinear:
+            let (uPca, _) = Self.projectDominantPCA(kin.userAccel)
+            let (vp, dp) = Self.leakyIntegrateVelocityAndDisplacement(uPca, sampleRateHz: sampleRateHz)
+            let primary = countClosedLoopPhysical(
+                signal: dp,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: parameters.smoothingSeconds,
+                minAbsoluteAmplitude: 0.09 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, max(0.36, baseProm))),
+                minExtremaSeconds: parameters.minExtremaSeconds,
+                minCycleSeconds: minCycle,
+                maxCycleSeconds: maxCycle,
+                auxVelocity: vp,
+                minAuxVelocity: 0.17 * scaleV,
+                maxCrestFactor: 4.0,
+                anchorEnd: anchorEnd
+            )
+            if primary.reps > 0 { return primary }
+            return countClosedLoopPhysical(
+                signal: kin.forearmTiltDeg,
+                samples: samples,
+                sampleRateHz: sampleRateHz,
+                smoothingSeconds: 0.10,
+                minAbsoluteAmplitude: 28.0 * scaleS,
+                prominenceRatio: min(0.62, max(0.22, 0.38 * promScale)),
+                minExtremaSeconds: 0.30,
+                minCycleSeconds: minCycle,
+                maxCycleSeconds: maxCycle,
+                auxVelocity: nil,
+                minAuxVelocity: 0,
+                maxCrestFactor: 99,
+                anchorEnd: anchorEnd
+            )
         }
-        let hasWorldVertical = hasVerticalCount >= (n * 3) / 4
+    }
 
-        // 2. 分别提取世界系线性加速度主轴与角速度主轴（避免旋转动作中 1g 重力分量与 90° 相位差互相抵消）
-        let (projAs, _) = Self.projectDominantPCA(linVecs)
-        let (projGsRaw, gyroTrace) = Self.projectDominantPCA(gyroVecs)
-        let projGs = projGsRaw.map { $0 * 0.30 }
+    /// 实时开组物理行程门控：在进入 activeSet 之前先验证最近 2~4 秒手腕是否真正走出了该动作所需的物理角度或空间位移，
+    /// 直接拦截轻微晃手、手腕颤动、敲击与看表抬腕。
+    func hasMeaningfulPhysicalStroke(
+        samples: [BojiSenseMotionSample],
+        sampleRateHz: Double = 50.0
+    ) -> Bool {
+        guard samples.count >= max(45, Int(sampleRateHz * 1.2)) else { return false }
+        let kin = Self.extractKinematics(samples: samples, sampleRateHz: sampleRateHz)
+        let arch = kinematicContext?.archetype ?? .genericLinear
+        let scaleS = kinematicContext?.strokeFloorScale ?? 1.0
+        let scaleV = kinematicContext?.velocityFloorScale ?? 1.0
 
-        var normA2 = 0.0
-        var normG2 = 0.0
-        var dotAG = 0.0
-        for i in 0..<n {
-            let a = projAs[i]
-            let g = projGs[i]
-            normA2 += a * a
-            normG2 += g * g
-            dotAG += a * g
-        }
-        let normA = sqrt(normA2)
-        let normG = sqrt(normG2)
-        let corrAG = (normA > 1e-5 && normG > 1e-5 && gyroTrace > 0.06) ? (dotAG / (normA * normG)) : 0.0
-
-        // 3. BOJI Q1.0 相位感知多通道择优：综合比较世界系主轴、角速度主轴与真实竖直通道（垂直推拉类 SNR 显著更高）。
-        let raw1D: [Double]
-        if abs(corrAG) >= 0.45, normA > 1e-5, normG > 1e-5 {
-            let sign = corrAG >= 0 ? 1.0 : -1.0
-            var fused = [Double](repeating: 0, count: n)
-            for i in 0..<n {
-                fused[i] = projAs[i] + sign * projGs[i] * 0.45
-            }
-            if hasWorldVertical {
-                let step = sampleRateHz >= 40 ? 2 : 1
-                let effRate = sampleRateHz / Double(step)
-                let decF = stride(from: 0, to: n, by: step).map { fused[$0] }
-                let decV = stride(from: 0, to: n, by: step).map { verticalSeries[$0] }
-                let (rf, rmsF) = Self.bestSignedAutocorrelation(decF, sampleRateHz: effRate)
-                let (rv, rmsV) = Self.bestSignedAutocorrelation(decV, sampleRateHz: effRate)
-                let preferVertical = (personalTemplate?.verticalDominance ?? 0) >= 0.58
-                let boost = preferVertical ? 1.08 : 1.0
-                if rv * min(1.0, rmsV / 0.08) * boost > rf * min(1.0, rmsF / 0.08) * 1.06 && rmsV >= 0.045 {
-                    raw1D = verticalSeries
-                } else {
-                    raw1D = fused
-                }
-            } else {
-                raw1D = fused
-            }
-        } else if gyroTrace > 0.06 || hasWorldVertical {
-            let step = sampleRateHz >= 40 ? 2 : 1
-            let effRate = sampleRateHz / Double(step)
-            let decA = stride(from: 0, to: n, by: step).map { projAs[$0] }
-            let decG = stride(from: 0, to: n, by: step).map { projGs[$0] }
-            let (ra, rmsA) = Self.bestSignedAutocorrelation(decA, sampleRateHz: effRate)
-            let (rg, rmsG) = Self.bestSignedAutocorrelation(decG, sampleRateHz: effRate)
-            var bestChannel = projAs
-            var bestScore = ra * min(1.0, rmsA / 0.08)
-            let scoreG = rg * min(1.0, rmsG / 0.08)
-            if gyroTrace > 0.06 && scoreG > bestScore * 1.05 && rmsG >= 0.045 {
-                bestChannel = projGs
-                bestScore = scoreG
-            }
-            if hasWorldVertical {
-                let decV = stride(from: 0, to: n, by: step).map { verticalSeries[$0] }
-                let (rv, rmsV) = Self.bestSignedAutocorrelation(decV, sampleRateHz: effRate)
-                let vBoost = (personalTemplate?.verticalDominance ?? 0) >= 0.58 ? 1.08 : 1.0
-                let scoreV = rv * min(1.0, rmsV / 0.08) * vBoost
-                if scoreV > bestScore * 1.04 && rmsV >= 0.045 {
-                    bestChannel = verticalSeries
-                }
-            }
-            raw1D = bestChannel
-        } else {
-            raw1D = projAs
+        func signalSpan(_ s: [Double], smoothSec: Double) -> Double {
+            let sm = Self.doublePassMovingAverage(s, radius: max(2, Int(sampleRateHz * smoothSec)))
+            let sorted = sm.sorted()
+            return Self.percentile(sorted, 0.95) - Self.percentile(sorted, 0.05)
         }
 
-        // 4. 双通零相位 O(N) 移动平滑滤波（近似二阶低通，无相位滞后、平滑去毛刺）
-        let filterRadius = max(2, Int(sampleRateHz * parameters.smoothingSeconds))
-        let smoothed = Self.doublePassMovingAverage(raw1D, radius: filterRadius)
+        func linearStrokeOK(_ accelG: [Double], minDisp: Double, minVel: Double) -> Bool {
+            let (v, d) = Self.leakyIntegrateVelocityAndDisplacement(accelG, sampleRateHz: sampleRateHz)
+            let dSpan = signalSpan(d, smoothSec: 0.08)
+            guard dSpan >= minDisp else { return false }
+            let vSm = Self.doublePassMovingAverage(v, radius: max(2, Int(sampleRateHz * 0.06)))
+            let sortedVAbs = vSm.map(abs).sorted()
+            let vP92 = Self.percentile(sortedVAbs, 0.92)
+            guard vP92 >= minVel else { return false }
+            let vRMS = sqrt(vSm.reduce(0.0) { $0 + $1 * $1 } / Double(vSm.count)) + 1e-6
+            let vP98 = Self.percentile(sortedVAbs, 0.98)
+            return (vP98 / vRMS) <= 4.2
+        }
 
-        // 5. 动态分位数与幅度门限计算（下限 0.08 兼顾平滑绳索/器械低加速度动作）
+        switch arch {
+        case .curlArc, .armRaise:
+            let tiltSpan = signalSpan(kin.forearmTiltDeg, smoothSec: 0.10)
+            if tiltSpan >= 24.0 * scaleS { return true }
+            let gyroSpan = signalSpan(kin.gyroAngleDeg, smoothSec: 0.10)
+            return gyroSpan >= 24.0 * scaleS
+
+        case .extensionArc:
+            let tiltSpan = signalSpan(kin.forearmTiltDeg, smoothSec: 0.09)
+            if tiltSpan >= 22.0 * scaleS { return true }
+            let gyroSpan = signalSpan(kin.gyroAngleDeg, smoothSec: 0.09)
+            return gyroSpan >= 22.0 * scaleS
+
+        case .plantedPress:
+            return signalSpan(kin.forearmTiltDeg, smoothSec: 0.10) >= 10.0 * scaleS
+
+        case .verticalPress, .horizontalPress, .lowerCompound:
+            let minD = (arch == .lowerCompound ? 0.085 : 0.075) * scaleS
+            let minV = 0.15 * scaleV
+            if linearStrokeOK(kin.verticalAccel, minDisp: minD, minVel: minV) { return true }
+            let (uPca, _) = Self.projectDominantPCA(kin.userAccel)
+            return linearStrokeOK(uPca, minDisp: minD, minVel: minV)
+
+        case .pullRow:
+            if linearStrokeOK(kin.verticalAccel, minDisp: 0.075 * scaleS, minVel: 0.15 * scaleV) { return true }
+            let (uPca, _) = Self.projectDominantPCA(kin.userAccel)
+            if linearStrokeOK(uPca, minDisp: 0.075 * scaleS, minVel: 0.15 * scaleV) { return true }
+            return signalSpan(kin.forearmTiltDeg, smoothSec: 0.10) >= 22.0 * scaleS
+
+        case .genericLinear:
+            let (uPca, _) = Self.projectDominantPCA(kin.userAccel)
+            if linearStrokeOK(uPca, minDisp: 0.075 * scaleS, minVel: 0.15 * scaleV) { return true }
+            return signalSpan(kin.forearmTiltDeg, smoothSec: 0.10) >= 24.0 * scaleS
+        }
+    }
+
+    // MARK: - 生物力学闭环峰值核心
+
+    private func countClosedLoopPhysical(
+        signal: [Double],
+        samples: [BojiSenseMotionSample],
+        sampleRateHz: Double,
+        smoothingSeconds: Double,
+        minAbsoluteAmplitude: Double,
+        prominenceRatio: Double,
+        minExtremaSeconds: Double,
+        minCycleSeconds: Double,
+        maxCycleSeconds: Double,
+        auxVelocity: [Double]?,
+        minAuxVelocity: Double,
+        maxCrestFactor: Double,
+        anchorEnd: Bool
+    ) -> BojiRepCountResult {
+        let n = signal.count
+        guard n == samples.count, n >= max(30, Int(sampleRateHz * 1.5)) else { return .zero }
+
+        let filterRadius = max(2, Int(sampleRateHz * smoothingSeconds))
+        let smoothed = Self.doublePassMovingAverage(signal, radius: filterRadius)
         let sorted = smoothed.sorted()
-        let p08 = sorted[Int(Double(n - 1) * 0.08)]
-        let p92 = sorted[Int(Double(n - 1) * 0.92)]
-        let span = max(0.08, p92 - p08)
-        let minProminence = span * parameters.prominenceRatio
+        let p08 = Self.percentile(sorted, 0.08)
+        let p92 = Self.percentile(sorted, 0.92)
+        let span = p92 - p08
+        // 绝对物理行程底线：幅值不足直接归零，彻底杜绝微颤缩放放大
+        guard span >= minAbsoluteAmplitude * 1.05 else {
+            return .zero
+        }
 
-        // 6. 极值点搜索 (Peak & Valley)
+        // 线性平动速度 + P98 尖峰因子门控：对单次出杠/放杆磕碰免疫，同时严格拦截孤立敲击与慢漂移
+        if let vel = auxVelocity, minAuxVelocity > 0, vel.count == n {
+            let vSm = Self.doublePassMovingAverage(vel, radius: max(2, Int(sampleRateHz * 0.06)))
+            let sortedVAbs = vSm.map(abs).sorted()
+            let vP92 = Self.percentile(sortedVAbs, 0.92)
+            guard vP92 >= minAuxVelocity else { return .zero }
+            let vRMS = sqrt(vSm.reduce(0.0) { $0 + $1 * $1 } / Double(n)) + 1e-6
+            let vP98 = Self.percentile(sortedVAbs, 0.98)
+            if (vP98 / vRMS) > maxCrestFactor {
+                return .zero
+            }
+        }
+
+        let minProminence = max(minAbsoluteAmplitude, span * prominenceRatio)
+
         struct Extremum {
             let index: Int
             let time: TimeInterval
@@ -231,7 +574,7 @@ final class BojiRepCounter: Sendable {
         }
 
         var extrema: [Extremum] = []
-        let minDistanceFrames = max(Int(sampleRateHz * 0.15), Int(sampleRateHz * parameters.minExtremaSeconds))
+        let minDistanceFrames = max(Int(sampleRateHz * 0.15), Int(sampleRateHz * minExtremaSeconds))
 
         for i in 1..<(n - 1) {
             let prev = smoothed[i - 1]
@@ -240,31 +583,33 @@ final class BojiRepCounter: Sendable {
 
             if curr > prev && curr >= next {
                 if extrema.isEmpty || (i - extrema.last!.index >= minDistanceFrames && !extrema.last!.isPeak) || (extrema.last!.isPeak && curr > extrema.last!.value) {
-                    if let last = extrema.last, last.isPeak {
-                        extrema.removeLast()
-                    }
+                    if let last = extrema.last, last.isPeak { extrema.removeLast() }
                     extrema.append(Extremum(index: i, time: samples[i].t, value: curr, isPeak: true))
                 }
             } else if curr < prev && curr <= next {
                 if extrema.isEmpty || (i - extrema.last!.index >= minDistanceFrames && extrema.last!.isPeak) || (!extrema.last!.isPeak && curr < extrema.last!.value) {
-                    if let last = extrema.last, !last.isPeak {
-                        extrema.removeLast()
-                    }
+                    if let last = extrema.last, !last.isPeak { extrema.removeLast() }
                     extrema.append(Extremum(index: i, time: samples[i].t, value: curr, isPeak: false))
                 }
             }
         }
 
-        // 起点基线锚定：从静止零位起势的第 1 次动作往往只有 2N 个内极值，补齐起点异极性锚点可消除结构性少算 1 次。
-        // 不锚定尾段，避免未做完的半次动作被多算。
-        if let first = extrema.first, first.index >= max(2, Int(sampleRateHz * 0.12)) {
+        // 起点基线锚定（消除第 1 次动作结构性漏算）
+        let edgeMinFrames = max(2, Int(sampleRateHz * 0.12))
+        if let first = extrema.first, first.index >= edgeMinFrames {
             let departure = first.isPeak ? (first.value - smoothed[0]) : (smoothed[0] - first.value)
             if departure >= minProminence * 0.65 {
                 extrema.insert(Extremum(index: 0, time: samples[0].t, value: smoothed[0], isPeak: !first.isPeak), at: 0)
             }
         }
+        // 整组结算时尾段回归锚定（消除最后 1 次回落停稳时的结构性漏算）
+        if anchorEnd, let last = extrema.last, (n - 1 - last.index) >= edgeMinFrames {
+            let ret = last.isPeak ? (last.value - smoothed[n - 1]) : (smoothed[n - 1] - last.value)
+            if ret >= minProminence * 0.65 {
+                extrema.append(Extremum(index: n - 1, time: samples[n - 1].t, value: smoothed[n - 1], isPeak: !last.isPeak))
+            }
+        }
 
-        // 7. 闭环周期匹配与极性锁定（首个有效周期确定波谷-波峰-波谷或波峰-波谷-波峰方向，防止中途翻极性漏次/多计）
         var validReps = 0
         var repTimestamps: [TimeInterval] = []
         var cycleDurations: [TimeInterval] = []
@@ -291,7 +636,22 @@ final class BojiRepCounter: Sendable {
                     let amplitude = abs(e2.value - (e1.value + e3.value) * 0.5)
                     let cycleDuration = e3.time - e1.time
 
-                    if amplitude >= minProminence && cycleDuration >= parameters.minCycleSeconds && cycleDuration <= parameters.maxCycleSeconds {
+                    // 双向速度校验：真正的一次动作必须同时有向心（正向）与离心（反向）有效速度
+                    var cycleVelOK = true
+                    if let vel = auxVelocity, minAuxVelocity > 0, e3.index < vel.count, e3.index - e1.index > 2 {
+                        var posMax = 0.0
+                        var negMax = 0.0
+                        for k in e1.index...e3.index {
+                            let vk = vel[k]
+                            if vk > posMax { posMax = vk }
+                            if -vk > negMax { negMax = -vk }
+                        }
+                        if min(posMax, negMax) < minAuxVelocity * 0.55 || max(posMax, negMax) < minAuxVelocity {
+                            cycleVelOK = false
+                        }
+                    }
+
+                    if cycleVelOK && amplitude >= minProminence && cycleDuration >= minCycleSeconds && cycleDuration <= maxCycleSeconds {
                         if lockedPeakCycle == nil { lockedPeakCycle = isPeakCycle }
                         validReps += 1
                         repTimestamps.append(e2.time)
@@ -305,11 +665,9 @@ final class BojiRepCounter: Sendable {
             }
         }
 
-        guard validReps > 0 else {
-            return .zero
-        }
+        guard validReps > 0 else { return .zero }
 
-        // 8. 保守剔除首个小幅出杠/起手准备动作（仅当时长偏短且幅度偏小时剔除，避免误删大重量首下爆发力）
+        // 保守剔除首个小幅出杠/起手准备动作
         if validReps > 1 && repTimestamps.count >= 2 {
             let firstDur = cycleDurations.first ?? 0
             let firstAmp = cycleAmplitudes.first ?? 0
@@ -323,7 +681,7 @@ final class BojiRepCounter: Sendable {
             }
         }
 
-        // 9. 计算节奏均匀度与疲劳宽容置信度
+        // 计算节奏均匀度与疲劳宽容置信度
         let avgTempo = cycleDurations.isEmpty ? nil : (cycleDurations.reduce(0, +) / Double(cycleDurations.count))
         var cv = 0.0
         if let avg = avgTempo, avg > 0, cycleDurations.count >= 2 {
@@ -346,10 +704,10 @@ final class BojiRepCounter: Sendable {
         }
 
         let globalRegularity = max(0.0, min(1.0, 1.0 - cv / 0.70))
-        let regularityScore = adjacentRegularity * 0.65 + globalRegularity * 0.35
+        let regularityScore = cycleDurations.count >= 2 ? (adjacentRegularity * 0.65 + globalRegularity * 0.35) : 0.55
         let volumeConfidence = min(1.0, Double(validReps) / 3.0)
 
-        // 10. BOJI Q1.0 个人发力指纹模板互相关加权（匹配度高则提升置信度，明显偏移则适度收紧）
+        // BOJI Q1.0 个人发力指纹模板互相关加权
         var templateBoost = 0.0
         var templateApplied = false
         if let tpl = personalTemplate, tpl.waveformSignature.count >= 16, validReps >= 2 {
@@ -363,7 +721,7 @@ final class BojiRepCounter: Sendable {
             }
         }
 
-        // 11. BOJI Q1.0 VBT 末段掉速分析：比较前 60% 最快半数基准与最后 2 次平均耗时。
+        // BOJI Q1.0 VBT 末段掉速分析
         let roundedDurations = cycleDurations.map { (round($0 * 100) / 100) }
         let velocityLoss: Double? = {
             guard cycleDurations.count >= 4 else { return nil }
@@ -390,6 +748,171 @@ final class BojiRepCounter: Sendable {
             consistencyScore: (regularityScore * 100).rounded() / 100,
             usedPersonalTemplate: templateApplied
         )
+    }
+
+    // MARK: - 生物力学信号提取内核（重力倾角 + 世界系速度/位移带通双积分）
+
+    static func extractKinematics(samples: [BojiSenseMotionSample], sampleRateHz: Double) -> ExtractedKinematics {
+        let n = samples.count
+        guard n > 0 else {
+            return ExtractedKinematics(gravityUnit: [], userAccel: [], verticalAccel: [], forearmTiltDeg: [], gyroAngleDeg: [])
+        }
+        let dt = 1.0 / max(1.0, sampleRateHz)
+
+        var nativeCount = 0
+        for s in samples {
+            if s.gravityVector != nil && (s.ux != nil || s.wx != nil) {
+                nativeCount += 1
+            }
+        }
+
+        var gSeries: [(Double, Double, Double)] = []
+        var uSeries: [(Double, Double, Double)] = []
+        var wzSeries: [Double] = []
+        gSeries.reserveCapacity(n)
+        uSeries.reserveCapacity(n)
+        wzSeries.reserveCapacity(n)
+
+        if nativeCount >= (n * 3) / 4 {
+            // Apple Watch 真机路径：直接采用硬件卡尔曼融合重力向量与世界系线性加速度
+            var lastG = (0.0, -1.0, 0.0)
+            for s in samples {
+                let g = s.gravityVector ?? lastG
+                lastG = g
+                gSeries.append(g)
+                let w = s.worldLinearAccelVector
+                uSeries.append(w)
+                wzSeries.append(s.verticalAccel ?? -(w.0 * g.0 + w.1 * g.1 + w.2 * g.2))
+            }
+        } else {
+            // 原始 6 轴回退路径（单元测试 / 旧版缓存 / 公开数据集）：50Hz 陀螺-加计互补滤波估计重力与世界竖直加速度
+            let initCount = min(10, n)
+            var gx = 0.0, gy = 0.0, gz = 0.0
+            for i in 0..<initCount {
+                gx += samples[i].ax; gy += samples[i].ay; gz += samples[i].az
+            }
+            gx /= Double(initCount); gy /= Double(initCount); gz /= Double(initCount)
+            let g0n = sqrt(gx * gx + gy * gy + gz * gz)
+            if g0n > 0.2 {
+                gx /= g0n; gy /= g0n; gz /= g0n
+            } else {
+                gx = 0.0; gy = -1.0; gz = 0.0
+            }
+
+            let alpha = 0.96
+            var accMags = [Double](repeating: 0, count: n)
+            for i in 0..<n {
+                let s = samples[i]
+                let wx = s.gx * dt, wy = s.gy * dt, wz = s.gz * dt
+                let rx = gx - (wy * gz - wz * gy)
+                let ry = gy - (wz * gx - wx * gz)
+                let rz = gz - (wx * gy - wy * gx)
+                let aNorm = sqrt(s.ax * s.ax + s.ay * s.ay + s.az * s.az)
+                accMags[i] = aNorm
+                let nx: Double, ny: Double, nz: Double
+                if aNorm >= 0.65 && aNorm <= 1.45 {
+                    let axn = s.ax / aNorm, ayn = s.ay / aNorm, azn = s.az / aNorm
+                    nx = alpha * rx + (1.0 - alpha) * axn
+                    ny = alpha * ry + (1.0 - alpha) * ayn
+                    nz = alpha * rz + (1.0 - alpha) * azn
+                } else {
+                    nx = rx; ny = ry; nz = rz
+                }
+                let nn = sqrt(nx * nx + ny * ny + nz * nz)
+                if nn > 1e-6 {
+                    gx = nx / nn; gy = ny / nn; gz = nz / nn
+                }
+                gSeries.append((gx, gy, gz))
+            }
+
+            let sortedMags = accMags.sorted()
+            let gScale = max(0.85, min(1.15, Self.percentile(sortedMags, 0.50)))
+            for i in 0..<n {
+                let s = samples[i]
+                let g = gSeries[i]
+                let ux = s.ax - g.0 * gScale
+                let uy = s.ay - g.1 * gScale
+                let uz = s.az - g.2 * gScale
+                uSeries.append((ux, uy, uz))
+                wzSeries.append(ux * g.0 + uy * g.1 + uz * g.2)
+            }
+        }
+
+        // 前臂重力倾角（度）：重力单位向量在主运动平面上的弧度展开
+        let (gp, _) = Self.projectDominantPCA(gSeries)
+        let radToDeg = 180.0 / Double.pi
+        var tiltDeg = [Double](repeating: 0, count: n)
+        for i in 0..<n {
+            tiltDeg[i] = asin(max(-1.0, min(1.0, gp[i]))) * radToDeg
+        }
+
+        // 陀螺仪泄漏积分角度（度）：用于水平面弧线动作的兜底通道
+        var gyroVecs: [(Double, Double, Double)] = []
+        gyroVecs.reserveCapacity(n)
+        for s in samples { gyroVecs.append((s.gx, s.gy, s.gz)) }
+        let (gyrPca, _) = Self.projectDominantPCA(gyroVecs)
+        var angRaw = [Double](repeating: 0, count: n)
+        let decayA = exp(-dt / 1.6)
+        for i in 1..<n {
+            angRaw[i] = decayA * angRaw[i - 1] + 0.5 * (gyrPca[i] + gyrPca[i - 1]) * dt * radToDeg
+        }
+        let angTrend = Self.doublePassMovingAverage(angRaw, radius: max(2, Int(sampleRateHz * 1.5)))
+        var gyroAngleDeg = [Double](repeating: 0, count: n)
+        for i in 0..<n { gyroAngleDeg[i] = angRaw[i] - angTrend[i] }
+
+        return ExtractedKinematics(
+            gravityUnit: gSeries,
+            userAccel: uSeries,
+            verticalAccel: wzSeries,
+            forearmTiltDeg: tiltDeg,
+            gyroAngleDeg: gyroAngleDeg
+        )
+    }
+
+    /// 线性加速度（单位 g）→ 泄漏带通积分速度 v（m/s）→ 空间位移 d（米）。
+    /// 高频晃手在二次积分下按 1/ω² 自然衰减超过 40 倍，真实力量推拉完整保留。
+    static func leakyIntegrateVelocityAndDisplacement(
+        _ accelG: [Double],
+        sampleRateHz: Double,
+        hpTau: Double = 1.5
+    ) -> (velocity: [Double], displacement: [Double]) {
+        let n = accelG.count
+        guard n >= 4, sampleRateHz > 0 else {
+            return ([Double](repeating: 0, count: n), [Double](repeating: 0, count: n))
+        }
+        let dt = 1.0 / sampleRateHz
+        let meanA = accelG.reduce(0.0, +) / Double(n)
+        var aMS2 = [Double](repeating: 0, count: n)
+        for i in 0..<n { aMS2[i] = (accelG[i] - meanA) * 9.80665 }
+
+        let decay = exp(-dt / hpTau)
+        var vRaw = [Double](repeating: 0, count: n)
+        for i in 1..<n {
+            vRaw[i] = decay * vRaw[i - 1] + 0.5 * (aMS2[i] + aMS2[i - 1]) * dt
+        }
+        let trendRadius = max(2, Int(sampleRateHz * 1.5))
+        let vTrend = Self.doublePassMovingAverage(vRaw, radius: trendRadius)
+        var v = [Double](repeating: 0, count: n)
+        for i in 0..<n { v[i] = vRaw[i] - vTrend[i] }
+
+        var dRaw = [Double](repeating: 0, count: n)
+        for i in 1..<n {
+            dRaw[i] = decay * dRaw[i - 1] + 0.5 * (v[i] + v[i - 1]) * dt
+        }
+        let dTrend = Self.doublePassMovingAverage(dRaw, radius: trendRadius)
+        var d = [Double](repeating: 0, count: n)
+        for i in 0..<n { d[i] = dRaw[i] - dTrend[i] }
+        return (v, d)
+    }
+
+    static func percentile(_ sorted: [Double], _ q: Double) -> Double {
+        guard !sorted.isEmpty else { return 0 }
+        let clamped = max(0.0, min(1.0, q))
+        let pos = clamped * Double(sorted.count - 1)
+        let lo = Int(pos.rounded(.down))
+        let hi = min(sorted.count - 1, lo + 1)
+        let frac = pos - Double(lo)
+        return sorted[lo] + (sorted[hi] - sorted[lo]) * frac
     }
 
     // MARK: - 公共数学内核（同步供 WatchSetMotionDetector 复用）

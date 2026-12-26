@@ -15,6 +15,16 @@ struct BojiAppleWatchPage196: View {
     private var watchReady: Bool { BojiSenseStatusKit.watchUsable(watchSync) }
     private var needsWatchInstall: Bool { !watchSync.isPaired || !watchSync.isWatchAppInstalled }
     private var needsHealth: Bool { !health.enabled }
+    private var hasSetupFollowUp: Bool { needsWatchInstall || needsHealth }
+    private var showDebugRow: Bool {
+        #if DEBUG || BOJI_TESTFLIGHT
+        true
+        #else
+        false
+        #endif
+    }
+    private var hasRowsAfterConsent: Bool { quality.uploadConsent || showDebugRow }
+    private var hasUploadNote: Bool { quality.lastUploadNote != nil }
 
     private var q1Templates: [BojiQ1PersonalTemplate] {
         _ = quality.q1TemplateRevision
@@ -30,7 +40,6 @@ struct BojiAppleWatchPage196: View {
         List {
             // MARK: 1. 连接状态与待办引导
             Section {
-                let hasFollowUp = needsWatchInstall || needsHealth
                 AppListRow(
                     symbol: "applewatch",
                     title: "Apple Watch",
@@ -40,7 +49,7 @@ struct BojiAppleWatchPage196: View {
                     BojiWatchStatusDot()
                 }
                 .clubSettingsRowChrome()
-                .modifier(ConditionalSettingsRowDivider(shows: hasFollowUp))
+                .modifier(ConditionalSettingsRowDivider(shows: hasSetupFollowUp))
 
                 if needsWatchInstall {
                     Button {
@@ -184,15 +193,6 @@ struct BojiAppleWatchPage196: View {
                 }
                 .clubSettingsRowDivider()
 
-                let showDebugRow: Bool = {
-                    #if DEBUG || BOJI_TESTFLIGHT
-                    return true
-                    #else
-                    return false
-                    #endif
-                }()
-                let hasRowsAfterConsent = quality.uploadConsent || showDebugRow
-
                 watchToggleRow(
                     symbol: "hand.raised",
                     title: "帮助改进手表识别",
@@ -205,7 +205,6 @@ struct BojiAppleWatchPage196: View {
                 .modifier(ConditionalSettingsRowDivider(shows: hasRowsAfterConsent))
 
                 if quality.uploadConsent {
-                    let hasUploadNote = quality.lastUploadNote != nil
                     watchToggleRow(
                         symbol: "waveform",
                         title: "附带 6 秒手腕动作数据",

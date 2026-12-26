@@ -12,6 +12,10 @@ struct BojiAirPodsSettingsView: View {
         airpods.authorizationDenied || airpods.linkState == .unauthorized
     }
 
+    private var gestureFeedbackText: String? {
+        airpods.lastGestureStatus ?? selfTestFeedback
+    }
+
     private var connectionSubtitle: String? {
         if airpods.isStreamingHeadMotion { return nil }
         if airpods.hasConfirmedNonMotionHeadphone { return "当前耳机不支持头部追踪" }
@@ -61,7 +65,6 @@ struct BojiAirPodsSettingsView: View {
 
             // MARK: 力量训练（点头确认记组 + 一键自检）
             Section {
-                let statusText = airpods.lastGestureStatus ?? selfTestFeedback
                 airpodsToggleRow(
                     symbol: "airpodspro",
                     title: "点头确认记组",
@@ -74,7 +77,7 @@ struct BojiAirPodsSettingsView: View {
                     BojiSenseSetConfirmationBanner(airpods: airpods)
                         .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
                         .listRowBackground(BojiColor.cardSurface)
-                        .modifier(ConditionalSettingsRowDivider(shows: statusText != nil))
+                        .modifier(ConditionalSettingsRowDivider(shows: gestureFeedbackText != nil))
                 } else {
                     Button {
                         BojiHaptics.medium()
@@ -106,10 +109,10 @@ struct BojiAirPodsSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     .clubSettingsRowChrome()
-                    .modifier(ConditionalSettingsRowDivider(shows: statusText != nil))
+                    .modifier(ConditionalSettingsRowDivider(shows: gestureFeedbackText != nil))
                 }
 
-                if let status = statusText {
+                if let status = gestureFeedbackText {
                     HStack(spacing: ListMetrics.iconTitleSpacing) {
                         Image(systemName: "waveform")
                             .font(.system(size: ListMetrics.iconSize, weight: .medium))

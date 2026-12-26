@@ -365,6 +365,167 @@ final class BojiSenseTests: XCTestCase {
         XCTAssertEqual(result.reps, 10)
     }
 
+    func testKinematicArchetypeInferenceCoversAllStrengthPatterns() {
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "哑铃弯举", muscle: "二头", expectedFamily: .armIsolation), .curlArc)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "哑铃侧平举", muscle: "肩", expectedFamily: .armIsolation), .armRaise)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "绳索三头下压", muscle: "三头", expectedFamily: .armIsolation), .extensionArc)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "哑铃推肩", muscle: "肩", expectedFamily: .pushPress), .verticalPress)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "平板杠铃卧推", muscle: "胸", expectedFamily: .pushPress), .horizontalPress)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "俯卧撑", muscle: "胸", expectedFamily: .pushPress), .plantedPress)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "高位下拉", muscle: "背", expectedFamily: .verticalPull), .pullRow)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "坐姿划船", muscle: "背", expectedFamily: .horizontalPull), .pullRow)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "杠铃深蹲", muscle: "腿", expectedFamily: .lowerHold), .lowerCompound)
+        // 动作库全量审计边界回归用例
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "高双杠宽距臂屈伸", muscle: "胸", expectedFamily: .pushPress), .plantedPress)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "凳上臂屈伸（双腿抬高）", muscle: "手臂", expectedFamily: .armIsolation), .plantedPress)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "倒立撑", muscle: "手臂", expectedFamily: .pushPress), .plantedPress)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "固定器械坐姿小腿推举", muscle: "小腿", expectedFamily: .lowerHold), .lowerCompound)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "负重窄握引体向上（臂屈伸架）", muscle: "背", expectedFamily: .verticalPull), .pullRow)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "拉力器绳索上斜卧推式划船", muscle: "背", expectedFamily: .horizontalPull), .pullRow)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "蝴蝶机夹胸", muscle: "胸", expectedFamily: .armIsolation), .armRaise)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "中位绳索夹胸", muscle: "胸", expectedFamily: .armIsolation), .armRaise)
+        XCTAssertEqual(BojiKinematicArchetype.infer(exerciseName: "杠铃片夹胸推", muscle: "胸", expectedFamily: .pushPress), .horizontalPress)
+
+        let heavyBench = BojiExerciseKinematicContext.infer(
+            exerciseName: "平板杠铃卧推",
+            muscle: "胸",
+            targetWeightKg: 80,
+            targetReps: 5,
+            expectedFamily: .pushPress
+        )
+        XCTAssertTrue(heavyBench.isHeavyStrengthLoad)
+        XCTAssertEqual(heavyBench.equipment, .barbell)
+        XCTAssertGreaterThanOrEqual(heavyBench.minCycleSeconds, 0.90)
+
+        let cableRow = BojiExerciseKinematicContext.infer(
+            exerciseName: "绳索坐姿划船",
+            muscle: "背",
+            targetWeightKg: 35,
+            targetReps: 12,
+            expectedFamily: .horizontalPull
+        )
+        XCTAssertEqual(cableRow.equipment, .cable)
+        XCTAssertLessThan(cableRow.strokeFloorScale, 1.0)
+    }
+
+    func testWristJitterAndTapsProduceZeroRepsAndNeverCompleteSet() {
+        let rate = 50.0
+        // 模拟高频手腕晃动 / 震动（4Hz 小幅抖动，无真实动作行程）
+        var jitter: [BojiSenseMotionSample] = []
+        for i in 0..<(50 * 8) {
+            let t = Double(i) / rate
+            let shake = sin(2.0 * .pi * 4.2 * t)
+            jitter.append(BojiSenseMotionSample(
+                t: t,
+                ax: 0.14 * shake,
+                ay: -1.0 + 0.12 * shake,
+                az: 0.08 * cos(2.0 * .pi * 3.8 * t),
+                gx: 0.55 * shake,
+                gy: 0.25 * shake,
+                gz: 0.18 * shake
+            ))
+        }
+        let contexts: [BojiExerciseKinematicContext] = [
+            .infer(exerciseName: "哑铃弯举", muscle: "二头", targetWeightKg: 10, targetReps: 12, expectedFamily: .armIsolation),
+            .infer(exerciseName: "哑铃推肩", muscle: "肩", targetWeightKg: 14, targetReps: 10, expectedFamily: .pushPress),
+            .infer(exerciseName: "杠铃卧推", muscle: "胸", targetWeightKg: 60, targetReps: 8, expectedFamily: .pushPress),
+            .infer(exerciseName: "坐姿划船", muscle: "背", targetWeightKg: 40, targetReps: 12, expectedFamily: .horizontalPull)
+        ]
+        for ctx in contexts {
+            let countRes = BojiRepCounter(kinematicContext: ctx).countReps(samples: jitter, sampleRateHz: rate)
+            XCTAssertEqual(countRes.reps, 0, "Wrist jitter must count 0 reps for \(ctx.exerciseName)")
+
+            let detector = WatchSetMotionDetector(
+                expectedFamily: ctx.expectedFamily,
+                sampleRateHz: rate,
+                minActiveSeconds: 3.0,
+                stopStillnessSeconds: 1.5,
+                kinematicContext: ctx
+            )
+            var completed = 0
+            for s in jitter {
+                let out = detector.ingest(s)
+                XCTAssertNil(out.liveDetectedReps, "Live reps must stay clean on jitter for \(ctx.exerciseName)")
+                if out.phase == .setCompleted { completed += 1 }
+            }
+            for i in 0..<150 {
+                let t = 8.0 + Double(i) / rate
+                let out = detector.ingest(BojiSenseMotionSample(t: t, ax: 0, ay: -1, az: 0, gx: 0, gy: 0, gz: 0))
+                if out.phase == .setCompleted { completed += 1 }
+            }
+            XCTAssertEqual(completed, 0, "Wrist jitter must never complete a set for \(ctx.exerciseName)")
+        }
+    }
+
+    func testLiveRepDisplayLocksInOnlyAfterTwoValidReps() {
+        let rate = 50.0
+        let ctx = BojiExerciseKinematicContext.infer(
+            exerciseName: "哑铃推肩",
+            muscle: "肩",
+            targetWeightKg: 15,
+            targetReps: 10,
+            expectedFamily: .pushPress
+        )
+        let detector = WatchSetMotionDetector(
+            expectedFamily: .pushPress,
+            sampleRateHz: rate,
+            minActiveSeconds: 3.0,
+            stopStillnessSeconds: 1.5,
+            kinematicContext: ctx
+        )
+        var maxLive = 0
+        var sawOneRepLive = false
+        for i in 0..<(50 * 8) {
+            let t = Double(i) / rate
+            let s = sin(2.0 * .pi * 0.65 * t)
+            let c = cos(2.0 * .pi * 0.65 * t)
+            let out = detector.ingest(BojiSenseMotionSample(
+                t: t,
+                ax: 0.25 * s,
+                ay: 0.85 * s - 1.0,
+                az: 0.20 * c,
+                gx: 1.0 * c,
+                gy: 0.30 * s,
+                gz: 0.25 * c
+            ))
+            if let live = out.liveDetectedReps {
+                if live == 1 { sawOneRepLive = true }
+                maxLive = max(maxLive, live)
+            }
+        }
+        XCTAssertFalse(sawOneRepLive, "Live rep display must stay clean until at least 2 valid reps are locked in")
+        XCTAssertGreaterThanOrEqual(maxLive, 2)
+    }
+
+    func testRepCounterSurvivesSingleUnrackSpikeWhileCountingSquat() {
+        let rate = 50.0
+        var samples: [BojiSenseMotionSample] = []
+        // 5 个标准深蹲周期（约 2.0s/次），但在第 0.4s 处注入一次真实的出杠瞬间冲击尖峰
+        for i in 0..<(50 * 11) {
+            let t = Double(i) / rate
+            let s = sin(2.0 * .pi * 0.5 * t)
+            let unrackBump = (i >= 18 && i <= 23) ? 2.6 : 0.0
+            samples.append(BojiSenseMotionSample(
+                t: t,
+                ax: 0.12 * s,
+                ay: -1.0 + 0.35 * s + unrackBump,
+                az: 0.10 * s,
+                gx: 0.25 * s,
+                gy: 0.15 * s,
+                gz: 0.10 * s
+            ))
+        }
+        let ctx = BojiExerciseKinematicContext.infer(
+            exerciseName: "史密斯深蹲",
+            muscle: "腿",
+            targetWeightKg: 80,
+            targetReps: 5,
+            expectedFamily: .lowerHold
+        )
+        let result = BojiRepCounter(kinematicContext: ctx).countReps(samples: samples, sampleRateHz: rate)
+        XCTAssertGreaterThanOrEqual(result.reps, 4, "Single unrack spike must not zero out a real squat set")
+    }
+
     func testCadenceEstimatorTracksSyntheticVerticalSignal() {
         let analyzer = RunningPostureAnalyzer(calibration: AirPodsCalibrationProfile(isCalibrated: true))
         var series: [(t: TimeInterval, v: Double)] = []

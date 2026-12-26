@@ -93,6 +93,7 @@ struct WatchSessionView: View {
                 if active {
                     cancelCountdown()
                     path.removeAll()
+                    manager.ensureSensorsRunningIfNeeded()
                 }
             }
             // 识别出一组 / 开始休息：自动回到主页，不用自己找。
@@ -109,12 +110,15 @@ struct WatchSessionView: View {
                 resetCrownField()
             }
             .bojiOnChange(of: scenePhase) { _, phase in
-                if phase == .active { manager.retryWorkoutSync() }
-                else if countdown != nil { cancelCountdown() }
+                if phase == .active {
+                    manager.retryWorkoutSync()
+                    manager.ensureSensorsRunningIfNeeded()
+                } else if countdown != nil { cancelCountdown() }
             }
             .task {
                 manager.requestTodayPlan()
                 manager.refreshLocalHealthOverview()
+                manager.ensureSensorsRunningIfNeeded()
             }
     }
 

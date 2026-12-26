@@ -1050,6 +1050,7 @@ struct WatchMotionDetectorOutput: Equatable, Sendable {
 final class WatchSetMotionDetector {
     let sampleRateHz: Double
     let expectedFamily: BojiMotionFamily
+    let kinematicContext: BojiExerciseKinematicContext
     let minActiveSeconds: TimeInterval
     let stopStillnessSeconds: TimeInterval
     /// 计划外动作：仅用周期+能量判组，不依赖分类器 family。
@@ -1073,9 +1074,11 @@ final class WatchSetMotionDetector {
     private var classifier: BojiMotionFamilyClassifier
     private let repCounter: BojiRepCounter
     private let personalTemplate: BojiQ1PersonalTemplate?
-    /// BUILD188 #10 + BOJI Q1.0：分段模型（有 Core ML 时优先 Core ML，否则启用 Q1.0 物理抗干扰门控）。
+    /// BUILD188 #10 + BOJI Q1.0 v2：8 类多分类 TinyHAR 端侧模型 + 物理抗干扰门控。
     private let segmenter: BojiSetSegmenter
     private var lastSegmentProbability: Double?
+    private var lastAssessment: BojiQ2ActivityAssessment?
+    private var lastPhysicalStrokeOK: Bool = false
 
     // 降低手表功耗：每 25 样本 (0.5 秒) 执行一次 CoreML 分类推理
     private var sampleCounter: Int = 0
@@ -1102,16 +1105,29 @@ final class WatchSetMotionDetector {
         classifier: BojiMotionFamilyClassifier = BojiMotionFamilyClassifier(),
         repCounterParameters: BojiRepCounterParameters = .standard,
         segmenter: BojiSetSegmenter? = nil,
-        personalTemplate: BojiQ1PersonalTemplate? = nil
+        personalTemplate: BojiQ1PersonalTemplate? = nil,
+        kinematicContext: BojiExerciseKinematicContext? = nil
     ) {
+        let resolvedContext = kinematicContext ?? BojiExerciseKinematicContext.infer(
+            exerciseName: "",
+            muscle: "",
+            targetWeightKg: 0,
+            targetReps: 0,
+            expectedFamily: expectedFamily
+        )
         self.expectedFamily = expectedFamily
+        self.kinematicContext = resolvedContext
         self.sampleRateHz = sampleRateHz
         self.minActiveSeconds = minActiveSeconds
         self.stopStillnessSeconds = stopStillnessSeconds
         self.genericFallbackEnabled = genericFallbackEnabled
         self.classifier = classifier
         self.personalTemplate = personalTemplate
-        self.repCounter = BojiRepCounter(parameters: repCounterParameters, personalTemplate: personalTemplate)
+        self.repCounter = BojiRepCounter(
+            parameters: repCounterParameters,
+            personalTemplate: personalTemplate,
+            kinematicContext: resolvedContext
+        )
         self.segmenter = segmenter ?? BojiSetSegmenter()
     }
 
@@ -1131,6 +1147,8 @@ final class WatchSetMotionDetector {
         cachedClassification = nil
         lastPeriodicScore = 0
         lastSegmentProbability = nil
+        lastAssessment = nil
+        lastPhysicalStrokeOK = false
         lastSampleT = nil
         activeMotionSeconds = 0
         lastMotionAt = nil
@@ -1167,7 +1185,7 @@ final class WatchSetMotionDetector {
         }
 
         sampleCounter += 1
-        // 每 0.5s (25 样本) 评估一次分类与双窗有符号自相关，兼顾快速开组与慢速离心
+        // 每 0.5s (25 样本) 评估一次 8 类 TinyHAR 推理、物理行程校验与双窗有符号自相关
         if sampleCounter % 25 == 0 || cachedClassification == nil {
             let classWindow = Array(ringBuffer.suffix(classificationWindow))
             cachedClassification = classifier.classify(
@@ -1181,66 +1199,77 @@ final class WatchSetMotionDetector {
             if ringBuffer.count >= 120 {
                 let shortWindow = Array(ringBuffer.suffix(min(ringBuffer.count, shortPeriodicityWindow)))
                 bestScore = max(bestScore, computePeriodicityScore(shortWindow))
+                lastPhysicalStrokeOK = repCounter.hasMeaningfulPhysicalStroke(samples: shortWindow, sampleRateHz: sampleRateHz)
+            } else {
+                lastPhysicalStrokeOK = repCounter.hasMeaningfulPhysicalStroke(samples: classWindow, sampleRateHz: sampleRateHz)
             }
             lastPeriodicScore = bestScore
-            lastSegmentProbability = segmenter.q1ActivityProbability(
+            let assessment = segmenter.q2ActivityAssessment(
                 classWindow,
-                expectedFamily: expectedFamily,
+                context: kinematicContext,
                 personalTemplate: personalTemplate
             )
+            lastAssessment = assessment
+            lastSegmentProbability = assessment?.activeProbability
         }
 
         let classification = cachedClassification ?? BojiMotionClassificationResult(family: expectedFamily, confidence: 0.5, usedCoreML: false)
         let periodicScore = lastPeriodicScore
         let recentEnergyActive = isRecentEnergyActive(seconds: 1.5)
-        /// 此刻还在动吗（0.5s 短窗）。用于判断一组什么时候结束。
-        // BUILD188 #10：有分段模型时，模型很确定「还在一组里」也算在动（慢速离心、顶端停顿不会被切成两组）。
+        /// 此刻还在动吗（0.5s 短窗）：仅在神经网络确认动作匹配且未被物理否决时辅助保持活跃。
         let segmentP = lastSegmentProbability
-        let motionNow = warmupMotionNow || (segmentP ?? 0) >= 0.8
+        let strongNeuralHold = (lastAssessment?.usedNeuralModel == true
+            && (lastAssessment?.activeProbability ?? 0) >= 0.80
+            && lastAssessment?.isArchetypeCompatible == true
+            && lastAssessment?.isHardVetoed != true)
+        let motionNow = warmupMotionNow || strongNeuralHold
 
         // 按帧累计运动时长：一组做了多久 = 累计「确实在动」的时间。
         if motionNow {
             if motionStartAt == nil {
-                // 回溯 0.5s 短能量窗起点，保留第一下发力的完整起势
                 motionStartAt = max(ringBuffer.first?.t ?? sample.t, sample.t - motionWindowSeconds)
             }
             activeMotionSeconds += dt
             lastMotionAt = sample.t
         }
 
-        // 计划内动作：周期过关就算「像在做这个动作」，不因为通用噪声分类器判静息就被一票否决。
-        // 分类器是通用干扰噪声模型，对真实力量动作经常给低置信甚至判成静息；
-        // 让它否决会让整组都检不出来（实测会导致慢节奏组完全不触发）。
         let familyActive: Bool = {
-            if expectedFamily != .nonExerciseRest, periodicScore >= 0.38 { return true }
+            if expectedFamily != .nonExerciseRest, periodicScore >= 0.42 { return true }
             if classification.family != .nonExerciseRest { return true }
-            // 通用识别：分类器判静息时，仍可用周期+能量认一组
-            return genericFallbackEnabled && periodicScore >= 0.42 && recentEnergyActive
+            return genericFallbackEnabled && periodicScore >= 0.44 && recentEnergyActive
         }()
-        // 开组：周期 + 近窗能量 + TinyHAR 分段模型双保险融合：
-        // - 模型强否决（< 0.12）：直接拦截走动、抬腕看表、静息误触；
-        // - 模型偏低（< 0.22）：仅当平滑器械/拉背呈现出极强周期节奏（>= 0.62）时才放行；
-        // - 模型高置信（>= 0.70）且有能量：直接开组，兼顾慢速离心和短组。
-        let ruleStart = familyActive && periodicScore >= 0.38 && recentEnergyActive
+
+        // BOJI Q1.0 v2 严格交叉验证开组门控（物理行程底线 AND 8 类 TinyHAR 动作验证 AND 周期性）：
+        // 1. 手腕未走出当前动作所需的真实物理角度或空间位移，或触发看表/敲击硬否决 → 直接拦截；
+        // 2. 8 类 TinyHAR 判静息（< 0.18）或动作类型严重不符且周期不够强 → 拦截；
+        // 3. 物理行程达标 + 神经网络非静息 + 周期/动作匹配共同通过才进入 activeSet。
         let candidateStart: Bool = {
-            guard let segmentP else { return ruleStart }
-            if segmentP < 0.12 { return false }
-            if segmentP < 0.22 {
-                return expectedFamily != .nonExerciseRest && periodicScore >= 0.62 && recentEnergyActive
+            guard lastPhysicalStrokeOK, recentEnergyActive else { return false }
+            if lastAssessment?.isHardVetoed == true { return false }
+            if let assessment = lastAssessment, assessment.usedNeuralModel {
+                if assessment.activeProbability < 0.18 { return false }
+                if kinematicContext.archetype != .genericLinear,
+                   !assessment.isArchetypeCompatible,
+                   assessment.compatibleClassMass < 0.14,
+                   periodicScore < 0.72 {
+                    return false
+                }
+                return (periodicScore >= 0.42 && assessment.activeProbability >= 0.30)
+                    || (assessment.activeProbability >= 0.68 && assessment.isArchetypeCompatible && periodicScore >= 0.28)
+                    || (periodicScore >= 0.62 && assessment.activeProbability >= 0.22)
             }
-            return ruleStart || (segmentP >= 0.70 && recentEnergyActive)
+            if let segmentP, segmentP < 0.18 { return false }
+            return familyActive && periodicScore >= 0.42 && recentEnergyActive
         }()
 
         switch phase {
         case .idle, .setCompleted:
             if candidateStart {
                 phase = .activeSet
-                // 优先回溯到首次真实发力时刻，避免周期窗滞后丢掉前 1~3 次动作
                 if activeStartAt == nil { activeStartAt = motionStartAt ?? sample.t }
                 cooldownStartAt = nil
             } else {
                 phase = .idle
-                // 长时间没有任何动静 → 这一轮活动结束，清掉累计，准备下一组
                 if let lastMotion = lastMotionAt, sample.t - lastMotion >= stopStillnessSeconds {
                     activeMotionSeconds = 0
                     lastMotionAt = nil
@@ -1251,34 +1280,29 @@ final class WatchSetMotionDetector {
             }
 
         case .activeSet:
-            // 只看「还在动吗」决定这一组有没有结束，不看周期性：
-            // 8 秒周期窗在停稳后仍然偏高，靠它判结束会一直判不出来。
             if motionNow {
                 cooldownStartAt = nil
                 if sampleCounter % 30 == 0, let start = activeStartAt {
                     let partial = ringBuffer.filter { $0.t >= start }
-                    let live = repCounter.countReps(samples: partial, sampleRateHz: sampleRateHz)
-                    if live.reps > 0 && live.confidence >= 0.45 {
-                        lastLiveReps = live.reps
-                    } else if live.reps > lastLiveReps {
+                    let live = repCounter.countReps(samples: partial, sampleRateHz: sampleRateHz, anchorEnd: false)
+                    // 满 2 次完整有效生物力学动作且置信度达标才锁定上屏，彻底移除无置信度兜底旁路
+                    if live.reps >= 2 && live.confidence >= 0.48 {
                         lastLiveReps = live.reps
                     }
                 }
             } else {
                 phase = .cooldownCheck
                 cooldownStartAt = lastMotionAt ?? sample.t
-                // 进入停顿时按已做部分估一次节奏：兼顾慢离心顶峰停顿与快速弹卡（1.8–3.2 秒）。
                 if let start = activeStartAt {
                     let partial = ringBuffer.filter { $0.t >= start && $0.t <= (cooldownStartAt ?? sample.t) }
-                    let res = repCounter.countReps(samples: partial, sampleRateHz: sampleRateHz)
-                    if res.reps > 0 { lastLiveReps = res.reps }
+                    let res = repCounter.countReps(samples: partial, sampleRateHz: sampleRateHz, anchorEnd: true)
+                    if res.reps >= 2 && res.confidence >= 0.48 { lastLiveReps = res.reps }
                     adaptiveStillnessSeconds = res.tempoSecondsPerRep.map { min(3.2, max(stopStillnessSeconds, $0 * 1.25)) }
                 }
             }
 
         case .cooldownCheck:
             if candidateStart {
-                // 又开始动了 → 回到进行中，起点保持不变（不会把一组切成两组）
                 phase = .activeSet
                 cooldownStartAt = nil
             } else if let cStart = cooldownStartAt,
@@ -1286,13 +1310,14 @@ final class WatchSetMotionDetector {
                       !motionNow {
                 let activeDur = activeMotionSeconds
                 adaptiveStillnessSeconds = nil
-                // 够长，或虽然短但确实数到了 2 次以上：都算一组。
                 let sliceStart = activeStartAt ?? motionStartAt ?? cStart
                 let activeSamples = activeDur >= 2.0
                     ? ringBuffer.filter { $0.t >= sliceStart && $0.t <= cStart }
                     : []
-                let repResult = activeSamples.isEmpty ? BojiRepCountResult.zero : repCounter.countReps(samples: activeSamples, sampleRateHz: sampleRateHz)
-                if activeDur >= minActiveSeconds || (repResult.reps >= 2 && repResult.confidence >= 0.45) {
+                let repResult = activeSamples.isEmpty ? BojiRepCountResult.zero : repCounter.countReps(samples: activeSamples, sampleRateHz: sampleRateHz, anchorEnd: true)
+                let validRepCompleted = repResult.reps >= 2 && repResult.confidence >= 0.48
+                let sustainedValidSet = activeDur >= minActiveSeconds && repResult.reps >= 2 && repResult.confidence >= 0.42
+                if validRepCompleted || sustainedValidSet {
                     phase = .setCompleted
                     let predicted: BojiMotionFamily = {
                         if classification.family != .nonExerciseRest { return classification.family }
@@ -1314,7 +1339,7 @@ final class WatchSetMotionDetector {
                         detectedReps: repResult.reps > 0 ? repResult.reps : nil,
                         repConfidence: repResult.confidence,
                         tempoSecondsPerRep: repResult.tempoSecondsPerRep,
-                        liveDetectedReps: repResult.reps > 0 ? repResult.reps : nil,
+                        liveDetectedReps: repResult.reps >= 2 ? repResult.reps : nil,
                         velocityLossRatio: repResult.velocityLossRatio,
                         isNearFailure: repResult.isNearFailure,
                         repConsistencyScore: repResult.consistencyScore,
@@ -1322,7 +1347,7 @@ final class WatchSetMotionDetector {
                         modelTag: BojiQ1ModelIdentity.shortTitle
                     )
                 } else {
-                    // 运动时间不够 → 当作干扰，不产生记录
+                    // 未达到至少 2 次完整有效生物力学动作 → 当作干扰丢弃，不产生误报记录
                     phase = .idle
                     motionStartAt = nil
                     activeStartAt = nil
@@ -1340,7 +1365,7 @@ final class WatchSetMotionDetector {
             predictedFamily: classification.family,
             periodicityConfidence: periodicScore,
             activeDurationSeconds: elapsed,
-            liveDetectedReps: (phase == .activeSet || phase == .cooldownCheck) && lastLiveReps > 0 ? lastLiveReps : nil
+            liveDetectedReps: (phase == .activeSet || phase == .cooldownCheck) && lastLiveReps >= 2 ? lastLiveReps : nil
         )
     }
 
@@ -1370,8 +1395,8 @@ final class WatchSetMotionDetector {
         guard !recent.isEmpty else { return false }
         let accelRMS = sqrt(recent.map { pow($0.dynamicAccelMagnitude, 2) }.reduce(0, +) / Double(recent.count))
         let gyroRMS = sqrt(recent.map { pow($0.gyroMagnitude, 2) }.reduce(0, +) / Double(recent.count))
-        // 去重力后平滑绳索/器械线性加速度常在 0.06~0.10g，放宽至 0.055g 防止动作中段被误判停稳。
-        return !(accelRMS < 0.055 && gyroRMS < 0.24)
+        // 收紧静息微动底噪门槛，防止轻微手腕晃动或调整握姿持续拉长做组状态
+        return !(accelRMS < 0.070 && gyroRMS < 0.28)
     }
 
     /// 导出最近高频 IMU 波形片段供 Phase 3 飞轮收集。
