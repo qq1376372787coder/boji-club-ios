@@ -829,9 +829,11 @@ enum BojiWorkoutRecordCollector219 {
     private static var cachedOwner: Int? = nil
     private static var cachedAllSorted: [BojiWorkoutRecordItem219] = []
     private static var cachedByDateKey: [String: [BojiWorkoutRecordItem219]] = [:]
+    private(set) static var cacheEpoch: Int = 0
 
     /// 修改耗能自评或关闭单场总结后主动失效缓存，确保最新自评色立即生效。
     static func invalidate() {
+        cacheEpoch &+= 1
         cachedVersion = -1
         cachedAllSorted = []
         cachedByDateKey = [:]
@@ -1004,6 +1006,7 @@ struct BojiTrainingMultiEffortRing219: View {
     var showCheckmark: Bool = false
     var centerText: String? = nil
     var selected: Bool = false
+    var isToday: Bool = false
 
     var body: some View {
         let segments = Array(tiers.prefix(6))
@@ -1014,7 +1017,10 @@ struct BojiTrainingMultiEffortRing219: View {
             }
             if segments.isEmpty {
                 Circle()
-                    .stroke(selected ? BojiColor.timerAccent : Color.primary.opacity(0.10), lineWidth: selected ? 1.8 : 1.0)
+                    .stroke(
+                        selected ? BojiColor.timerAccent : (isToday ? BojiColor.timerAccent.opacity(0.42) : Color.primary.opacity(0.10)),
+                        lineWidth: selected ? 1.8 : 1.0
+                    )
             } else if segments.count == 1 {
                 Circle()
                     .stroke(segments[0].ringColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
@@ -1037,8 +1043,8 @@ struct BojiTrainingMultiEffortRing219: View {
                     .foregroundStyle(selected ? BojiColor.timerAccent : BojiColor.textPrimary)
             } else if let centerText {
                 Text(centerText)
-                    .font(.system(size: diameter * 0.40, weight: selected ? .bold : .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(selected ? BojiColor.timerAccent : BojiColor.textPrimary)
+                    .font(.system(size: diameter * 0.40, weight: selected || isToday ? .bold : .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(selected || isToday ? BojiColor.timerAccent : BojiColor.textPrimary)
             }
         }
         .frame(width: diameter, height: diameter)
@@ -1154,11 +1160,332 @@ struct BojiRecordsWeekQuickStrip219: View {
     }
 }
 
+/// BUILD219：记录页右上角「渐隐可滑动日历圆圈流 + 周期切换双态控件」（方案 3A）：
+/// - 单日模式：展示 3–4 个左右边缘柔和渐隐微缩的日历圆圈（训练耗能色环 / 饮食达标微点 / 身体称重蓝点），
+///   支持自由左右滑动选天；最右侧配一颗 32pt 原生玻璃日历圆钮，轻点圆钮、再点已选中圆圈或长按圆圈均可展开「单日/本周/本月/本年/区间」时间面板。
+/// - 周期模式（本周/本月/本年/区间）：丝滑收束为「今 + 周期玻璃胶囊」，一键回到今天单日或切换其它周期。
+struct BojiRecordsHeaderDateStrip219: View {
+    let category: String
+    @Binding var selectedDate: Date
+    @Binding var timeScope: BojiTimeScope
+    @Binding var isCalendarExpanded: Bool
+    let scopeLabel: String
+    let target: NutritionTarget
+
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 记录最近一次长按打开时间面板的时刻，拦截松手瞬间 Button 同步触发把面板立刻关掉的冲突。
+    @State private var lastLongPressAt: Date = .distantPast
+
+    private var isToday: Bool { ClubDates.calendar.isDateInToday(selectedDate) }
+
+    /// 连续 35 天窗口：常规以今天为右端，若通过月历跳到更早日期则以选中日为中心（不超过今天）。
+    private var visibleDays: [Date] {
+        let cal = ClubDates.calendar
+        let today = cal.startOfDay(for: Date())
+        let anchor = min(today, cal.startOfDay(for: selectedDate))
+        let deltaToToday = cal.dateComponents([.day], from: anchor, to: today).day ?? 0
+        let endDate: Date = deltaToToday <= 28
+            ? today
+            : min(today, cal.date(byAdding: .day, value: 17, to: anchor) ?? today)
+        return (0..<35).reversed().compactMap { offset in
+            cal.date(byAdding: .day, value: -offset, to: endDate)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if timeScope == .day {
+                singleDayRibbon
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
+            } else {
+                multiScopeCapsule
+                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .trailing)))
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: timeScope)
+    }
+
+    // MARK: 单日态：3–4 个左右渐隐滑动圆圈 + 右侧周期圆钮
+
+    private var singleDayRibbon: some View {
+        let days = visibleDays
+        let cal = ClubDates.calendar
+        let selectedKey = ClubDates.key(selectedDate)
+        let workoutsByDay: [String: [BojiEffortTier219]] = {
+            guard category == "训练" else { return [:] }
+            let list = BojiWorkoutRecordCollector219.collect(store: store, keys: days.map(ClubDates.key))
+            var map: [String: [BojiEffortTier219]] = [:]
+            for item in list { map[item.dateKey, default: []].append(item.effortTier) }
+            return map
+        }()
+
+        return HStack(spacing: 6) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    // 35 个 30pt 小圆圈用普通 HStack（布局 < 0.5ms）配合 .defaultScrollAnchor(.trailing)，
+                    // 首帧第 0 毫秒直接稳稳锚定在最右侧「今天」，彻底杜绝 LazyHStack 滚不到底或从一个月前闪跳的问题。
+                    HStack(spacing: 6) {
+                        ForEach(days, id: \.self) { day in
+                            let key = ClubDates.key(day)
+                            let isSelected = cal.isDate(day, inSameDayAs: selectedDate)
+                            let isDayToday = cal.isDateInToday(day)
+                            let dayNum = "\(cal.component(.day, from: day))"
+                            let tiers = workoutsByDay[key] ?? []
+                            let dotColor = statusDotColor(for: key, trained: !tiers.isEmpty)
+
+                            dayCircleButton(
+                                day: day,
+                                dayNum: dayNum,
+                                isSelected: isSelected,
+                                isDayToday: isDayToday,
+                                tiers: tiers,
+                                dotColor: dotColor
+                            )
+                            .id(key)
+                            .modifier(BojiHeaderCircleEdgeFocus219())
+                        }
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 18)
+                    .padding(.vertical, 2)
+                }
+                .modifier(BojiTrailingScrollAnchor219())
+                .frame(minWidth: 112, idealWidth: 146, maxWidth: 162, minHeight: 38, maxHeight: 38)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.14),
+                            .init(color: .black, location: 0.86),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .onAppear {
+                    proxy.scrollTo(selectedKey, anchor: isToday ? .trailing : .center)
+                }
+                .bojiOnChange(of: selectedKey) { _, nextKey in
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.26)) {
+                        proxy.scrollTo(nextKey, anchor: isToday ? .trailing : .center)
+                    }
+                }
+            }
+            .layoutPriority(-1)
+
+            // 最右侧周期/月历迷你玻璃圆钮
+            Button {
+                BojiHaptics.tick()
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                    isCalendarExpanded.toggle()
+                }
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: isCalendarExpanded ? "xmark" : "calendar")
+                        .font(.system(size: isCalendarExpanded ? 12 : 13.5, weight: .semibold))
+                        .foregroundStyle(isCalendarExpanded || !isToday ? BojiColor.timerAccent : BojiColor.textPrimary)
+                        .frame(width: 32, height: 32)
+                        .bojiLiquidGlass(in: Circle(), interactive: true)
+
+                    if !isToday && !isCalendarExpanded {
+                        Circle()
+                            .fill(BojiColor.timerAccent)
+                            .frame(width: 5.5, height: 5.5)
+                            .offset(x: -1, y: 1)
+                    }
+                }
+                .contentShape(Circle())
+            }
+            .buttonStyle(.bojiTap)
+            .fixedSize()
+            .accessibilityIdentifier("records_calendar_toggle_pill")
+            .accessibilityLabel("切换时间范围与月历")
+        }
+    }
+
+    private func dayCircleButton(
+        day: Date,
+        dayNum: String,
+        isSelected: Bool,
+        isDayToday: Bool,
+        tiers: [BojiEffortTier219],
+        dotColor: Color?
+    ) -> some View {
+        Button {
+            guard Date().timeIntervalSince(lastLongPressAt) >= 0.6 else { return }
+            if isSelected {
+                BojiHaptics.tick()
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                    isCalendarExpanded.toggle()
+                }
+            } else {
+                BojiHaptics.selection()
+                var plain = Transaction(); plain.disablesAnimations = true
+                withTransaction(plain) { selectedDate = day }
+                if isCalendarExpanded {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88)) {
+                        isCalendarExpanded = false
+                    }
+                }
+            }
+        } label: {
+            VStack(spacing: 2.5) {
+                if category == "训练" {
+                    BojiTrainingMultiEffortRing219(
+                        tiers: tiers,
+                        diameter: 30,
+                        lineWidth: tiers.isEmpty ? 1.4 : 2.5,
+                        showCheckmark: false,
+                        centerText: dayNum,
+                        selected: isSelected,
+                        isToday: isDayToday
+                    )
+                } else {
+                    ZStack {
+                        Circle()
+                            .fill(isSelected ? BojiColor.timerAccent.opacity(0.15) : Color.clear)
+                        Circle()
+                            .stroke(
+                                isSelected ? BojiColor.timerAccent : (isDayToday ? BojiColor.timerAccent.opacity(0.42) : Color.primary.opacity(0.12)),
+                                lineWidth: isSelected ? 1.7 : 1.0
+                            )
+                        Text(dayNum)
+                            .font(.system(size: 12.5, weight: isSelected || isDayToday ? .bold : .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(isSelected || isDayToday ? BojiColor.timerAccent : BojiColor.textPrimary)
+                    }
+                    .frame(width: 30, height: 30)
+                }
+
+                Circle()
+                    .fill(dotColor ?? Color.clear)
+                    .frame(width: 3.5, height: 3.5)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.38).onEnded { _ in
+                lastLongPressAt = Date()
+                BojiHaptics.tick()
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                    isCalendarExpanded = true
+                }
+            }
+        )
+        .accessibilityLabel("\(ClubDates.label(day, format: "M月d日"))\(isDayToday ? " 今天" : "")\(isSelected ? " 已选中，再点可切换本周本月本年" : "")")
+    }
+
+    // MARK: 多日周期态（本周 / 本月 / 本年 / 区间）：今 + 周期玻璃胶囊
+
+    private var multiScopeCapsule: some View {
+        HStack(spacing: 6) {
+            Button {
+                BojiHaptics.selection()
+                var plain = Transaction(); plain.disablesAnimations = true
+                withTransaction(plain) {
+                    selectedDate = Date()
+                    timeScope = .day
+                }
+                if isCalendarExpanded {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88)) {
+                        isCalendarExpanded = false
+                    }
+                }
+            } label: {
+                Text("今")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(BojiColor.invertedInk)
+                    .frame(width: 28, height: 28)
+                    .background(BojiColor.inkPrimary, in: Circle())
+            }
+            .buttonStyle(.bojiTap)
+            .accessibilityLabel("回到今天单日")
+
+            Button {
+                BojiHaptics.tick()
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                    isCalendarExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(scopeLabel)
+                        .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                    Image(systemName: isCalendarExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(BojiColor.textTertiary)
+                }
+                .foregroundStyle(BojiColor.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .bojiLiquidGlass(in: Capsule(), interactive: true)
+            }
+            .buttonStyle(.bojiTap)
+            .accessibilityIdentifier("records_calendar_toggle_pill")
+            .accessibilityLabel("当前周期：\(scopeLabel)")
+        }
+        .fixedSize()
+    }
+
+    private func statusDotColor(for key: String, trained: Bool) -> Color? {
+        let log = store.state.days[key]
+        switch category {
+        case "训练":
+            return trained ? BojiColor.timerAccent : nil
+        case "饮食":
+            let kcal = log?.calories ?? 0
+            let water = log?.diet218?.total ?? 0
+            if kcal > 0 {
+                // O(1) 目标热量比对，避免在 35 日圆圈条里重复运行完整能量账本回溯导致饮食页切 Tab 掉帧
+                let budget = max(1, target.targetCaloriesMid)
+                let ratio = kcal / budget
+                if ratio > 1.15 { return BojiSemantic.danger }
+                if ratio > 1.03 { return Color.orange }
+                return BojiColor.emerald
+            }
+            return water > 0 ? BojiColor.timerAccent : nil
+        default:
+            let hasWeight = !(log?.weightMeasurements.isEmpty ?? true) || log?.bodyWeight != nil
+            return hasWeight ? BojiColor.timerAccent : nil
+        }
+    }
+}
+
+/// iOS 17+ 首帧直接右端锚定在「今天」，避免从 34 天前闪跳。
+private struct BojiTrailingScrollAnchor219: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.defaultScrollAnchor(.trailing)
+        } else {
+            content
+        }
+    }
+}
+
+/// 顶栏圆圈左右边界光学柔焦微缩（iOS 17+ 走 GPU 硬件 scrollTransition，零帧率损耗）。
+private struct BojiHeaderCircleEdgeFocus219: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.scrollTransition(.interactive, axis: .horizontal) { view, phase in
+                view
+                    .scaleEffect(phase.isIdentity ? 1.0 : 0.85)
+                    .opacity(phase.isIdentity ? 1.0 : 0.72)
+                    .blur(radius: phase.isIdentity ? 0 : 0.65)
+            }
+        } else {
+            content
+        }
+    }
+}
+
 /// 耗能强度（RPE）彩色分段分布条（按时长汇总轻松 / 适中 / 困难 / 竭尽全力 / 未评）。
 struct BojiTrainingEffortBar219: View {
     let items: [BojiWorkoutRecordItem219]
     var title: String = "耗能分布"
     var embedded: Bool = false
+    var showChevron: Bool = false
 
     private var minutesByTier: [(tier: BojiEffortTier219, minutes: Int)] {
         var map: [BojiEffortTier219: Int] = [:]
@@ -1181,19 +1508,26 @@ struct BojiTrainingEffortBar219: View {
 
         let content = VStack(alignment: .leading, spacing: 11) {
             if !embedded {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(title)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(BojiColor.textPrimary)
-                    Spacer()
-                    if let summary = dominantSummary {
-                        Text(summary)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(BojiColor.timerAccent)
-                    } else if items.isEmpty {
-                        Text("完成训练并自评后显示")
-                            .font(.caption)
-                            .foregroundStyle(BojiColor.textTertiary)
+                BojiRecordCardHeader(
+                    title: title,
+                    symbol: "chart.bar.xaxis",
+                    tint: BojiColor.timerAccent
+                ) {
+                    HStack(spacing: 4) {
+                        if let summary = dominantSummary {
+                            Text(summary)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(BojiColor.timerAccent)
+                        } else if items.isEmpty {
+                            Text("完成训练并自评后显示")
+                                .font(.caption)
+                                .foregroundStyle(BojiColor.textTertiary)
+                        }
+                        if showChevron {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(BojiColor.textTertiary)
+                        }
                     }
                 }
             }
@@ -1202,17 +1536,20 @@ struct BojiTrainingEffortBar219: View {
                 let totalW = max(1, geo.size.width)
                 let gap: CGFloat = nonZero.count > 1 ? 3 : 0
                 let usableW = max(1, totalW - gap * CGFloat(max(0, nonZero.count - 1)))
+                let minSeg: CGFloat = min(8, usableW / CGFloat(max(1, nonZero.count)))
+                let rawWidths: [CGFloat] = nonZero.map { max(minSeg, usableW * (CGFloat($0.minutes) / CGFloat(totalMinutes))) }
+                let rawSum: CGFloat = max(1, rawWidths.reduce(CGFloat(0), +))
+                let scale: CGFloat = rawSum > usableW ? (usableW / rawSum) : 1.0
                 HStack(spacing: gap) {
                     if nonZero.isEmpty {
                         Capsule()
                             .fill(Color.primary.opacity(0.08))
                             .frame(maxWidth: .infinity)
                     } else {
-                        ForEach(nonZero, id: \.tier) { entry in
-                            let ratio = CGFloat(entry.minutes) / CGFloat(totalMinutes)
+                        ForEach(Array(nonZero.enumerated()), id: \.offset) { idx, entry in
                             Capsule()
                                 .fill(entry.tier.color)
-                                .frame(width: max(8, usableW * ratio))
+                                .frame(width: rawWidths[idx] * scale)
                         }
                     }
                 }
@@ -1248,31 +1585,78 @@ struct BojiTrainingEffortBar219: View {
     }
 }
 
-/// 近 14 周训练坚持热力格子墙（GitHub 打卡墙风格，按日训练强度四级品牌蓝着色）。
-struct BojiTrainingHeatmap14WCard219: View {
-    let store: AppStore
-    var anchorDate: Date = Date()
-    var onTap: (() -> Void)? = nil
-
-    private struct DayCell {
-        let key: String
-        let minutes: Int
-        let sessions: Int
-        let sets: Int
-        let isFuture: Bool
+/// 近 14 周热力图网格 O(1) 缓存：避免 120Hz 卡片拖拽排序期间每帧重复运行 196 次 DateFormatter。
+@MainActor
+private enum BojiHeatmap14WCache219 {
+    struct Key: Hashable {
+        let stateVersion: Int
+        let owner: Int?
+        let collectorEpoch: Int
+        let anchorOrd: Int
+        let todayOrd: Int
     }
 
-    private func buildGrid() -> (weeks: [[DayCell]], totalSessions: Int, activeDays: Int) {
+    struct Result {
+        let weeks: [[BojiTrainingHeatmap14WCard219.DayCell]]
+        let totalSessions: Int
+        let activeDays: Int
+    }
+
+    private static var lastStateVersion: Int = -1
+    private static var lastOwner: Int? = nil
+    private static var lastEpoch: Int = -1
+    private static var storage: [Key: Result] = [:]
+
+    private static func dayOrdinal(_ date: Date) -> Int {
+        let c = ClubDates.calendar.dateComponents([.year, .month, .day], from: date)
+        return (c.year ?? 0) * 10000 + (c.month ?? 0) * 100 + (c.day ?? 0)
+    }
+
+    static func grid(store: AppStore, anchorDate: Date) -> Result {
+        let ver = store.stateVersion
+        let owner = store.editingAccountID
+        let epoch = BojiWorkoutRecordCollector219.cacheEpoch
         let cal = ClubDates.calendar
-        let currentWeek = BojiWorkoutRecordCollector219.mondayWeek(containing: anchorDate)
-        guard let thisMonday = currentWeek.first else { return ([], 0, 0) }
+        let now = Date()
+        let todayStart = cal.startOfDay(for: now)
+        let anchorStart = cal.startOfDay(for: anchorDate)
+        let offsetFromMonday = (cal.component(.weekday, from: anchorStart) + 5) % 7
+        guard let thisMonday = cal.date(byAdding: .day, value: -offsetFromMonday, to: anchorStart) else {
+            return Result(weeks: [], totalSessions: 0, activeDays: 0)
+        }
+        let key = Key(
+            stateVersion: ver,
+            owner: owner,
+            collectorEpoch: epoch,
+            anchorOrd: dayOrdinal(thisMonday),
+            todayOrd: dayOrdinal(todayStart)
+        )
+        if lastStateVersion == ver, lastOwner == owner, lastEpoch == epoch, let hit = storage[key] {
+            return hit
+        }
+        if lastStateVersion != ver || lastOwner != owner || lastEpoch != epoch || storage.count >= 6 {
+            storage.removeAll(keepingCapacity: true)
+            lastStateVersion = ver
+            lastOwner = owner
+            lastEpoch = epoch
+        }
+
+        let todayKey = ClubDates.key(todayStart)
         var allKeys: [String] = []
-        var weekDates: [[Date]] = []
+        allKeys.reserveCapacity(98)
+        var weekEntries: [[(key: String, isFuture: Bool)]] = []
+        weekEntries.reserveCapacity(14)
         for w in stride(from: 13, through: 0, by: -1) {
             guard let weekStart = cal.date(byAdding: .day, value: -w * 7, to: thisMonday) else { continue }
-            let days = (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: weekStart) }
-            weekDates.append(days)
-            allKeys.append(contentsOf: days.map(ClubDates.key))
+            var entries: [(key: String, isFuture: Bool)] = []
+            entries.reserveCapacity(7)
+            for offset in 0..<7 {
+                guard let d = cal.date(byAdding: .day, value: offset, to: weekStart) else { continue }
+                let k = ClubDates.key(d)
+                allKeys.append(k)
+                entries.append((key: k, isFuture: k > todayKey))
+            }
+            weekEntries.append(entries)
         }
         let items = BojiWorkoutRecordCollector219.collect(store: store, keys: allKeys)
         var byKey: [String: (mins: Int, sessions: Int, sets: Int)] = [:]
@@ -1282,15 +1666,47 @@ struct BojiTrainingHeatmap14WCard219: View {
         }
         var activeDays = 0
         var totalSessions = 0
-        let grid: [[DayCell]] = weekDates.map { days in
-            days.map { d in
-                let k = ClubDates.key(d)
-                let stat = byKey[k] ?? (0, 0, 0)
+        let grid: [[BojiTrainingHeatmap14WCard219.DayCell]] = weekEntries.map { entries in
+            entries.map { entry in
+                let stat = byKey[entry.key] ?? (0, 0, 0)
                 if stat.sessions > 0 { activeDays += 1; totalSessions += stat.sessions }
-                return DayCell(key: k, minutes: stat.mins, sessions: stat.sessions, sets: stat.sets, isFuture: ClubDates.isFuture(d))
+                return BojiTrainingHeatmap14WCard219.DayCell(
+                    key: entry.key,
+                    minutes: stat.mins,
+                    sessions: stat.sessions,
+                    sets: stat.sets,
+                    isFuture: entry.isFuture
+                )
             }
         }
-        return (grid, totalSessions, activeDays)
+        let built = Result(weeks: grid, totalSessions: totalSessions, activeDays: activeDays)
+        storage[key] = built
+        return built
+    }
+}
+
+/// 近 14 周训练坚持热力格子墙（GitHub 打卡墙风格，按日训练强度四级品牌蓝着色）。
+struct BojiTrainingHeatmap14WCard219: View {
+    let store: AppStore
+    var anchorDate: Date = Date()
+    var onTap: (() -> Void)? = nil
+
+    struct DayCell {
+        let key: String
+        let minutes: Int
+        let sessions: Int
+        let sets: Int
+        let isFuture: Bool
+    }
+
+    @MainActor
+    static func hasAnySession(store: AppStore, anchorDate: Date) -> Bool {
+        BojiHeatmap14WCache219.grid(store: store, anchorDate: anchorDate).totalSessions > 0
+    }
+
+    private func buildGrid() -> (weeks: [[DayCell]], totalSessions: Int, activeDays: Int) {
+        let cached = BojiHeatmap14WCache219.grid(store: store, anchorDate: anchorDate)
+        return (cached.weeks, cached.totalSessions, cached.activeDays)
     }
 
     private func cellColor(for cell: DayCell) -> Color {
@@ -1621,8 +2037,6 @@ struct BojiTrainingEffortCalendarView219: View {
         let days = monthDays
         let validDates = days.compactMap { $0 }
         let monthItems = BojiWorkoutRecordCollector219.collect(store: store, keys: validDates.map(ClubDates.key))
-        // ViewBuilder 里不能直接写 for 循环（会被当成 buildForEach 要求产出 View），
-        // 这里用 reduce 把当月记录按日期分组。
         let byKey = monthItems.reduce(into: [String: [BojiWorkoutRecordItem219]]()) { acc, item in
             acc[item.dateKey, default: []].append(item)
         }

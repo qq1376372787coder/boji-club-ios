@@ -106,7 +106,9 @@ final class BojiRecordsLayoutStore: ObservableObject {
         .init(id: "train_muscles", title: "练到了哪些部位", icon: "figure.strengthtraining.traditional"),
         .init(id: "train_exercises", title: "动作进步", icon: "dumbbell"),
         .init(id: "train_load", title: "训练负荷", icon: "waveform.path.ecg"),
-        .init(id: "train_running", title: "跑步", icon: "figure.run")
+        .init(id: "train_running", title: "跑步", icon: "figure.run"),
+        .init(id: "train_effort219", title: "耗能分布", icon: "chart.bar.xaxis"),
+        .init(id: "train_heatmap219", title: "最近 14 周", icon: "calendar.badge.checkmark")
     ]
 
     /// BUILD195 #5 #7 #13：营养环在最上面，营养目标并进热量卡，三张「xx g」小卡由营养环代替。
@@ -1539,11 +1541,7 @@ struct BojiRecordsDashboard: View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    Color.clear.frame(height: 52).id("records-top-\(item)").accessibilityHidden(true)
-
-                    if timeScope == .day {
-                        BojiRecordsWeekQuickStrip219(category: item, selectedDate: $selectedDate, target: target)
-                    }
+                    Color.clear.frame(height: 54).id("records-top-\(item)").accessibilityHidden(true)
 
                     switch item {
                     case "训练":
@@ -1615,72 +1613,34 @@ struct BojiRecordsDashboard: View {
     }
 
     private var pinnedTopHeader: some View {
-        HStack(alignment: .bottom, spacing: 18) {
+        HStack(alignment: .center, spacing: 10) {
             // BUILD187 #5：标题行单独成一个视图，只有它跟着滑动进度刷新；记录页本身滑动时不重算。
             BojiRecordsCategoryTabs(categories: Self.categories, selected: category, progress: pagerProgress) { item in
                 guard item != category else { return }
                 // 点标题：翻到那一页（分页停下时再同步 category，触感由 onChange(category) 统一给）。
                 withAnimation(.smooth(duration: 0.35)) { pagedSlot = .real(item) }
             }
-            Spacer(minLength: 8)
-            dateChip
-                .padding(.bottom, 6)
+            .fixedSize()
+            Spacer(minLength: 4)
+            BojiRecordsHeaderDateStrip219(
+                category: category,
+                selectedDate: $selectedDate,
+                timeScope: $timeScope,
+                isCalendarExpanded: $isCalendarExpanded,
+                scopeLabel: dateChipTitle,
+                target: target
+            )
         }
-        .padding(.top, 6)
+        .padding(.top, 4)
         .accessibilityIdentifier("records_category_picker")
         .accessibilityHint("也可以在下面的卡片区左右滑动切换")
         .overlay(alignment: .topLeading) {
             if isCalendarExpanded {
                 timePanel
-                    .padding(.top, 58)
+                    .padding(.top, 56)
                     .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
             }
         }
-    }
-
-    private var dateChip: some View {
-        HStack(spacing: 6) {
-            if !(isToday && timeScope == .day) {
-                // 不是今天：左边一个小「今」，点一下回到今天（代替原来的「当前查看」横幅和「回到今天」按钮）。
-                Button {
-                    BojiHaptics.selection()
-                    var plain = Transaction(); plain.disablesAnimations = true
-                    withTransaction(plain) {
-                        selectedDate = Date()
-                        timeScope = .day
-                    }
-                } label: {
-                    Text("今")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(BojiColor.invertedInk)
-                        .frame(width: 26, height: 26)
-                        .background(BojiColor.inkPrimary, in: Circle())
-                }
-                .buttonStyle(.bojiTap)
-                .accessibilityLabel("回到今天")
-            }
-            Button {
-                BojiHaptics.tick()
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { isCalendarExpanded.toggle() }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(dateChipTitle)
-                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                        .lineLimit(1)
-                    Image(systemName: isCalendarExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(BojiColor.textTertiary)
-                }
-                .foregroundStyle(BojiColor.textPrimary)
-                .padding(.horizontal, 12)
-                .frame(height: 32)
-                .b180Control(Capsule())
-            }
-            .buttonStyle(.bojiTap)
-            .accessibilityIdentifier("records_calendar_toggle_pill")
-            .accessibilityLabel("查看日期：\(dateChipTitle)")
-        }
-        .fixedSize()
     }
 
     /// BUILD185 #1：时间面板展开时，下面的卡片区垫一层轻遮罩（浅色黑 8%，深色黑 30%），点一下收起。
@@ -2012,26 +1972,35 @@ struct BojiRecordsDashboard: View {
         let range = activeRange
         let summary = cachedTrainingSummary ?? BojiTrainingPeriodSummary.compute(state: store.state, range: range)
         let allVisible = layoutStore.visibleOrder(for: .training)
-        // v18：近 28 天一次都没练时，「部位 / 动作进步 / 负荷」三张卡都只会写「暂无」。
-        // 合成一张「练过之后解锁」卡（占在部位卡的位置），另外两张临时不排进来；拖动排序时把它们原样接回去，不丢顺序。
-        let collapsedIDs: [String] = (trainingInsightsCollapsed && allVisible.contains("train_muscles"))
-            ? allVisible.filter { $0 == "train_exercises" || $0 == "train_load" }
-            : []
-        let visible = allVisible.filter { !collapsedIDs.contains($0) }
-        if visible.isEmpty {
+        let effortItems: [BojiWorkoutRecordItem219] = {
+            guard allVisible.contains("train_effort219") else { return [] }
+            let effortRange = timeScope == .day
+                ? BojiTimeScope.week.resolve(anchor: selectedDate, customStart: customStartDate, customEnd: customEndDate)
+                : range
+            return BojiWorkoutRecordCollector219.collect(store: store, keys: effortRange.keys)
+        }()
+        let heatmapHasData = allVisible.contains("train_heatmap219")
+            && BojiTrainingHeatmap14WCard219.hasAnySession(store: store, anchorDate: selectedDate)
+        // v18 + BUILD219：近 28 天无训练且「肌群分布」开启时，将其折叠为「练过之后解锁」卡，
+        // 仅当对应时间窗口也完全无数据时才一同折叠耗能分布与 14 周热力图，
+        // 避免停练超过 4 周但 14 周内有记录的用户丢失热力图，也避免周一开练前「本周耗能分布」消失无法查看与拖拽。
+        let collapsedSet: Set<String> = {
+            guard trainingInsightsCollapsed, allVisible.contains("train_muscles") else { return [] }
+            var ids: Set<String> = ["train_exercises", "train_load"]
+            if effortItems.isEmpty { ids.insert("train_effort219") }
+            if !heatmapHasData { ids.insert("train_heatmap219") }
+            return ids
+        }()
+        let visible = allVisible.filter { !collapsedSet.contains($0) }
+        if allVisible.isEmpty {
             hiddenAllCardsPlaceholder(section: .training)
         } else {
             B183ReorderableBento(ids: visible, spacing: 10, span: { _ in 2 }, onCommit: { order in
-                var restored = order
-                if !collapsedIDs.isEmpty, let at = restored.firstIndex(of: "train_muscles") {
-                    restored.insert(contentsOf: collapsedIDs, at: at + 1)
-                } else {
-                    restored += collapsedIDs
-                }
-                layoutStore.setVisibleOrder(restored, in: .training)
+                // setVisibleOrder 原位保留未参与本次排序（隐藏或折叠）的卡片位置，绝不篡改用户已拖好的顺序。
+                layoutStore.setVisibleOrder(order, in: .training)
             }) { cardID in
                 customizableCard(id: cardID, section: .training) {
-                    trainingCard(for: cardID, range: range, summary: summary)
+                    trainingCard(for: cardID, range: range, summary: summary, effortItems: effortItems)
                 }
             }
         }
@@ -2039,33 +2008,15 @@ struct BojiRecordsDashboard: View {
         if timeScope == .day, dayLog.hasConfirmedTraining, !visible.contains("train_overview") {
             todaySessionList
         }
-        // BUILD219：训练一级页新增「耗能分布条」与「近 14 周打卡热力墙」，轻点直达三视图训练明细工作台。
-        if !trainingInsightsCollapsed {
-            let effortRange = timeScope == .day
-                ? BojiTimeScope.week.resolve(anchor: selectedDate, customStart: customStartDate, customEnd: customEndDate)
-                : range
-            let effortItems = BojiWorkoutRecordCollector219.collect(store: store, keys: effortRange.keys)
-            if !effortItems.isEmpty {
-                Button {
-                    BojiHaptics.tick()
-                    trainingDetailFocus = .overview
-                    trainingDetailInitialTab = 1
-                    showTrainingVolumeDetail = true
-                } label: {
-                    BojiTrainingEffortBar219(items: effortItems, title: timeScope == .day ? "本周耗能分布" : "耗能分布")
-                }
-                .buttonStyle(.bojiTap)
-            }
-            BojiTrainingHeatmap14WCard219(store: store, anchorDate: selectedDate) {
-                trainingDetailFocus = .overview
-                trainingDetailInitialTab = 2
-                showTrainingVolumeDetail = true
-            }
-        }
     }
 
     @ViewBuilder
-    private func trainingCard(for cardID: String, range: BojiTimeScope.DateRange, summary: BojiTrainingPeriodSummary) -> some View {
+    private func trainingCard(
+        for cardID: String,
+        range: BojiTimeScope.DateRange,
+        summary: BojiTrainingPeriodSummary,
+        effortItems: [BojiWorkoutRecordItem219]
+    ) -> some View {
         switch cardID {
         case "train_load":
             Button {
@@ -2091,6 +2042,26 @@ struct BojiRecordsDashboard: View {
             trainingExercisesCard(range: range, summary: summary)
         case "train_running":
             runningEnduranceSection(range: range)
+        case "train_effort219":
+            Button {
+                BojiHaptics.tick()
+                trainingDetailFocus = .overview
+                trainingDetailInitialTab = 1
+                showTrainingVolumeDetail = true
+            } label: {
+                BojiTrainingEffortBar219(
+                    items: effortItems,
+                    title: timeScope == .day ? "本周耗能分布" : "耗能分布",
+                    showChevron: true
+                )
+            }
+            .buttonStyle(.bojiTap)
+        case "train_heatmap219":
+            BojiTrainingHeatmap14WCard219(store: store, anchorDate: selectedDate) {
+                trainingDetailFocus = .overview
+                trainingDetailInitialTab = 2
+                showTrainingVolumeDetail = true
+            }
         default:
             EmptyView()
         }

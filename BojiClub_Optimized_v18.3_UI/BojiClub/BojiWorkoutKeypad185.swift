@@ -1571,6 +1571,9 @@ struct WorkoutMusicPage219: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
+                if topInset > 0 {
+                    Color.clear.frame(height: topInset).accessibilityHidden(true)
+                }
                 VStack(spacing: 18) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 26, style: .continuous)
@@ -1729,12 +1732,10 @@ struct WorkoutMusicPage219: View {
                 Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + bottomInset + 40).accessibilityHidden(true)
             }
             .padding(.horizontal, ClubUI.pageInset)
-            .padding(.top, 8 + bojiLegacyWorkoutTopInset(topInset))
+            .padding(.top, 4)
             .padding(.bottom, ClubUI.pageInset)
         }
-        .bojiWorkoutScrollMargins(top: topInset, bottom: bottomInset)
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .bojiWorkoutIndicatorTopInset(topInset)
         .onAppear { music.start() }
         .sheet(isPresented: $showPicker) { BojiMusicPickerSheet() }
     }
@@ -1799,6 +1800,9 @@ struct WorkoutStatsPage219: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
+                if topInset > 0 {
+                    Color.clear.frame(height: topInset).accessibilityHidden(true)
+                }
                 // 四格核心实时数据
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                     metricTile(
@@ -1918,12 +1922,10 @@ struct WorkoutStatsPage219: View {
                 Color.clear.frame(height: WorkoutFloatingDock219.dockReserveHeight + bottomInset + 40).accessibilityHidden(true)
             }
             .padding(.horizontal, ClubUI.pageInset)
-            .padding(.top, 8 + bojiLegacyWorkoutTopInset(topInset))
+            .padding(.top, 4)
             .padding(.bottom, ClubUI.pageInset)
         }
-        .bojiWorkoutScrollMargins(top: topInset, bottom: bottomInset)
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .bojiWorkoutIndicatorTopInset(topInset)
     }
 
     private func metricTile(title: String, value: String, detail: String, accent: Color) -> some View {
@@ -1948,22 +1950,145 @@ struct WorkoutStatsPage219: View {
     }
 }
 
-/// iOS 17+ 用 contentMargins 给全屏延展的训练页滚动视图留出真实顶栏安全区（内容滑过顶栏不被裁剪，且滚动条/scrollTo 都从顶栏下方起算）；iOS 16 回落为内边距。
-func bojiLegacyWorkoutTopInset(_ topInset: CGFloat) -> CGFloat {
-    if #available(iOS 17.0, *) { return 0 }
-    return topInset
-}
-
 extension View {
+    /// iOS 17+ 让滚动指示条从悬浮顶栏正下方起算，不穿过顶栏液态玻璃按钮。
     @ViewBuilder
-    func bojiWorkoutScrollMargins(top topInset: CGFloat, bottom bottomInset: CGFloat = 0) -> some View {
-        if #available(iOS 17.0, *) {
-            self
-                .contentMargins(.top, topInset, for: .scrollContent)
-                .contentMargins(.top, topInset, for: .scrollIndicators)
-                .contentMargins(.bottom, bottomInset, for: .scrollIndicators)
+    func bojiWorkoutIndicatorTopInset(_ topInset: CGFloat) -> some View {
+        if #available(iOS 17.0, *), topInset > 0 {
+            self.contentMargins(.top, topInset, for: .scrollIndicators)
         } else {
             self
+        }
+    }
+}
+
+/// 独立订阅手表自动识别状态的顶栏原生液态玻璃发光胶囊：
+/// 开启时外层散射柔和品牌蓝微光（位于 .bojiLiquidGlass 之外确保 iOS 26 玻璃不裁切外光晕）+ 玻璃折射高光描边 + 轻呼吸微点；
+/// 关闭时熄灭泛光沉入雾灰静谧态，一眼可辨且独立隔离重绘。
+struct WorkoutWatchAutoDetectCapsule219: View {
+    @ObservedObject var watchSync: BojiWatchSyncService
+    let onSyncPlan: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dotBreathing = false
+
+    private var isOn: Bool { watchSync.autoDetectEnabled }
+    private var glowColor: Color { BojiColor.timerAccent }
+    private var shouldBreathe: Bool { isOn && watchSync.isReachable && !reduceMotion }
+
+    var body: some View {
+        Button {
+            BojiHaptics.selection()
+            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
+                watchSync.autoDetectEnabled.toggle()
+            }
+            onSyncPlan()
+            if watchSync.autoDetectEnabled {
+                let detail = watchSync.isReachable
+                    ? "做满 2 次自动锁定计次"
+                    : (watchSync.isPaired ? "佩戴 Apple Watch 后自动生效" : "连接手表后自动感应动作")
+                BojiToastCenter.shared.show("\(BojiQ1ModelIdentity.shortTitle) 自动感应已开启", detail: detail)
+            } else {
+                BojiToastCenter.shared.show("已暂停自动感应", detail: "可在手表或手机手动记组")
+            }
+        } label: {
+            HStack(spacing: 4.5) {
+                Circle()
+                    .fill(isOn ? glowColor : BojiColor.textTertiary.opacity(0.45))
+                    .frame(width: 5.5, height: 5.5)
+                    .scaleEffect(shouldBreathe && dotBreathing ? 1.18 : 1.0)
+                    .opacity(isOn ? (shouldBreathe && dotBreathing ? 1.0 : 0.82) : 0.55)
+                    .shadow(color: isOn ? glowColor.opacity(0.80) : .clear, radius: shouldBreathe && dotBreathing ? 4.5 : 2.5)
+
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(isOn ? glowColor : BojiColor.textTertiary.opacity(0.75))
+
+                Text("感应")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(isOn ? BojiColor.textPrimary : BojiColor.textTertiary.opacity(0.78))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10.5)
+            .frame(height: 36)
+            .background {
+                Capsule()
+                    .fill(isOn ? glowColor.opacity(colorScheme == .dark ? 0.16 : 0.09) : Color.clear)
+            }
+            .bojiLiquidGlass(in: Capsule(), interactive: true)
+            .overlay {
+                Capsule()
+                    .strokeBorder(
+                        isOn
+                        ? LinearGradient(
+                            colors: [
+                                glowColor.opacity(colorScheme == .dark ? 0.68 : 0.50),
+                                glowColor.opacity(colorScheme == .dark ? 0.22 : 0.16)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        : LinearGradient(
+                            colors: [BojiColor.outline.opacity(0.55), BojiColor.outline.opacity(0.35)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: isOn ? 0.9 : 0.5
+                    )
+            }
+            // 外层环境微光放在 .bojiLiquidGlass 之外，确保 iOS 26 液态玻璃不裁切胶囊周围柔和向外发散的光晕
+            .background {
+                if isOn {
+                    Capsule()
+                        .fill(glowColor.opacity(colorScheme == .dark ? 0.36 : 0.24))
+                        .blur(radius: 10)
+                        .scaleEffect(x: 1.08, y: 1.22)
+                        .allowsHitTesting(false)
+                }
+            }
+            .opacity(isOn ? 1.0 : 0.80)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.bojiTap)
+        .onAppear { syncBreathing() }
+        .bojiOnChange(of: shouldBreathe) { _, _ in syncBreathing() }
+        .contextMenu {
+            let statusText: String = {
+                if watchSync.isReachable { return "Apple Watch 已实时连接" }
+                if watchSync.isPaired && watchSync.isWatchAppInstalled { return "Apple Watch 待唤醒" }
+                if watchSync.isPaired { return "手表尚未安装薄肌俱乐部" }
+                return "未检测到已配对 Apple Watch"
+            }()
+            Text("\(BojiQ1ModelIdentity.shortTitle)  \(statusText)")
+            Button {
+                BojiHaptics.selection()
+                watchSync.autoDetectEnabled.toggle()
+                onSyncPlan()
+            } label: {
+                Label(isOn ? "关闭自动识别组数" : "开启自动识别组数", systemImage: isOn ? "waveform.slash" : "waveform.path.ecg")
+            }
+            Button {
+                BojiHaptics.tick()
+                onSyncPlan()
+                BojiToastCenter.shared.show("已同步本场动作到手表")
+            } label: {
+                Label("立即同步本场动作到手表", systemImage: "arrow.triangle.2.circlepath")
+            }
+        }
+        .accessibilityLabel("\(BojiQ1ModelIdentity.shortTitle) 自动感应，当前\(isOn ? "已开启" : "已关闭")")
+        .accessibilityHint("轻点开关自动识别，长按查看手表连接状态")
+    }
+
+    private func syncBreathing() {
+        if shouldBreathe {
+            withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) {
+                dotBreathing = true
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                dotBreathing = false
+            }
         }
     }
 }

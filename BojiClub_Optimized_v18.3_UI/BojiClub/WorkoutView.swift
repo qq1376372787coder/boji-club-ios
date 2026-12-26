@@ -40,6 +40,8 @@ struct WorkoutView: View {
     var initialRestEnd: Date? = nil
     var restChanged: ((Date?) -> Void)? = nil
     var onWorkoutFinished: ((WorkoutCompletionSnapshot) -> Void)? = nil
+    var collapseSymbol: String = "chevron.left"
+    var onCollapse: (() -> Void)? = nil
     @State private var expandedExerciseIDs: Set<UUID> = []
     /// 动作库里勾选的动作，点“添加”时一次性加入。
     @State private var librarySelection: [LibraryExercise] = []
@@ -295,34 +297,30 @@ struct WorkoutView: View {
         }
     }
 
+    private static let floatingTopBarSpacerHeight: CGFloat = 56
+
     private var workoutContent: some View {
-        // 用不忽略安全区的 GeometryReader 同步拿到真实顶栏(topInset)与底栏(bottomInset)高度，
-        // 再把整块全屏容器显式定为 (width: fullW, height: fullH) 并上移 -topInset 精准铺满 y = 0 .. screenHeight。
-        // 彻底根治 containerRelativeFrame(.vertical) 把纵向 ScrollView 缩成 634pt 导致底部/顶部被硬切一刀的 bug。
-        GeometryReader { safe in
-            let topInset = safe.safeAreaInsets.top
-            let bottomInset = safe.safeAreaInsets.bottom
-            let fullWidth = max(1, safe.size.width)
-            let fullHeight = max(1, safe.size.height + topInset + bottomInset)
-            let fullSize = CGSize(width: fullWidth, height: fullHeight)
-
-            ZStack(alignment: .top) {
-                if !isFuture && !isPreWorkoutPreview {
-                    workoutHorizontalPager(pageSize: fullSize, topInset: topInset, bottomInset: bottomInset)
-                } else {
-                    workoutSetsScrollContent(topInset: topInset, bottomInset: bottomInset)
-                        .frame(width: fullWidth, height: fullHeight, alignment: .top)
-                }
-
-                if !confirmFinish {
-                    // 覆盖物理顶沿 y = 0 到导航栏下沿 + 20pt 羽化区，让滑过顶栏与状态栏的卡片真实透出渐进毛玻璃。
-                    BojiProgressiveEdgeBlur(edge: .top)
-                        .frame(width: fullWidth, height: max(1, topInset + 20))
-                        .allowsHitTesting(false)
-                }
+        // BUILD219：与记录页完全同源架构——彻底隐藏系统导航栏，用全屏 ZStack(alignment: .top) + 纯 SwiftUI 悬浮顶栏
+        // 叠加 BojiProgressiveTopFade 渐进毛玻璃，卡片上滑自然穿过顶栏与状态栏背后，彻底消除实心栏与水平硬切线。
+        ZStack(alignment: .top) {
+            if !isFuture && !isPreWorkoutPreview {
+                workoutHorizontalPager
+            } else {
+                workoutSetsScrollContent
             }
-            .frame(width: fullWidth, height: fullHeight, alignment: .top)
-            .offset(y: -topInset)
+
+            if !confirmFinish {
+                workoutFloatingTopBar
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 16)
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        BojiProgressiveTopFade()
+                            .padding(.bottom, -12)
+                    }
+                    .zIndex(2)
+            }
         }
         .bojiOnChange(of: consoleHeight) { _, height in updateConsoleReserve(height) }
         .onAppear { updateConsoleReserve(consoleHeight) }
@@ -335,20 +333,141 @@ struct WorkoutView: View {
         }
     }
 
+    /// 纯 SwiftUI 悬浮顶栏：左「收起/返回 + BOJI Q1.0 自动感应发光胶囊」 / 中「计时 + 场次切换」 / 右「完成 + 更多」。
+    private var workoutFloatingTopBar: some View {
+        ZStack {
+            // 中间：绝对居中计时器与多场次切换
+            Group {
+                if !isFuture && !isPreWorkoutPreview {
+                    VStack(spacing: 0) {
+                        TrainingElapsedLabel(date: selectedDate)
+                        if let sessions = day.workoutSessions, sessions.count > 1 {
+                            Menu {
+                                ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
+                                    Button {
+                                        _ = store.selectWorkoutSession(session.id, on: selectedDate)
+                                    } label: {
+                                        HStack {
+                                            Text("第 \(index + 1) 场（\(session.savedAt == nil ? "待确认" : "已确认")）")
+                                            if session.id == day.activeWorkoutSessionID {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }
+                                    }
+                                }
+                                if let id = day.activeWorkoutSessionID, EmptyWorkoutSessionRules.canRemove(id, from: day) {
+                                    Divider()
+                                    Button("删除这次空白训练", role: .destructive) {
+                                        _ = store.removeEmptyWorkoutSession(id, on: selectedDate)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    let currentIndex = (sessions.firstIndex(where: { $0.id == day.activeWorkoutSessionID }) ?? 0) + 1
+                                    Text("第 \(currentIndex) 场")
+                                    Image(systemName: "chevron.down")
+                                }
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(BojiColor.textSecondary)
+                            }
+                        }
+                    }
+                } else {
+                    Text(isFuture ? "当天安排" : "训前准备")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                }
+            }
+
+            // 左右两翼：原生 Liquid Glass 控件簇
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        BojiHaptics.tick()
+                        if let onCollapse {
+                            onCollapse()
+                        } else {
+                            dismissWorkout()
+                        }
+                    } label: {
+                        Image(systemName: collapseSymbol)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .frame(width: 36, height: 36)
+                            .bojiLiquidGlass(in: Circle(), interactive: true)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.bojiTap)
+                    .accessibilityLabel(collapseSymbol == "chevron.down" ? "收起" : "返回")
+                    .accessibilityIdentifier("v2-workout-collapse")
+
+                    if !isFuture && !isPreWorkoutPreview && !hasFinished, let watchSync = watchSyncRef {
+                        WorkoutWatchAutoDetectCapsule219(watchSync: watchSync) {
+                            watchSync.syncPlan(from: store, on: selectedDate)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 6) {
+                    if !isFuture && !log.exercises.isEmpty {
+                        let canFinish = log.completedSets > 0
+                        Button {
+                            keypad.persistIfEdited(store: store, date: selectedDate, plan: isFuture)
+                            keypad.close()
+                            afterKeyboard {
+                                if hasFinished {
+                                    finishWorkout()
+                                } else {
+                                    BojiHaptics.selection()
+                                    finishReviewOwner = store.editingAccountID
+                                    finishReviewSession = day.activeWorkoutSessionID
+                                    finishReviewEndedAt = Date()
+                                    confirmFinish = true
+                                }
+                            }
+                        } label: {
+                            Text(hasFinished ? "保存" : "完成")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(canFinish ? BojiColor.invertedInk : BojiColor.textTertiary)
+                                .padding(.horizontal, 14)
+                                .frame(height: 36)
+                                .background {
+                                    if canFinish {
+                                        Capsule().fill(BojiColor.textPrimary)
+                                    } else {
+                                        Color.clear.bojiLiquidGlass(in: Capsule(), interactive: false)
+                                    }
+                                }
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.bojiTap)
+                        .disabled(!canFinish)
+                        .accessibilityLabel(hasFinished ? "保存训练修改" : "结束并保存本次训练")
+                    }
+
+                    workoutMoreMenu
+                }
+            }
+        }
+        .frame(height: 38)
+    }
+
     @ViewBuilder
-    private func workoutHorizontalPager(pageSize: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
+    private var workoutHorizontalPager: some View {
         if #available(iOS 17.0, *) {
-            // BUILD219：与记录页一致，使用 ForEach + scrollTargetLayout + scrollPosition(id:) + 水平居中锚点；
-            // 每页使用显式全屏 pageSize（绝不用会扣减安全区的 containerRelativeFrame(.vertical)），上下真正穿透毛玻璃。
+            // 与记录页同源：ForEach + bojiRelativeFrame(.horizontal) + bojiScrollTargets() + 水平居中锚点，
+            // 纵向滚动区完整延展至顶栏与状态栏背后，零硬切边、零 GeometryReader 偏移抖动。
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
                     ForEach(WorkoutPage219.allCases, id: \.self) { page in
                         Group {
                             switch page {
                             case .music:
-                                WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: topInset, bottomInset: bottomInset)
+                                WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: Self.floatingTopBarSpacerHeight)
                             case .sets:
-                                workoutSetsScrollContent(topInset: topInset, bottomInset: bottomInset)
+                                workoutSetsScrollContent
                             case .stats:
                                 WorkoutStatsPage219(
                                     exercises: log.exercises,
@@ -356,8 +475,7 @@ struct WorkoutView: View {
                                     fallbackStart: log.workoutStartedAt ?? day.workoutStartedAt,
                                     bodyKG: store.effectiveWeightKilograms(for: selectedDate) ?? store.state.profile.weight,
                                     watchSync: watchSyncRef,
-                                    topInset: topInset,
-                                    bottomInset: bottomInset,
+                                    topInset: Self.floatingTopBarSpacerHeight,
                                     onJumpToExercise: { exID in
                                         expandedExerciseIDs.insert(exID)
                                         withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
@@ -371,14 +489,12 @@ struct WorkoutView: View {
                                 )
                             }
                         }
-                        .frame(width: pageSize.width, height: pageSize.height, alignment: .top)
+                        .bojiRelativeFrame(.horizontal)
                         .id(page)
                     }
                 }
-                .scrollTargetLayout()
+                .bojiScrollTargets()
             }
-            .frame(width: pageSize.width, height: pageSize.height)
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $scrolledPage)
             .defaultScrollAnchor(UnitPoint(x: 0.5, y: 0.0))
@@ -409,10 +525,10 @@ struct WorkoutView: View {
             }
         } else {
             TabView(selection: $activePage) {
-                WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: topInset, bottomInset: bottomInset)
+                WorkoutMusicPage219(sessionID: day.activeWorkoutSessionID, topInset: Self.floatingTopBarSpacerHeight)
                     .tag(WorkoutPage219.music)
 
-                workoutSetsScrollContent(topInset: topInset, bottomInset: bottomInset)
+                workoutSetsScrollContent
                     .tag(WorkoutPage219.sets)
 
                 WorkoutStatsPage219(
@@ -421,8 +537,7 @@ struct WorkoutView: View {
                     fallbackStart: log.workoutStartedAt ?? day.workoutStartedAt,
                     bodyKG: store.effectiveWeightKilograms(for: selectedDate) ?? store.state.profile.weight,
                     watchSync: watchSyncRef,
-                    topInset: topInset,
-                    bottomInset: bottomInset,
+                    topInset: Self.floatingTopBarSpacerHeight,
                     onJumpToExercise: { exID in
                         expandedExerciseIDs.insert(exID)
                         withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
@@ -435,7 +550,6 @@ struct WorkoutView: View {
                 )
                 .tag(WorkoutPage219.stats)
             }
-            .frame(width: pageSize.width, height: pageSize.height)
             .tabViewStyle(.page(indexDisplayMode: .never))
             .scrollDisabled(keypad.isOpen)
             .bojiOnChange(of: keypad.isOpen) { _, open in
@@ -444,30 +558,29 @@ struct WorkoutView: View {
         }
     }
 
-    private func workoutSetsScrollContent(topInset: CGFloat = 0, bottomInset: CGFloat = 0) -> some View {
+    private var workoutSetsScrollContent: some View {
         ScrollViewReader { proxy in
         ScrollView {
             // BUILD179 #6：原来外层、内层都是 LazyVStack。每保存一组，store 一变所有动作卡重算，
             // LazyVStack 会按「估算高度」重新排一次，滚动位置被修正 → 卡片上下抖一下。
             // 一天的动作最多十几个，用普通 VStack 高度是确定的，保存一组不会再跳。
             VStack(spacing: 18) {
+                Color.clear.frame(height: Self.floatingTopBarSpacerHeight).accessibilityHidden(true)
                 Text(ClubDates.label(selectedDate, format: "M月d日 EEEE"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 trainingContent
-                // 为底部悬浮操作台（三胶囊 / 休息条 / 键盘 / 保存计划）+ 底部安全区预留高度。
+                // 为底部悬浮操作台（三胶囊 / 休息条 / 键盘 / 保存计划）预留高度。
                 // 变高立即生效，变矮延后平滑收回：列表从上往下排，底部留白变化不会推动上面的卡片。
                 if !log.exercises.isEmpty || !isFuture {
-                    Color.clear.frame(height: max(isFuture ? 156 : WorkoutFloatingDock219.dockReserveHeight + 48, consoleReserve) + bottomInset).accessibilityHidden(true)
+                    Color.clear.frame(height: max(isFuture ? 156 : WorkoutFloatingDock219.dockReserveHeight + 48, consoleReserve)).accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, ClubUI.pageInset)
-            .padding(.top, 8 + bojiLegacyWorkoutTopInset(topInset))
+            .padding(.top, 4)
             .padding(.bottom, ClubUI.pageInset)
         }
-        .bojiWorkoutScrollMargins(top: topInset, bottom: bottomInset)
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .bojiWorkoutIndicatorTopInset(Self.floatingTopBarSpacerHeight)
         .scrollDismissesKeyboard(.interactively)
         // 打开键盘时，把正在填的那一组滚到操作台上方。
         .bojiOnChange(of: keypad.target?.setID) { _, id in
@@ -482,7 +595,8 @@ struct WorkoutView: View {
             guard let exID else { return }
             DispatchQueue.main.async {
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.34)) {
-                    proxy.scrollTo("exercise-card-\(exID)", anchor: .top)
+                    // 停在悬浮顶栏下方（y = 0.12），避免动作卡标题被 56pt 悬浮顶栏遮挡
+                    proxy.scrollTo("exercise-card-\(exID)", anchor: UnitPoint(x: 0.5, y: 0.12))
                 }
                 jumpToExerciseID = nil
             }
@@ -545,77 +659,7 @@ struct WorkoutView: View {
         }
         .bojiOnChange(of: log.exercises.map(\.id)) { _, _ in refreshLastTimeSets() }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                if !isFuture && !isPreWorkoutPreview {
-                    VStack(spacing: 0) {
-                        TrainingElapsedLabel(date: selectedDate)
-                        if let sessions = day.workoutSessions, sessions.count > 1 {
-                            Menu {
-                                ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
-                                    Button {
-                                        _ = store.selectWorkoutSession(session.id, on: selectedDate)
-                                    } label: {
-                                        HStack {
-                                            Text("第 \(index + 1) 场（\(session.savedAt == nil ? "待确认" : "已确认")）")
-                                            if session.id == day.activeWorkoutSessionID {
-                                                Image(systemName: "checkmark")
-                                            }
-                                        }
-                                    }
-                                }
-                                if let id = day.activeWorkoutSessionID, EmptyWorkoutSessionRules.canRemove(id, from: day) {
-                                    Divider()
-                                    Button("删除这次空白训练", role: .destructive) {
-                                        _ = store.removeEmptyWorkoutSession(id, on: selectedDate)
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    let currentIndex = (sessions.firstIndex(where: { $0.id == day.activeWorkoutSessionID }) ?? 0) + 1
-                                    Text("第 \(currentIndex) 场")
-                                    Image(systemName: "chevron.down")
-                                }
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(BojiColor.textSecondary)
-                            }
-                        }
-                    }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                if !isFuture && !log.exercises.isEmpty {
-                    Button {
-                        // BUILD178：键盘还开着时先收键盘、等收起动画结束再弹保存确认。
-                        // 原来两者同时出现：弹窗被键盘挡住、键盘又拿着焦点，两边都点不动。
-                        // 收键盘会触发输入框失焦，正在改的重量/次数先存进记录，确认页的数字才是最新的。
-                        keypad.persistIfEdited(store: store, date: selectedDate, plan: isFuture)
-                        keypad.close()
-                        afterKeyboard {
-                            if hasFinished {
-                                finishWorkout()
-                            } else {
-                                BojiHaptics.selection()
-                                finishReviewOwner = store.editingAccountID
-                                finishReviewSession = day.activeWorkoutSessionID
-                                finishReviewEndedAt = Date()
-                                confirmFinish = true
-                            }
-                        }
-                    } label: {
-                        Text(hasFinished ? "保存" : "完成")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(log.completedSets == 0 ? BojiColor.textTertiary : BojiColor.invertedInk)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(BojiColor.textPrimary)
-                    .disabled(log.completedSets == 0)
-                    .accessibilityLabel(hasFinished ? "保存训练修改" : "结束并保存本次训练")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) { workoutMoreMenu }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .alert("训练标题", isPresented: $showTitleEditor) {
             TextField("例如：肩与核心训练", text: $titleDraft)
             Button("保存") {
@@ -688,7 +732,6 @@ struct WorkoutView: View {
             if shown { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
         }
         // BUILD196 #4：结束确认不再单独弹 sheet，而是在训练页这一层从下面推上来（同一个全屏流程里换内容）。
-        .toolbar(confirmFinish ? .hidden : .visible, for: .navigationBar)
         .overlay {
             if confirmFinish {
                 Group {
@@ -1427,8 +1470,10 @@ struct WorkoutView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(BojiColor.textPrimary)
-                .frame(width: BojiSize.minimumTap, height: BojiSize.minimumTap)
+                .frame(width: 36, height: 36)
+                .bojiLiquidGlass(in: Circle(), interactive: true)
                 .contentShape(Circle())
         }
         .accessibilityLabel("更多操作")

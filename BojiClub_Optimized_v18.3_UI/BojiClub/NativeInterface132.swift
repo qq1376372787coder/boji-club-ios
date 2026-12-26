@@ -483,8 +483,7 @@ struct ManagedPlanList: View {
                 }
                 .sheet(item: $workout) { route in
                     ClubNavigationStack132 {
-                        WorkoutView(selectedDate: .constant(route.date), focused: true)
-                            .toolbar { ToolbarItem(placement: .cancellationAction) { DismissButton() } }
+                        WorkoutView(selectedDate: .constant(route.date), focused: true, collapseSymbol: "chevron.down")
                     }
                     .environment(\.clubEmbeddedNavigation132, false)
                     .environment(\.clubPushed132, false)

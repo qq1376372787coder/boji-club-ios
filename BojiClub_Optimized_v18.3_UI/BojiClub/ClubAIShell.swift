@@ -983,23 +983,14 @@ struct ClubAIShellView: View {
                     // BUILD181 #3：沿用训练页的呈现身份，结束确认面板往下收的同时，后面露出来的已经是完成页。
                     pendingTrainingRoute = nil
                     workoutCover = .completion(snapshot, presentation: workoutCover?.id ?? "")
+                },
+                collapseSymbol: "chevron.down",
+                onCollapse: {
+                    workoutCover = nil
                 }
             )
             .id(route.id)
             .modifier(WorkoutZoomTransition(namespace: workoutZoom, enabled: !route.skipZoomTransition && !route.revealFromCountdown))
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        BojiHaptics.tick()
-                        workoutCover = nil
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 14, weight: .semibold))
-                    }
-                    .accessibilityLabel("收起")
-                    .accessibilityIdentifier("v2-workout-collapse")
-                }
-            }
         }
         // BUILD196 #3：从倒计时进来时，先盖一层倒计时的底色再淡出——视觉上就是「GO 溶解，记录页浮现」。
         .overlay {

@@ -2,9 +2,6 @@ import SwiftUI
 import UIKit
 import CryptoKit
 
-/// Swift 6.2 起 `Array.remove(at:)` 与 `RangeReplaceableCollection.remove(at:)` 的签名撞车：
-/// 结果被丢弃、又落在泛型闭包里（例如 `withAnimation { … }`）时编译器会报
-/// “ambiguous use of 'remove(at:)'”。这里套一层泛型上下文，候选只剩协议扩展那一个。
 private func bojiRemoveElementAt<T: RangeReplaceableCollection>(_ collection: T, at index: T.Index) -> T {
     var copy = collection
     _ = copy.remove(at: index)
