@@ -276,6 +276,47 @@ def group_builds(token: str, group_id: str):
     return out
 
 
+def submit_beta_review(token: str, build_id: str, wait: int = 0):
+    """把构建提交 Beta App Review（外部测试组可用前提）。
+
+    坑：资源名是 betaAppReviewSubmissions，不是 betaReviewSubmissions——
+    用错名字会拿到 PATH_ERROR "does not match a defined resource type"。
+    提交后构建的审核状态在 /v1/betaAppReviewSubmissions/{id} 的
+    attributes.betaReviewState，状态流转 WAITING_FOR_REVIEW -> APPROVED。
+    """
+    sub_id = None
+    try:
+        link = api_request("GET", "/v1/builds/{}/relationships/betaAppReviewSubmission".format(build_id), token)
+        data = link.get("data")
+        if data:
+            sub_id = data.get("id")
+    except ApiError:
+        sub_id = None
+
+    if not sub_id:
+        body = {"data": {"type": "betaAppReviewSubmissions",
+                         "relationships": {"build": {"data": {"type": "builds", "id": build_id}}}}}
+        created = api_request("POST", "/v1/betaAppReviewSubmissions", token, body=body)
+        sub_id = created["data"]["id"]
+        state = (created.get("data", {}).get("attributes") or {}).get("betaReviewState")
+    else:
+        state = None
+
+    deadline = time.time() + max(0, wait)
+    while True:
+        if state is None:
+            resp = api_request("GET", "/v1/betaAppReviewSubmissions/{}".format(sub_id), token)
+            attrs = resp.get("data", {}).get("attributes") or {}
+            state = attrs.get("betaReviewState")
+            submitted = attrs.get("submittedDate")
+        else:
+            submitted = None
+        if state in ("APPROVED", "REJECTED") or time.time() >= deadline:
+            return {"submission_id": sub_id, "betaReviewState": state, "submittedDate": submitted}
+        print("等待 Beta App Review 审核 ...", file=sys.stderr, flush=True)
+        time.sleep(20)
+
+
 def project_build_number(project_dir: str, scheme: str) -> int:
     """从 Xcode 工程里读 CURRENT_PROJECT_VERSION（读不到返回 0）。"""
     import glob
@@ -336,6 +377,12 @@ def main():
     p.add_argument("--bundle-id", required=True)
     p.add_argument("--group", required=True)
 
+    p = sub.add_parser("beta-review")
+    p.add_argument("--bundle-id", required=True)
+    p.add_argument("--version", required=True)
+    p.add_argument("--build", required=True)
+    p.add_argument("--wait", type=int, default=0)
+
     p = sub.add_parser("project-build-number")
     p.add_argument("--project-dir", required=True)
     p.add_argument("--scheme", required=True)
@@ -372,6 +419,13 @@ def main():
     elif args.cmd == "group-builds":
         group_id = ensure_group(token, args.bundle_id, args.group)
         print(json.dumps(group_builds(token, group_id), ensure_ascii=False, indent=2))
+    elif args.cmd == "beta-review":
+        meta = find_build(token, args.bundle_id, args.version, args.build, args.wait)
+        if not meta:
+            raise SystemExit("在 App Store Connect 里没找到该构建（版本 {} / 构建号 {}）".format(
+                args.version, args.build))
+        review = submit_beta_review(token, meta["id"], args.wait)
+        print(json.dumps({"build": meta, "betaReview": review}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
