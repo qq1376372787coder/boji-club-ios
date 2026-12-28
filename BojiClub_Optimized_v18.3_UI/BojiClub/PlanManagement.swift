@@ -1122,6 +1122,7 @@ struct BojiWorkoutPreviewSheet: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var watchSync: BojiWatchSyncService
     @EnvironmentObject private var airpods: BojiAirPodsMotionService
+    @ObservedObject private var voiceCoach = BojiVoiceCoach221.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var countdownValue: Int? = nil
@@ -1270,8 +1271,8 @@ struct BojiWorkoutPreviewSheet: View {
         if !watchSync.isPaired { return "还没配对 Apple Watch" }
         return "手表上还没装薄肌"
     }
-    /// #11：AirPods 必须已连接支持头部追踪的耳机且有运动权限才能开启。
-    private var airpodsAvailable: Bool { airpods.isHeadphoneRouteActive && !airpods.hasConfirmedNonMotionHeadphone && !airpods.authorizationDenied && airpods.linkState != .unauthorized && airpods.linkState != .unsupported }
+    /// BUILD221：耳机语音教练支持所有 AirPods 与蓝牙/有线耳机，无需头部追踪传感器。
+    private var airpodsAvailable: Bool { airpods.isHeadphoneConnected }
 
     /// BUILD169：按动作逐个估算，而不是「总组数 × 2.1 分钟」（休息、计时动作都没算进去，30 分钟有氧只算 2 分钟）。
     /// 力量：每组 次数 × 3 秒 + 组间休息（最后一组不算）；计时 / 有氧：按设定时长；每换一个动作 +60 秒；开头热身 5 分钟。
@@ -2051,20 +2052,15 @@ struct BojiWorkoutPreviewSheet: View {
                     watchSync.syncPlan(from: store, on: date)
                 }
                 BojiAssistChip(
-                    symbol: "airpodspro",
-                    title: "点头记组",
-                    isOn: airpods.nodConfirmEnabled,
+                    symbol: "waveform",
+                    title: "语音教练",
+                    isOn: voiceCoach.voiceCoachEnabled,
                     available: airpodsAvailable,
-                    unavailableHint: airpods.authorizationDenied ? "需要「运动与健身」权限，请在系统设置中开启" : "未连接 AirPods，戴上并连接后才能开启",
-                    helpTitle: "AirPods 点头确认",
-                    helpText: "戴着 AirPods，做完一组点一下头就记下。不录音。"
+                    unavailableHint: "连接任意 AirPods 或蓝牙耳机后自动启用，未连耳机绝不外放",
+                    helpTitle: "耳机语音教练",
+                    helpText: "戴着耳机练力量时，自动识别动作、确认记组与组间休息倒计时都会用台湾女声轻柔播报，自动压低音乐音量；未连耳机时绝不外放。"
                 ) {
-                    airpods.nodConfirmEnabled.toggle()
-                    if airpods.nodConfirmEnabled {
-                        airpods.startHeadPreview(allowSimulatorFallback: false)
-                    } else {
-                        airpods.stopHeadPreviewIfIdle()
-                    }
+                    voiceCoach.voiceCoachEnabled.toggle()
                 }
                 BojiAssistChip(
                     symbol: "timer",
@@ -2304,9 +2300,7 @@ struct BojiWorkoutPreviewSheet: View {
                     BojiWorkoutLocationCapture.shared.captureIfAuthorized(for: sid)
                 }
                 capturedWatch.syncPlan(from: capturedStore, on: targetDate)
-                if capturedAirpods.nodConfirmEnabled {
-                    capturedAirpods.startHeadPreview(allowSimulatorFallback: false)
-                }
+                capturedAirpods.setWorkoutStandby(true)
             }
         }
     }

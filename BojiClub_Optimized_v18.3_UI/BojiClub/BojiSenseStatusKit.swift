@@ -104,21 +104,16 @@ enum BojiSenseStatusKit {
 
     // MARK: - AirPods（按服务实例，区分「连接」与「姿态流」）
 
-    /// 「耳机状态」区分支持头部追踪的 AirPods 与普通蓝牙/有线耳机，避免非空间音频耳机误报可用。
+    /// 耳机连接状态：所有 AirPods 与蓝牙/有线耳机都支持力量训练语音教练，连上即显示绿色「已连接」。
+    /// 头部姿态追踪能力（跑步姿态专用）由 `airpodsMotionText` 独立说明，不再把普通耳机标为橙色告警。
     static func airpodsText(_ service: BojiAirPodsMotionService) -> String {
-        if service.authorizationDenied || service.linkState == .unauthorized { return "需要权限" }
-        if service.isMotionHeadphoneConnected || service.isStreamingHeadMotion { return "已连接" }
-        if service.isHeadphoneRouteActive && service.hasConfirmedNonMotionHeadphone { return "普通耳机" }
-        if service.isHeadphoneRouteActive { return "已连接" }
+        if service.isHeadphoneConnected { return "已连接" }
         return "未连接"
     }
 
     static func airpodsColor(_ service: BojiAirPodsMotionService) -> Color {
-        if service.authorizationDenied || service.linkState == .unauthorized { return .red }
-        if service.isMotionHeadphoneConnected || service.isStreamingHeadMotion { return BojiColor.emerald }
-        if service.isHeadphoneRouteActive && service.hasConfirmedNonMotionHeadphone { return .orange }
-        if service.isHeadphoneRouteActive { return BojiColor.emerald }
-        return .orange
+        if service.isHeadphoneConnected { return BojiColor.emerald }
+        return BojiColor.textTertiary
     }
 
     /// 姿态检测状态单独一行：清晰区分「正在追踪 / 支持且就绪 / 普通耳机不支持 / 未佩戴」。

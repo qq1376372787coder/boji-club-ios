@@ -770,12 +770,20 @@ final class BojiRestAlertEngine {
     private static let stateLock = NSLock()
     private nonisolated(unsafe) static var _hasActiveTimer = false
     private nonisolated(unsafe) static var _isAppActive = true
-    /// 供 UNUserNotificationCenterDelegate.willPresent 线程安全判断前台是否由本引擎接管强提醒。
-    /// 仅当计时进行中且 App 真正处于前台活跃状态时返回 true，退后台或锁屏立即把响铃权交给系统通知。
+    /// 供 UNUserNotificationCenterDelegate.willPresent 线程安全判断前台或耳机语音保活期是否已由本引擎接管强提醒。
     nonisolated static var isManagingForegroundAlert: Bool {
         stateLock.lock()
-        defer { stateLock.unlock() }
-        return _hasActiveTimer && _isAppActive
+        let hasTimer = _hasActiveTimer
+        let active = _isAppActive
+        stateLock.unlock()
+        guard hasTimer else { return false }
+        if active { return true }
+        return BojiAirPodsMotionService.isBackgroundAudioKeepaliveActive && BojiVoiceCoach221.isRestVoiceHandlingActive
+    }
+
+    private var canDeliverAlertInCurrentState: Bool {
+        UIApplication.shared.applicationState == .active
+            || (BojiAirPodsMotionService.isBackgroundAudioKeepaliveActive && BojiVoiceCoach221.shared.canDeliverRestVoice)
     }
 
     private static func setHasActiveTimer(_ active: Bool) {
@@ -852,8 +860,8 @@ final class BojiRestAlertEngine {
                 let wait = preTime.timeIntervalSinceNow
                 try? await Task.sleep(for: .seconds(wait))
                 guard !Task.isCancelled, self.activeDeadline == deadline else { return }
-                if UIApplication.shared.applicationState == .active {
-                    self.playPreAlert()
+                if self.canDeliverAlertInCurrentState {
+                    self.playPreAlert(remainingSeconds: lead)
                 }
             }
             for step in [3, 2, 1] {
@@ -874,7 +882,7 @@ final class BojiRestAlertEngine {
             guard !Task.isCancelled, self.activeDeadline == deadline else { return }
             Self.setHasActiveTimer(false)
             self.activeDeadline = nil
-            if UIApplication.shared.applicationState == .active {
+            if self.canDeliverAlertInCurrentState {
                 self.playRestFinished()
             }
         }
@@ -888,8 +896,11 @@ final class BojiRestAlertEngine {
         BojiRestAlertAudio.shared.stop()
     }
 
-    func playPreAlert() {
-        BojiRestAlertAudio.shared.playPreAlert()
+    func playPreAlert(remainingSeconds: Int = 29) {
+        let voiced = BojiVoiceCoach221.shared.announceRestPreAlert(remainingSeconds: remainingSeconds)
+        if !voiced {
+            BojiRestAlertAudio.shared.playPreAlert()
+        }
         playPattern(events: [
             CHHapticEvent(eventType: .hapticTransient, parameters: [
                 CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.90),
@@ -911,7 +922,9 @@ final class BojiRestAlertEngine {
     }
 
     func playCountdownTick(_ step: Int) {
-        BojiRestAlertAudio.shared.playTick(step)
+        if !BojiVoiceCoach221.shared.isSpeaking {
+            BojiRestAlertAudio.shared.playTick(step)
+        }
         playPattern(events: [
             CHHapticEvent(eventType: .hapticTransient, parameters: [
                 CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.85),
@@ -921,7 +934,10 @@ final class BojiRestAlertEngine {
     }
 
     func playRestFinished() {
-        BojiRestAlertAudio.shared.playFinished()
+        let voiced = BojiVoiceCoach221.shared.announceRestFinished()
+        if !voiced {
+            BojiRestAlertAudio.shared.playFinished()
+        }
         var events: [CHHapticEvent] = []
         for burst in 0..<3 {
             let t = Double(burst) * 0.36

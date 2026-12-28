@@ -2934,6 +2934,34 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         )
         pendingConfirm = pending
         queuedConfirmationCount = pendingQueue.count
+
+        // BUILD221：同步给 iPhone 耳机语音教练，空白模板自由识别也能即时语音播报动作名与次数
+        let freeformAutoEvent = BojiWatchSetEvent(
+            kind: .autoDetectedSet,
+            dateKey: plan?.dateKey ?? "",
+            exerciseID: exID,
+            setID: setID,
+            reps: reps,
+            weight: 0,
+            durationSeconds: nil,
+            confidence: max(top1.confidence, conf),
+            detectedFamily: top1.canonicalClass.motionFamily,
+            detectedReps: reps,
+            repConfidence: conf,
+            tempoSecondsPerRep: exactCount.tempoSecondsPerRep ?? output.tempoSecondsPerRep,
+            restSecondsActual: actualRest,
+            proposedReps: reps,
+            senseTier: .autoCount,
+            activeSeconds: output.activeDurationSeconds,
+            velocityLossRatio: exactCount.velocityLossRatio ?? output.velocityLossRatio,
+            isNearFailure: (exactCount.isNearFailure || output.isNearFailure) ? true : nil,
+            repConsistencyScore: exactCount.consistencyScore,
+            modelTag: "boji_q2_freeform",
+            usedPersonalTemplate: nil,
+            freeformExerciseName: top1.exerciseName,
+            freeformCanonicalClass: top1.canonicalClass.rawValue
+        )
+        sendEventToPhone(freeformAutoEvent, imuSamples: [])
     }
 
     /// 上一组处理完（确认或误触）后，把排队等着的下一组顶上来。

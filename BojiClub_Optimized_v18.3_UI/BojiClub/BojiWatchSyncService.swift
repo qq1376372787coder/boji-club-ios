@@ -1084,6 +1084,21 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
         }
         if let freeformName = event.freeformExerciseName,
            !freeformName.isEmpty,
+           event.kind == .autoDetectedSet {
+            rememberProcessedEvent(event.id)
+            lastAutoEvent = event
+            airpods.refreshAudioRouteNow()
+            airpods.setWorkoutStandby(true)
+            BojiVoiceCoach221.shared.announceAutoDetectedSet(
+                exerciseName: freeformName,
+                canonicalClassRaw: event.freeformCanonicalClass,
+                reps: event.detectedReps ?? event.reps,
+                durationSeconds: event.durationSeconds
+            )
+            return
+        }
+        if let freeformName = event.freeformExerciseName,
+           !freeformName.isEmpty,
            (event.kind == .confirmedSet || event.kind == .adjustedSet),
            let date = ClubDates.date(fromKey: event.dateKey),
            store.log(for: date).trainingLog.exercises.first(where: { $0.id == event.exerciseID }) == nil {
@@ -1099,6 +1114,20 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
             if saved {
                 rememberProcessedEvent(event.id)
                 ackEvent(event, ok: true)
+                let updatedDay = store.log(for: date).trainingLog
+                let freeformEx = updatedDay.exercises.first(where: { $0.sets.contains(where: { $0.id == event.setID }) })
+                let doneSets = freeformEx?.sets.filter(\.validCompletion).count ?? 1
+                let restDefault = UserDefaults.standard.object(forKey: "training.rest.seconds") as? Int ?? 60
+                let restSecs = max(0, event.restTotalSeconds ?? restDefault)
+                BojiVoiceCoach221.shared.announceSetConfirmed(
+                    setID: event.setID,
+                    exerciseName: freeformName,
+                    completedSetNumber: doneSets,
+                    totalSets: 0,
+                    restSeconds: restSecs,
+                    smartRestReason: nil,
+                    isNewPR: false
+                )
                 syncPlan(from: store, on: date)
                 NotificationCenter.default.post(name: .bojiWatchCommittedSet, object: nil, userInfo: ["dateKey": event.dateKey])
             } else {
@@ -1114,17 +1143,12 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
             retainUnresolvedEvent(event, imuSamples: imuSamples)
             return
         }
-        // 手表自动判组刚到时先即时刷新一次耳机音频路由与权限，避免锁屏后台期间路由通知被延迟导致误判为未连接。
+        // 手表自动判组刚到时先即时刷新一次耳机音频路由，确保锁屏后台期间也能立即通过耳机语音教练播报。
         if event.kind == .autoDetectedSet {
             airpods.refreshAudioRouteNow()
             airpods.setWorkoutStandby(true)
         }
-        // BUILD181：需要 AirPods 点头二次确认的事件，不能现在就写入去重表——
-        // 真正入账要等用户在门控里确认。若此刻写入后 App 被杀，手表重发的同一事件会被
-        // 第 243 行直接丢弃，这一组永久丢失。延后到 onConfirm / onReject 里再写。
-        let needsNodConfirmation = event.kind == .autoDetectedSet
-            && airpods.canDetectHeadGestures
-        if !needsNodConfirmation && event.kind != .confirmedSet && event.kind != .adjustedSet {
+        if event.kind != .confirmedSet && event.kind != .adjustedSet {
             rememberProcessedEvent(event.id)
         }
         lastAutoEvent = event
@@ -1154,54 +1178,22 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
             return
         }
 
-        // BUILD169：手表识别到一组时，手表自己会弹确认卡。手机端只在戴着耳机、可以点头确认时才同时开确认门，
-        // 否则用户要在手表和手机上各确认一次。手表确认后会发 confirmedSet，下面照常记入。
-        if event.kind == .autoDetectedSet,
-           airpods.canDetectHeadGestures {
-            let usedDetected = event.detectedReps != nil
-                && (event.repConfidence ?? 0) >= 0.45
-                && (1...60).contains(event.detectedReps ?? 0)
-            let summary: String = {
-                if set.durationSeconds != nil {
-                    return "\(event.durationSeconds ?? set.durationSeconds ?? 30) 秒"
+        // BUILD221：手表识别到一组时，保留手表原确认交互；耳机端不再弹点头确认门控，改为台湾女声即时语音播报识别结果。
+        if event.kind == .autoDetectedSet {
+            let spokenReps: Int? = {
+                if set.durationSeconds != nil { return nil }
+                if let detected = event.detectedReps,
+                   (event.repConfidence ?? 0) >= 0.45,
+                   (1...60).contains(detected) {
+                    return detected
                 }
-                if usedDetected, let detected = event.detectedReps {
-                    let isHighConf = (event.senseTier == .autoCount) && (event.repConfidence ?? 0) >= 0.65
-                    return isHighConf ? "识别到 \(detected) 次" : "参考识别 \(detected) 次"
-                }
-                return "未数清，按计划 \(event.reps) 次，请核对"
+                return event.reps > 0 ? event.reps : nil
             }()
-            airpods.openConfirmationGate(
-                title: "第 \(ex.sets.filter(\.validCompletion).count + 1) 组已完成  \(ex.displayName)",
-                subtitle: "\(summary)，轻点头确认记入，摇头取消",
-                exerciseID: ex.id,
-                setID: set.id,
-                date: date,
-                reps: event.reps,
-                weight: event.weight,
-                durationSeconds: event.durationSeconds,
-                sourceBadge: "手表",
-                onConfirm: { [weak self] in
-                    guard let self else { return }
-                    self.rememberProcessedEvent(event.id)
-                    BojiSenseQualityCenter.shared.resolveFromPhone(setID: event.setID, reps: event.reps, owner: store.editingAccountID)
-                    self.commitConfirmedSet(event: event, in: store, date: date, fallbackSet: set, exerciseName: ex.displayName, samples: imuSamples)
-                },
-                onReject: { [weak self] in
-                    guard let self else { return }
-                    self.rememberProcessedEvent(event.id)
-                    BojiSenseQualityCenter.shared.resolveFromPhone(setID: event.setID, reps: nil, owner: store.editingAccountID)
-                    flywheel.appendRecord(
-                        exerciseName: ex.displayName,
-                        family: .nonExerciseRest,
-                        labelSource: .falsePositiveNoise,
-                        reps: 0,
-                        weight: 0,
-                        samples: imuSamples,
-                        detectedReps: event.detectedReps,
-                        confirmedReps: 0
-                    )
-                }
+            BojiVoiceCoach221.shared.announceAutoDetectedSet(
+                exerciseName: ex.displayName,
+                canonicalClassRaw: event.freeformCanonicalClass,
+                reps: spokenReps,
+                durationSeconds: set.durationSeconds != nil ? (event.durationSeconds ?? set.durationSeconds) : nil
             )
         } else if event.kind == .rejectedSet {
             airpods.dismissPendingConfirmation(for: event.setID)
@@ -1347,12 +1339,31 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
                 }
             }
         }
-        let exRest: Int = {
+        let currentDay = store.log(for: date).trainingLog
+        let savedExercise = currentDay.exercises.first(where: { $0.id == event.exerciseID })
+        let smartRestDetail: BojiSmartRest.Suggestion? = {
             let defaultRest = UserDefaults.standard.object(forKey: "training.rest.seconds") as? Int ?? 60
-            guard let ex = store.log(for: date).trainingLog.exercises.first(where: { $0.id == event.exerciseID }) else { return defaultRest }
+            guard let ex = savedExercise else { return nil }
             let smartEnabled = UserDefaults.standard.object(forKey: "training.rest.smartEnabled") as? Bool ?? true
             let planned = ex.restSeconds ?? defaultRest
-            return smartEnabled ? store.smartRestSuggestion(for: ex, plannedRest: planned) : planned
+            guard smartEnabled, planned > 0 else { return nil }
+            let strengthList = currentDay.exercises.filter { !$0.isCardioExercise }
+            let nextEx: Exercise? = {
+                guard let idx = strengthList.firstIndex(where: { $0.id == ex.id }), idx + 1 < strengthList.count else { return nil }
+                return strengthList[idx + 1]
+            }()
+            return store.smartRestDetail(
+                for: ex,
+                plannedRest: planned,
+                nextExercise: nextEx,
+                liveHeartRateBPM: liveHeartRateBPM,
+                sessionCompletedSets: currentDay.completedSets
+            )
+        }()
+        let exRest: Int = {
+            let defaultRest = UserDefaults.standard.object(forKey: "training.rest.seconds") as? Int ?? 60
+            if let smartSecs = smartRestDetail?.seconds { return smartSecs }
+            return savedExercise?.restSeconds ?? defaultRest
         }()
         // v13 #2：先按手表回传的精确截止时刻写入存储并排程手机提醒，再调 syncPlan，彻底消除回传空截止时间把手表倒计时冲掉的回旋镖竞态。
         let restTotal = max(0, event.restTotalSeconds ?? exRest)
@@ -1383,6 +1394,27 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
                 BojiAppModel.shared.notifications.scheduleRestPreAlert(until: effectiveRestDeadline, plannedSeconds: restTotal, on: date)
                 BojiRestAlertEngine.shared.sync(deadline: effectiveRestDeadline, plannedSeconds: restTotal, alertsEnabled: true)
             }
+        }
+        // BUILD221：耳机语音教练确认播报（第几组 + 破纪录/动作完成 + 智能休息时长与心率/掉速原因）
+        if let ex = savedExercise, !ex.isCardioExercise {
+            let doneCount = ex.sets.filter(\.validCompletion).count
+            let totalCount = ex.sets.count
+            let isNewPR: Bool = {
+                guard updated.effectiveWeight > 0, updated.effectiveReps > 0, updated.setKind != .warmup,
+                      let prevSets = store.previousSessionSets(matching: ex, before: date) else { return false }
+                let prevMax = prevSets.filter(\.validCompletion).map(\.effectiveWeight).max() ?? 0
+                let earlierTodayMax = ex.sets.filter { $0.id != updated.id && $0.validCompletion }.map(\.effectiveWeight).max() ?? 0
+                return prevMax > 0 && updated.effectiveWeight > max(prevMax, earlierTodayMax)
+            }()
+            BojiVoiceCoach221.shared.announceSetConfirmed(
+                setID: updated.id,
+                exerciseName: ex.displayName,
+                completedSetNumber: doneCount,
+                totalSets: totalCount,
+                restSeconds: effectiveRestDeadline == nil ? 0 : restTotal,
+                smartRestReason: smartRestDetail?.shortReason,
+                isNewPR: isNewPR
+            )
         }
         var commitInfo: [String: Any] = ["dateKey": event.dateKey, "exerciseID": event.exerciseID,
                                          "restSeconds": effectiveRestDeadline == nil ? 0 : restTotal]

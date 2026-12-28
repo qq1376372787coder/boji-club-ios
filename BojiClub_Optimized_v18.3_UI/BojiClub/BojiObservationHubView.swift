@@ -1252,7 +1252,7 @@ struct ClubLabIntroExperience: View {
                         ClubLabProposalDemo()
                     }.tag(3)
                     ClubLabIntroPage(eyebrow: "训练中", title: "专心练，\n剩下的交给它。",
-                                     detail: "智能休息计时、手表自动数次数、AirPods 点头记组。点卡片试试。") {
+                                     detail: "智能休息计时、手表自动识别、耳机语音教练。点卡片试试。") {
                         ClubLabToolsDemo()
                     }.tag(4)
                     ClubLabIntroPage(eyebrow: "持续更新", title: "新功能，\n来自你的反馈。",
@@ -1516,10 +1516,14 @@ private struct ClubLabToolsDemo: View {
             toolRow(symbol: "applewatch", title: "手表计次", detail: reps == 0 ? "轻点模拟做一次" : "已数到 \(reps) 次") {
                 reps = reps >= 12 ? 0 : reps + 1
             }
-            toolRow(symbol: "airpodspro", title: "AirPods 点头确认", detail: nod ? "点头 → 这一组已确认" : "轻点模拟点头") {
+            toolRow(symbol: "waveform", title: "耳机语音教练", detail: nod ? "「第 3 组已记入，休息还剩 15 秒啰」" : "轻点试听台湾女声播报") {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.5)) { nod.toggle() }
+                if nod {
+                    BojiVoiceCoach221.shared.playPreviewSample()
+                } else {
+                    BojiVoiceCoach221.shared.stopAll()
+                }
             }
-            .rotation3DEffect(.degrees(nod ? 8 : 0), axis: (x: 1, y: 0, z: 0))
         }
     }
 
@@ -1552,7 +1556,7 @@ private struct ClubLabToolsDemo: View {
 private struct ClubLabInventionTimeline: View {
     private let items: [(String, String)] = [
         ("doc.text", "每日简报"), ("calendar", "每周复盘与调整提案"), ("timer", "智能休息"),
-        ("applewatch", "手表动作识别"), ("airpodspro", "AirPods 点头确认与跑姿")
+        ("applewatch", "手表动作识别"), ("waveform", "耳机语音教练与跑姿")
     ]
 
     var body: some View {

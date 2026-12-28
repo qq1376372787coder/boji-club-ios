@@ -516,6 +516,7 @@ struct RootView: View {
         .bojiOnChange(of: account.user?.id, initial: true) { _, id in
             if id == nil, case .checking = account.phase { return }
             BojiRestAlertEngine.shared.stop()
+            BojiVoiceCoach221.shared.stopAll()
             airpods?.setWorkoutStandby(false)
             airpods?.clearPendingConfirmations()
             ClubReportScheduler.cancelAllScheduled(exceptOwner: id)

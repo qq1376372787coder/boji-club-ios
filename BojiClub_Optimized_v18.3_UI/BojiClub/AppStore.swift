@@ -50,6 +50,9 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
         if !ids.isEmpty { center.removePendingNotificationRequests(withIdentifiers: ids) }
         restRequestID = nil
         restPreAlertRequestID = nil
+        lastScheduledRestEnd = nil
+        lastScheduledRestPlannedSeconds = 0
+        lastScheduledRestDate = nil
     }
     func cancelRestPreAlert() {
         if let id = restPreAlertRequestID { center.removePendingNotificationRequests(withIdentifiers: [id]) }
@@ -63,10 +66,28 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
         }
         return .default
     }
+    private var lastScheduledRestEnd: Date?
+    private var lastScheduledRestPlannedSeconds: Int = 0
+    private var lastScheduledRestDate: Date?
+
+    /// 耳机在组间休息中途接入或拔出时刷新系统通知铃声：
+    /// 耳机语音教练在保活期间会直接用台湾女声播报，此时静默通知铃声避免和语音叠音；拔下耳机则自动恢复原有提示音。
+    func refreshRestNotificationSoundIfNeeded() {
+        guard let end = lastScheduledRestEnd, end > Date().addingTimeInterval(1.5),
+              let date = lastScheduledRestDate else { return }
+        scheduleRestReminder(until: end, on: date)
+        if lastScheduledRestPlannedSeconds > 0 {
+            scheduleRestPreAlert(until: end, plannedSeconds: lastScheduledRestPlannedSeconds, on: date)
+        }
+    }
+
     /// 组间休息剩 `preAlertSeconds` 秒时先响一次，别让人一直盯着表。
     /// 短休息（总时长不到提前量的两倍）时按一半折算，否则一开始就响，等于没提醒。
     func scheduleRestPreAlert(until end: Date, plannedSeconds: Int, on date: Date) {
         cancelRestPreAlert()
+        lastScheduledRestEnd = end
+        lastScheduledRestPlannedSeconds = plannedSeconds
+        lastScheduledRestDate = date
         guard let owner = accountID, end > Date(), plannedSeconds > 0 else { return }
         let configured = min(90, max(5, UserDefaults.standard.object(forKey: "training.rest.preAlertSeconds") as? Int ?? 29))
         let lead = min(configured, max(5, plannedSeconds / 2))
@@ -75,6 +96,8 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
         let ticket = restGeneration
         let identifier = "boji.rest.pre.\(owner).\(ticket.uuidString)"
         restPreAlertRequestID = identifier
+        let handledByHeadphoneVoice = BojiVoiceCoach221.shared.canDeliverRestVoice
+            && BojiAirPodsMotionService.isBackgroundAudioKeepaliveActive
         Task {
             let settings = await center.notificationSettings()
             guard restGeneration == ticket, accountID == owner,
@@ -82,7 +105,7 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
             let content = UNMutableNotificationContent()
             content.title = "休息还剩 \(lead) 秒"
             content.body = "准备下一组。"
-            content.sound = Self.restNotificationSound(named: "boji_rest_pre.wav")
+            content.sound = handledByHeadphoneVoice ? nil : Self.restNotificationSound(named: "boji_rest_pre.wav")
             content.interruptionLevel = .active
             content.relevanceScore = 0.9
             content.userInfo = ["boji_kind": "training", "boji_date": ClubDates.key(date), "boji_account": owner]
@@ -93,10 +116,14 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
     }
     func scheduleRestReminder(until end: Date, on date: Date) {
         cancelRestReminder()
+        lastScheduledRestEnd = end
+        lastScheduledRestDate = date
         guard let owner = accountID, end > Date() else { return }
         let ticket = restGeneration
         let identifier = "boji.rest.\(owner).\(ticket.uuidString)"
         restRequestID = identifier
+        let handledByHeadphoneVoice = BojiVoiceCoach221.shared.canDeliverRestVoice
+            && BojiAirPodsMotionService.isBackgroundAudioKeepaliveActive
         Task {
             let settings = await center.notificationSettings()
             guard restGeneration == ticket, accountID == owner,
@@ -104,7 +131,7 @@ final class AppNotificationService: NSObject, ObservableObject, UNUserNotificati
             let content = UNMutableNotificationContent()
             content.title = "组间休息结束"
             content.body = "可以开始下一组。"
-            content.sound = Self.restNotificationSound(named: "boji_rest_done.wav")
+            content.sound = handledByHeadphoneVoice ? nil : Self.restNotificationSound(named: "boji_rest_done.wav")
             content.interruptionLevel = .active
             content.relevanceScore = 1.0
             content.userInfo = ["boji_kind": "training", "boji_date": ClubDates.key(date), "boji_account": owner]

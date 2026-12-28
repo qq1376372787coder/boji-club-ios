@@ -1,36 +1,34 @@
 import SwiftUI
 
-// MARK: - AirPods 唯一设置页（与「我的」页 100% 同规格：0.33pt 极细分隔线、纯单色图标、统一行高与呼吸感）
+// MARK: - AirPods 与耳机语音教练设置页（与「我的」页 100% 同规格：0.33pt 极细分隔线、纯单色图标、统一行高与呼吸感）
 
 struct BojiAirPodsSettingsView: View {
     @EnvironmentObject private var airpods: BojiAirPodsMotionService
+    @ObservedObject private var voiceCoach = BojiVoiceCoach221.shared
     @AppStorage("boji.sense.airpods.headDownSensitivity") private var sensitivity = 1
     @AppStorage("boji.sense.airpods.treadmillSkipHeadDown") private var treadmillSkipHeadDown = true
-    @State private var selfTestFeedback: String?
 
     private var needsMotionPermission: Bool {
         airpods.authorizationDenied || airpods.linkState == .unauthorized
     }
 
-    private var gestureFeedbackText: String? {
-        airpods.lastGestureStatus ?? selfTestFeedback
-    }
-
-    private var connectionSubtitle: String? {
-        if airpods.isStreamingHeadMotion { return nil }
-        if airpods.hasConfirmedNonMotionHeadphone { return "当前耳机不支持头部追踪" }
-        if airpods.linkState == .unsupported { return "这台 iPhone 不支持头部追踪" }
-        if airpods.isMotionHeadphoneConnected { return "已就绪，训练时自动开启" }
-        return "佩戴支持头部追踪的 AirPods 可用"
+    private var connectionSubtitle: String {
+        if airpods.isMotionHeadphoneConnected || airpods.isStreamingHeadMotion {
+            return "已就绪，支持语音教练与跑姿追踪"
+        }
+        if airpods.isHeadphoneConnected {
+            return "语音教练已就绪，仅耳机内播报"
+        }
+        return "连接任意 AirPods 或蓝牙耳机即可使用语音教练"
     }
 
     var body: some View {
         List {
-            // MARK: 连接状态（权限已开启时静默，不占额外卡片）
+            // MARK: 连接状态
             Section {
                 AppListRow(
                     symbol: "airpodspro",
-                    title: "AirPods",
+                    title: "耳机连接",
                     subtitle: connectionSubtitle,
                     showsChevron: false
                 ) {
@@ -40,8 +38,93 @@ struct BojiAirPodsSettingsView: View {
                     )
                 }
                 .clubSettingsRowChrome()
-                .modifier(ConditionalSettingsRowDivider(shows: needsMotionPermission))
+                .listRowSeparator(.hidden)
+            }
 
+            // MARK: 力量训练语音教练（支持所有耳机，自动压低音乐音量，绝不手机外放）
+            Section {
+                airpodsToggleRow(
+                    symbol: "waveform",
+                    title: "耳机语音播报",
+                    subtitle: "仅连接耳机时播报，自动压低音乐音量",
+                    isOn: $voiceCoach.voiceCoachEnabled
+                )
+                .clubSettingsRowChrome()
+                .clubSettingsRowDivider()
+
+                if voiceCoach.voiceCoachEnabled {
+                    airpodsToggleRow(
+                        symbol: "applewatch.radiowaves.left.and.right",
+                        title: "自动识别播报",
+                        subtitle: "识别动作、记组确认与新纪录实时播报",
+                        isOn: $voiceCoach.announceAutoDetect
+                    )
+                    .clubSettingsRowChrome()
+                    .clubSettingsRowDivider()
+
+                    airpodsToggleRow(
+                        symbol: "timer",
+                        title: "智能休息提醒",
+                        subtitle: "同步休息提前量、结束与心率回落语音",
+                        isOn: $voiceCoach.announceRestTimer
+                    )
+                    .clubSettingsRowChrome()
+                    .clubSettingsRowDivider()
+
+                    HStack(spacing: ListMetrics.iconTitleSpacing) {
+                        Image(systemName: "text.bubble")
+                            .font(.system(size: ListMetrics.iconSize, weight: .medium))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .frame(width: ListMetrics.iconColumnWidth, height: ListMetrics.iconColumnWidth)
+                        Text("播报风格")
+                            .font(.system(size: ListMetrics.titleFontSize, weight: .regular))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Spacer(minLength: 8)
+                        Picker("播报风格", selection: $voiceCoach.conciseMode) {
+                            Text("标准").tag(false)
+                            Text("极简").tag(true)
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .tint(BojiColor.textSecondary)
+                    }
+                    .frame(minHeight: ListMetrics.rowHeight)
+                    .clubSettingsRowChrome()
+                    .clubSettingsRowDivider()
+                }
+
+                Button {
+                    BojiHaptics.selection()
+                    if voiceCoach.isSpeaking {
+                        voiceCoach.stopAll()
+                    } else {
+                        voiceCoach.playPreviewSample()
+                    }
+                } label: {
+                    AppListRow(
+                        symbol: voiceCoach.isSpeaking ? "speaker.wave.3.fill" : "play.circle",
+                        title: "试听语音教练",
+                        subtitle: "台湾温柔女声  支持所有耳机",
+                        showsChevron: false,
+                        statusText: voiceCoach.isSpeaking ? "播报中" : "试听"
+                    )
+                }
+                .buttonStyle(.plain)
+                .clubSettingsRowChrome()
+                .listRowSeparator(.hidden)
+            } header: {
+                Text("力量训练语音教练")
+                    .font(.footnote)
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .textCase(nil)
+            } footer: {
+                Text("仅在佩戴耳机时播报，手机外放绝不出声。拔下耳机后自动切回常规提示音与系统通知。")
+                    .font(.footnote)
+                    .foregroundStyle(BojiColor.textTertiary)
+            }
+
+            // MARK: 跑步姿态（需要支持空间音频头部追踪的 AirPods）
+            Section {
                 if needsMotionPermission {
                     Button {
                         BojiHaptics.tick()
@@ -52,94 +135,16 @@ struct BojiAirPodsSettingsView: View {
                         AppListRow(
                             symbol: "figure.run",
                             title: "开启运动与健身权限",
-                            subtitle: "用于识别点头手势与跑步姿态",
+                            subtitle: "用于跑步低头与疲劳姿态监测",
                             showsChevron: true,
                             statusText: "去开启"
                         )
                     }
                     .buttonStyle(.plain)
                     .clubSettingsRowChrome()
-                    .listRowSeparator(.hidden)
-                }
-            }
-
-            // MARK: 力量训练（点头确认记组 + 一键自检）
-            Section {
-                airpodsToggleRow(
-                    symbol: "airpodspro",
-                    title: "点头确认记组",
-                    isOn: $airpods.nodConfirmEnabled
-                )
-                .clubSettingsRowChrome()
-                .clubSettingsRowDivider()
-
-                if airpods.pendingConfirmation != nil {
-                    BojiSenseSetConfirmationBanner(airpods: airpods)
-                        .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
-                        .listRowBackground(BojiColor.cardSurface)
-                        .modifier(ConditionalSettingsRowDivider(shows: gestureFeedbackText != nil))
-                } else {
-                    Button {
-                        BojiHaptics.medium()
-                        if airpods.hasConfirmedNonMotionHeadphone {
-                            selfTestFeedback = "当前耳机不支持头部追踪，请佩戴 AirPods Pro / Max / 3 / 4 后再试"
-                        } else {
-                            selfTestFeedback = "测试已开始：轻点一次头确认，或左右摇头取消"
-                        }
-                        airpods.presentSetConfirmation(
-                            title: "手势测试：卧推 60kg × 10",
-                            subtitle: "轻点一次头确认，左右摇头取消",
-                            sourceBadge: "耳机测试",
-                            onConfirm: {
-                                BojiHaptics.success()
-                                selfTestFeedback = "测试通过：已识别点头确认"
-                            },
-                            onReject: {
-                                BojiHaptics.warning()
-                                selfTestFeedback = "测试通过：已识别摇头取消"
-                            }
-                        )
-                    } label: {
-                        AppListRow(
-                            symbol: "checkmark.seal",
-                            title: "测试点头与摇头",
-                            showsChevron: true,
-                            statusText: airpods.hasConfirmedNonMotionHeadphone ? "不支持" : "开始测试"
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .clubSettingsRowChrome()
-                    .modifier(ConditionalSettingsRowDivider(shows: gestureFeedbackText != nil))
+                    .clubSettingsRowDivider()
                 }
 
-                if let status = gestureFeedbackText {
-                    HStack(spacing: ListMetrics.iconTitleSpacing) {
-                        Image(systemName: "waveform")
-                            .font(.system(size: ListMetrics.iconSize, weight: .medium))
-                            .foregroundStyle(BojiColor.emerald)
-                            .frame(width: ListMetrics.iconColumnWidth, height: ListMetrics.iconColumnWidth)
-                        Text(status)
-                            .font(.system(size: ListMetrics.subtitleFontSize))
-                            .foregroundStyle(BojiColor.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.vertical, 10)
-                    .clubSettingsRowChrome()
-                    .listRowSeparator(.hidden)
-                }
-            } header: {
-                Text("力量训练")
-                    .font(.footnote)
-                    .foregroundStyle(BojiColor.textSecondary)
-                    .textCase(nil)
-            } footer: {
-                Text("做完一组后轻点头确认记组，摇头取消，低头看表不会误触。")
-                    .font(.footnote)
-                    .foregroundStyle(BojiColor.textTertiary)
-            }
-
-            // MARK: 跑步姿态（低头提醒与子项渐进展开 + 疲劳提醒 + 平视校准）
-            Section {
                 airpodsToggleRow(
                     symbol: "figure.run",
                     title: "低头提醒",
@@ -211,7 +216,7 @@ struct BojiAirPodsSettingsView: View {
                     .foregroundStyle(BojiColor.textSecondary)
                     .textCase(nil)
             } footer: {
-                Text("跑步开始时会自动学习你的平视基准，也可随时手动校准。")
+                Text("跑步姿态监测需要支持头部追踪的 AirPods（Pro / Max / 3 / 4），开跑时会自动学习平视基准。")
                     .font(.footnote)
                     .foregroundStyle(BojiColor.textTertiary)
             }
@@ -221,8 +226,11 @@ struct BojiAirPodsSettingsView: View {
         .navigationTitle("AirPods")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(SoftTopScrollEdge())
-        .onAppear { airpods.startHeadPreview(allowSimulatorFallback: true) }
-        .onDisappear { airpods.stopHeadPreviewIfIdle() }
+        .onAppear { airpods.refreshAudioRouteNow() }
+        .onDisappear {
+            voiceCoach.stopAll()
+            airpods.stopHeadPreviewIfIdle()
+        }
     }
 
     private func airpodsToggleRow(symbol: String, title: String, subtitle: String? = nil, isOn: Binding<Bool>) -> some View {
@@ -266,7 +274,7 @@ struct BojiAppleWatchGuideView: View {
                     .clubSettingsRowDivider()
                 guideRow(symbol: "digitalcrown.arrow.clockwise", title: "表冠微调数值", detail: "轻点重量或次数后旋转数码表冠")
                     .clubSettingsRowDivider()
-                guideRow(symbol: "airpodspro", title: "搭配 AirPods 点头确认", detail: "做完一组轻点头记入，摇头取消")
+                guideRow(symbol: "airpodspro", title: "搭配耳机语音播报", detail: "自动识别动作、确认记组与休息倒计时全程语音提醒")
                     .clubSettingsRowDivider()
                 guideRow(symbol: "lock.shield", title: "离线储物柜模式", detail: "手机不在身边也能记录，回来自动同步")
                     .listRowSeparator(.hidden)
@@ -349,7 +357,7 @@ struct BojiWearablesHubView: View {
                 .clubSettingsRowChrome()
                 .listRowSeparator(.hidden)
             } footer: {
-                Text("在这里统一管理 Apple Watch 自动识别与 AirPods 手势及跑姿提醒。")
+                Text("在这里统一管理 Apple Watch 自动识别与耳机语音教练及跑姿提醒。")
                     .font(.footnote)
                     .foregroundStyle(BojiColor.textTertiary)
             }

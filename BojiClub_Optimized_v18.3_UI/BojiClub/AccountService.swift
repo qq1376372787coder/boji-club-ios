@@ -688,6 +688,10 @@ final class AccountService: ObservableObject {
             "boji.sense.airpods.fatigueAlert",
             "boji.sense.airpods.nodConfirm",
             "boji.sense.airpods.calibration",
+            BojiVoiceCoach221.enabledKey,
+            BojiVoiceCoach221.autoDetectKey,
+            BojiVoiceCoach221.restTimerKey,
+            BojiVoiceCoach221.conciseKey,
             "boji.sense.flywheel.enabled",
             "boji.sense.watch.autoDetect",
             "boji.sense.watch.genericFallback"

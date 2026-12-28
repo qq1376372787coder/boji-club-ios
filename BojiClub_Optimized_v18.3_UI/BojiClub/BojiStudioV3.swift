@@ -705,16 +705,18 @@ struct BojiStudioHome: View {
         return name
     }
 
-    private var greeting: String {
+    private var greetingPhrase: String {
         let hour = Calendar.current.component(.hour, from: Date())
-        let hello: String
         switch hour {
-        case 5..<11: hello = "早上好"
-        case 11..<14: hello = "中午好"
-        case 14..<18: hello = "下午好"
-        default: hello = "晚上好"
+        case 5..<11: return "早上好"
+        case 11..<14: return "中午好"
+        case 14..<18: return "下午好"
+        default: return "晚上好"
         }
-        return "\(hello) \(greetingName)"
+    }
+
+    private var greeting: String {
+        "\(greetingPhrase) \(greetingName)"
     }
 
     private var dateLine: String {
@@ -1984,20 +1986,25 @@ struct BojiStudioHome: View {
         }
     }
 
-    // BUILD221：右上角极简身份标（问候与姓名 + 精致小圆头像，去掉日期与第 xx 天胶囊，左上彻底留白给舞台）。
+    // BUILD222：顶部正居中身份标（晚上好  [30pt圆形头像]  用户名，填补灵动岛正下方视觉空白）。
     private var headerBar: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Spacer(minLength: 16)
+        HStack(alignment: .center, spacing: 0) {
+            Spacer(minLength: 8)
             Button(action: onOpenMe) {
-                HStack(spacing: 7) {
-                    Text(greeting)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.84))
+                HStack(alignment: .center, spacing: 8) {
+                    Text(greetingPhrase)
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(.primary.opacity(0.60))
+                        .lineLimit(1)
+                    ClubAvatarView(profile: profile, size: 30, ringOpacity: 0.16, ringWidth: 0.6)
+                    Text(greetingName)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.92))
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                    ClubAvatarView(profile: profile, size: 26, ringOpacity: 0.14, ringWidth: 0.5)
                 }
-                .padding(.vertical, 4)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.bojiTap)
@@ -2012,9 +2019,10 @@ struct BojiStudioHome: View {
                 }
             }
             .accessibilityLabel("\(greeting)，点击前往我的")
+            Spacer(minLength: 8)
         }
         .padding(.horizontal, 18)
-        .padding(.top, 2)
+        .padding(.top, 4)
     }
 
     private func stat(_ value: String, _ title: String) -> some View {
@@ -2124,10 +2132,7 @@ private struct WearableSummaryDot: View {
     }
 
     private var airpodsPart: (text: String, ok: Bool, needsAction: Bool) {
-        if airpods.authorizationDenied || airpods.linkState == .unauthorized { return ("耳机需权限", false, true) }
-        if airpods.isMotionHeadphoneConnected || airpods.isStreamingHeadMotion { return ("耳机已连接", true, false) }
-        if airpods.isHeadphoneRouteActive && airpods.hasConfirmedNonMotionHeadphone { return ("普通耳机", false, false) }
-        if airpods.isHeadphoneRouteActive { return ("耳机已连接", true, false) }
+        if airpods.isHeadphoneConnected { return ("耳机已连接", true, false) }
         return ("耳机未连接", false, false)
     }
 

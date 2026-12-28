@@ -105,10 +105,8 @@ final class BojiAirPodsMotionService: ObservableObject {
 
     /// 耳机是否已连接。音频路由是权威来源；正在收姿态帧说明耳机一定在，作为兜底。
     var isHeadphoneConnected: Bool { isHeadphoneRouteActive || isStreamingHeadMotion }
-    /// 是否真正具备点头/摇头确认能力：必须已开启开关、经确认接入支持头部追踪的耳机、设备支持且未拒绝权限。
-    var canDetectHeadGestures: Bool {
-        nodConfirmEnabled && (isMotionHeadphoneConnected || isStreamingHeadMotion) && deviceSupportsHeadphoneMotion && !authorizationDenied
-    }
+    /// BUILD221：力量训练已升级为「耳机语音教练」联动自动识别与智能休息，不再使用点头记组（跑步姿态追踪仍保留）。
+    var canDetectHeadGestures: Bool { false }
     /// 耳机实测采样率（Hz）：由 CMDeviceMotion.timestamp 相邻差分估算，只用于 DEBUG 观测，
     /// 没有任何 UI 读取，所以不做 @Published（原来每 0.5s 白白让整条视图链失效一次）。
     private(set) var measuredSampleRateHz: Double?
@@ -176,15 +174,15 @@ final class BojiAirPodsMotionService: ObservableObject {
     private static let nonMotionUIDCacheKey = "boji.sense.airpods.knownNonMotionUIDs"
 
     /// 视为「耳机已接入」的输出端口。蓝牙 A2DP / HFP / LE 覆盖 AirPods 与绝大多数蓝牙耳机，
-    /// 有线耳机同样算「耳机在」，避免换设备后状态点误报未连接。
+    /// 有线/USB 耳机同样算「耳机在」，确保力量训练语音教练全耳机即插即用。
     private static let headphonePortTypes: Set<AVAudioSession.Port> = [
-        .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .headphones, .headsetMic
+        .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .headphones, .headsetMic, .usbAudio
     ]
 
     init() {
         self.headDownAlertEnabled = UserDefaults.standard.object(forKey: "boji.sense.airpods.headDownAlert") as? Bool ?? true
         self.fatigueAlertEnabled = UserDefaults.standard.object(forKey: "boji.sense.airpods.fatigueAlert") as? Bool ?? true
-        self.nodConfirmEnabled = UserDefaults.standard.object(forKey: "boji.sense.airpods.nodConfirm") as? Bool ?? true
+        self.nodConfirmEnabled = UserDefaults.standard.object(forKey: "boji.sense.airpods.nodConfirm") as? Bool ?? false
         self.isHardwareAvailable = motionManager.isDeviceMotionAvailable
         self.deviceSupportsHeadphoneMotion = motionManager.isDeviceMotionAvailable
         // 不再按「打开 App 那一刻有没有耳机」一次性定论：默认等设备，
@@ -269,17 +267,28 @@ final class BojiAirPodsMotionService: ObservableObject {
     }
 
     /// 训练生命周期调用：力量训练进行中（未暂停/未结束）传 true，暂停/结束/登出传 false。
-    /// 仅在用户开启点头确认且支持头部追踪的耳机已连接时，才真正启用静音音频保活并预热 CoreMotion 流；
-    /// 若当前刚接入耳机尚未探测完能力，先执行一次 2.5s 轻量探测确认是否为空间追踪 AirPods。
+    /// BUILD221：只要连接任意耳机且开启了语音教练，就开启超轻量静音音频保活（不启 50Hz 头部传感器，零额外耗电），
+    /// 确保手机锁屏放兜里时，BOJI Q 自动识别与智能休息倒计时语音也能准时在耳机内播报。
     func setWorkoutStandby(_ active: Bool) {
         let changed = (workoutStandbyRequested != active)
         workoutStandbyRequested = active
-        if active, nodConfirmEnabled, isHeadphoneRouteActive, !isMotionHeadphoneConnected, !hasConfirmedNonMotionHeadphone {
-            probeMotionHeadphoneCapability(force: true)
-        }
         if changed || active {
             syncWorkoutStandbyState()
         }
+    }
+
+    /// 供 `BojiVoiceCoach221` 开关变动时即时同步力量训练音频保活状态。
+    func refreshVoiceCoachStandby() {
+        syncWorkoutStandbyState()
+    }
+
+    /// 供 `BojiVoiceCoach221` 播报完解除音频闪避后确认静音保活继续运行。
+    func ensureSilentKeepalivePlayingIfNeeded() {
+        guard isWorkoutStandbyActive else { return }
+        if silentKeepalivePlayer?.isPlaying != true {
+            silentKeepalivePlayer?.play()
+        }
+        Self.setKeepaliveFlag(silentKeepalivePlayer?.isPlaying == true)
     }
 
     /// 供手表事件刚抵达时即时刷新一次路由与权限快照，避免后台挂起期间状态陈旧。
@@ -352,17 +361,22 @@ final class BojiAirPodsMotionService: ObservableObject {
     }
 
     private func syncWorkoutStandbyState() {
-        let shouldBeActive = workoutStandbyRequested && canDetectHeadGestures
+        let wasActive = isWorkoutStandbyActive
+        let shouldBeActive = workoutStandbyRequested
+            && isHeadphoneRouteActive
+            && BojiVoiceCoach221.shared.voiceCoachEnabled
         if shouldBeActive {
             if !isWorkoutStandbyActive {
                 isWorkoutStandbyActive = true
             }
             startSilentAudioKeepaliveIfNeeded()
-            startRealCoreMotionIfNeeded()
         } else if isWorkoutStandbyActive {
             isWorkoutStandbyActive = false
             stopSilentAudioKeepalive()
             stopHeadPreviewIfIdle()
+        }
+        if wasActive != isWorkoutStandbyActive {
+            BojiAppModel.shared.notifications.refreshRestNotificationSoundIfNeeded()
         }
     }
 
@@ -569,13 +583,13 @@ final class BojiAirPodsMotionService: ObservableObject {
         )
     }
 
-    /// 耳机中途接入后重新接管：仅在跑步监测、待确认门控、训练保活或校准进行中时补开真实 CoreMotion 流，避免闲置页面长期耗电。
+    /// 耳机中途接入后重新接管：仅在跑步姿态监测或平视校准进行中时补开真实 CoreMotion 流，力量训练只维持语音保活不空跑 50Hz 传感器。
     private func resumeRealMotionAfterHeadphoneConnect() {
         guard motionManager.isDeviceMotionAvailable else { return }
         isHardwareAvailable = true
         deviceSupportsHeadphoneMotion = true
         syncWorkoutStandbyState()
-        guard activeRunExerciseID != nil || pendingConfirmation != nil || isCollectingCalibration || isWorkoutStandbyActive else { return }
+        guard activeRunExerciseID != nil || isCollectingCalibration else { return }
         startRealCoreMotionIfNeeded()
     }
 
@@ -636,6 +650,8 @@ final class BojiAirPodsMotionService: ObservableObject {
         case .ended:
             if isWorkoutStandbyActive {
                 startSilentAudioKeepaliveIfNeeded()
+            }
+            if activeRunExerciseID != nil {
                 startRealCoreMotionIfNeeded()
             }
         @unknown default:
@@ -646,8 +662,9 @@ final class BojiAirPodsMotionService: ObservableObject {
     private func handleAudioRouteChange(_ reason: AVAudioSession.RouteChangeReason?) {
         refreshAudioRoute(triggerProbe: true)
         syncWorkoutStandbyState()
-        // 训练或跑步中途重新戴上耳机时自动恢复姿态流。
-        if isHeadphoneConnected, activeRunExerciseID != nil || pendingConfirmation != nil {
+        BojiAppModel.shared.notifications.refreshRestNotificationSoundIfNeeded()
+        // 跑步中途重新戴上支持头部追踪的耳机时自动恢复姿态流。
+        if isHeadphoneConnected, activeRunExerciseID != nil {
             startRealCoreMotionIfNeeded()
         }
         #if DEBUG
@@ -678,6 +695,7 @@ final class BojiAirPodsMotionService: ObservableObject {
             print("[AirPods] 音频路由 → \(routed ? "耳机已接入" : "无耳机") [\(names)]")
             #endif
         }
+        BojiVoiceCoach221.shared.syncHeadphoneRouteState(routed)
 
         // 耳机拔出或切换了另一副物理耳机时，刷新头部追踪能力结论（优先命中本地 UID 缓存实现 0ms 恢复）
         if !routed {
@@ -727,9 +745,9 @@ final class BojiAirPodsMotionService: ObservableObject {
             if !isStreamingHeadMotion { linkState = .waitingForDevice }
         }
 
-        // 仅在外部路由事件 / 冷启动 / 回前台时，对尚未缓存过的新耳机触发一次 2.5s 静默探测
+        // 仅在外部路由事件 / 冷启动 / 回前台时，对尚未缓存过的新耳机触发一次 2.5s 静默探测（仅服务跑步姿态）
         if triggerProbe && routed && available && !isMotionHeadphoneConnected && !hasConfirmedNonMotionHeadphone {
-            probeMotionHeadphoneCapability(force: workoutStandbyRequested)
+            probeMotionHeadphoneCapability(force: activeRunExerciseID != nil)
         }
     }
 
@@ -1263,9 +1281,10 @@ final class BojiAirPodsMotionService: ObservableObject {
         }
         configureAudioSessionForVoicePrompt()
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-        utterance.rate = 0.50
-        utterance.volume = 0.85
+        utterance.voice = BojiVoiceCoach221.preferredTaiwanFemaleVoice()
+        utterance.rate = 0.51
+        utterance.pitchMultiplier = 1.04
+        utterance.volume = 0.88
         synthesizer.speak(utterance)
     }
 }

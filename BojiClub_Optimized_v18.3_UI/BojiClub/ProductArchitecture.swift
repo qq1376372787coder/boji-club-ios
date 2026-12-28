@@ -338,9 +338,45 @@ struct ClubPlanHub: View {
             }
             // BUILD188 #8：iOS 17 量滚动位置用的探针（iOS 18 直接读滚动偏移），不占高度。
             .overlay(alignment: .top) { BojiScrollProbe() }
-            .padding(.horizontal, 20).padding(.bottom, 96)
+            .padding(.horizontal, 20).padding(.bottom, 24)
             .frame(maxWidth: ClubUI.contentWidth)
             .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            BojiTrainingStickyCTA220(
+                date: selectedDate,
+                openWorkout: openWorkout,
+                openPlan: {
+                    EnvelopePresenter.shared.requireAccess(.editPlan, hasAccess: membership.hasMemberAccess) {
+                        showCreationSheet = true
+                    }
+                },
+                onOpenSummary: {
+                    let dayLog = store.log(for: selectedDate)
+                    let sessions = ClubWorkoutSummaryRules.available(state: store.state, date: selectedDate)
+                    if sessions.count > 1 {
+                        daySessionsRoute = ClubDaySessionRoute(date: selectedDate)
+                    } else if let sessionID = sessions.last
+                                ?? dayLog.activeWorkoutSessionID
+                                ?? dayLog.workoutSessions?.last(where: { $0.cancelledAt == nil })?.id {
+                        summarySessionRoute = PlanListSummaryRoute(date: selectedDate, sessionID: sessionID)
+                    } else {
+                        openWorkout()
+                    }
+                },
+                onAddExtraWorkout: ClubDates.key(selectedDate) < ClubDates.key(Date()) ? nil : {
+                    EnvelopePresenter.shared.requireAccess(.addWorkout, hasAccess: membership.hasMemberAccess) {
+                        if store.addWorkoutSession(on: selectedDate, copyPlan: false) {
+                            pendingExtraSessionID = store.log(for: selectedDate).activeWorkoutSessionID
+                            showCreationSheet = true
+                        }
+                    }
+                },
+                onBackfill: { newSession in
+                    backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: newSession)
+                },
+                resumeOvernight: overnightResume
+            )
         }
         .modifier(BojiScrolledPastHeaderState(threshold: 8, state: headerScrollBox.state))
         if embeddedInShell {

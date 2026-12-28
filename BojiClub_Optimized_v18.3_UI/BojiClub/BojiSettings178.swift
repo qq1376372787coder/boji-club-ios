@@ -101,7 +101,7 @@ enum BojiPermissionKind: String, CaseIterable, Identifiable {
         case .speech: return "把语音在手机本地转成文字"
         case .location: return "户外跑步记录轨迹、距离、配速（只在跑步时）"
         case .runningMotion: return "跑步计步、步频与辅助自动暂停"
-        case .motion: return "跑步低头提醒、点头确认记组"
+        case .motion: return "跑步低头提醒与跑姿疲劳监测"
         }
     }
 }
@@ -255,7 +255,7 @@ struct BojiPermissionsView: View {
     /// BUILD180：和「我的」页同款原生分组列表。按用途分组，用途说明放到每组下方的灰字里。
     private static let groups: [B180PermissionGroup] = [
         B180PermissionGroup(title: "训练与健康", kinds: [.health, .location, .runningMotion, .motion],
-                            footer: "健康：读取步数、心率、睡眠、体重，写入训练记录与消耗。定位：只在户外跑步时记录轨迹、距离与配速。运动与健身：跑步计步和步频。AirPods 姿态：低头提醒和点头记组。"),
+                            footer: "健康：读取步数、心率、睡眠、体重，写入训练记录与消耗。定位：只在户外跑步时记录轨迹、距离与配速。运动与健身：跑步计步和步频。AirPods 姿态：跑步低头与疲劳提醒。"),
         B180PermissionGroup(title: "拍照与语音", kinds: [.camera, .photos, .microphone, .speech],
                             footer: "拍照记一餐、从相册选餐食照片和训练包封面；语音记一餐时在手机本地转成文字，录音不保存、不上传。"),
         B180PermissionGroup(title: "提醒", kinds: [.notifications],

@@ -1822,7 +1822,7 @@ private struct ProFeatureStory: View {
 /// #23：会员能做什么，按使用场景讲（练 / 吃 / 看 / 排），每格一句话，一屏看完。
 private struct ProScenarioGrid: View {
     private let items: [(icon: String, scene: String, title: String, detail: String)] = [
-        ("figure.strengthtraining.traditional", "练的时候", "手表自动数次数", "智能休息倒计时，AirPods 点头记组"),
+        ("figure.strengthtraining.traditional", "练的时候", "手表自动数次数", "智能休息倒计时，耳机语音教练实时播报"),
         ("camera.fill", "吃饭的时候", "拍一张就记好", "热量和三大营养素自动估算"),
         ("doc.text.fill", "每天晚上", "日报自动写好", "周一再送一份上周复盘"),
         ("sparkles", "不知道练什么", "AI 排好一周", "按目标和恢复随时微调")

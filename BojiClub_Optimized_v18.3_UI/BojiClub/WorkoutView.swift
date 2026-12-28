@@ -1018,6 +1018,7 @@ struct WorkoutView: View {
             if !heartRateRecoveredNotified, restStartHeartRate > 60, elapsed >= 40, Double(bpm) <= Double(restStartHeartRate) * 0.85 {
                 heartRateRecoveredNotified = true
                 BojiHaptics.success()
+                BojiVoiceCoach221.shared.announceHeartRateReady()
             }
         }
         .task(id: restEnd) {
@@ -1507,7 +1508,6 @@ struct WorkoutView: View {
                 preWorkoutPreviewContent
             } else {
                 if !isFuture && !log.exercises.isEmpty { trainingProgressSummary }
-                WorkoutAirPodsBannerHost()
                 trainingStartControls
                 ClubInlineGuide(step: "first_set", message: "点重量或次数填写实际数值，做完一组再点完成。")
 
@@ -2000,14 +2000,6 @@ private struct WorkoutHeartRateRelay: View {
             .bojiOnChange(of: isResting) { _, resting in
                 if resting { bpm = watchSync.liveHeartRateBPM }
             }
-    }
-}
-
-/// 独立隔离 AirPods 姿态状态订阅，避免高频姿态更新触及整个 WorkoutView 列表重绘导致掉帧。
-private struct WorkoutAirPodsBannerHost: View {
-    @EnvironmentObject private var airpods: BojiAirPodsMotionService
-    var body: some View {
-        BojiSenseSetConfirmationBanner(airpods: airpods)
     }
 }
 
@@ -2813,10 +2805,31 @@ private struct TrainingExerciseCard: View {
                 ? store.smartRestDetail(for: savedExercise, plannedRest: plannedRest, nextExercise: nextEx, liveHeartRateBPM: liveHeartRate, sessionCompletedSets: day.completedSets)
                 : nil
             let restSeconds = smartDetail?.seconds ?? plannedRest
-            if !exercise.isCardioExercise && restSeconds > 0 && day.completedSets < day.totalSets && (Calendar.current.isDateInToday(date) || WorkoutTiming.isOngoing(day,on:date)) {
+            let startsRest = !exercise.isCardioExercise && restSeconds > 0 && day.completedSets < day.totalSets && (Calendar.current.isDateInToday(date) || WorkoutTiming.isOngoing(day,on:date))
+            if startsRest {
                 onRestStarted?(restSeconds, smartDetail.flatMap { $0.shortReason.isEmpty ? nil : $0.shortReason }, exercise.id, updated.id)
                 restEnd = Date().addingTimeInterval(TimeInterval(restSeconds))
             } else { restEnd = nil }
+            // BUILD221：手机点完成本组且戴着耳机时，同步触发耳机语音教练播报（与手表确认去重）
+            if !exercise.isCardioExercise, (Calendar.current.isDateInToday(date) || WorkoutTiming.isOngoing(day, on: date)) {
+                let doneCount = savedSets.filter(\.validCompletion).count
+                let isNewPR: Bool = {
+                    guard updated.effectiveWeight > 0, updated.effectiveReps > 0, updated.setKind != .warmup,
+                          let prevSets = store.previousSessionSets(matching: savedExercise, before: date) else { return false }
+                    let prevMax = prevSets.filter(\.validCompletion).map(\.effectiveWeight).max() ?? 0
+                    let earlierTodayMax = savedSets.filter { $0.id != updated.id && $0.validCompletion }.map(\.effectiveWeight).max() ?? 0
+                    return prevMax > 0 && updated.effectiveWeight > max(prevMax, earlierTodayMax)
+                }()
+                BojiVoiceCoach221.shared.announceSetConfirmed(
+                    setID: updated.id,
+                    exerciseName: savedExercise.displayName,
+                    completedSetNumber: doneCount,
+                    totalSets: savedSets.count,
+                    restSeconds: startsRest ? restSeconds : 0,
+                    smartRestReason: smartDetail?.shortReason,
+                    isNewPR: isNewPR
+                )
+            }
         }
         return true
     }

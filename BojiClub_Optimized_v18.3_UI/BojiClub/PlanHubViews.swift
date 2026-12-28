@@ -267,6 +267,10 @@ struct PlanWeekCard: View {
 
     @ViewBuilder private var header: some View {
         if minimalist {
+            let weekDates = BojiWorkoutRecordCollector219.mondayWeek(containing: selectedDate)
+            let trainedKeys = store.derived.trainedDayKeys
+            let weekTrainedCount = weekDates.filter { trainedKeys.contains(ClubDates.key($0)) }.count
+
             HStack(spacing: 8) {
                 Button {
                     BojiHaptics.selection()
@@ -277,7 +281,7 @@ struct PlanWeekCard: View {
                 } label: {
                     HStack(spacing: 5) {
                         Text(monthTitle)
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(BojiColor.textPrimary)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 11, weight: .bold))
@@ -306,19 +310,26 @@ struct PlanWeekCard: View {
                     } label: {
                         Text("今天")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(BojiColor.actionBlue)
-                            .padding(.horizontal, 10)
+                            .foregroundStyle(BojiColor.timerAccent)
+                            .padding(.horizontal, 11)
                             .frame(height: 28)
-                            .background(BojiColor.actionBlue.opacity(0.12), in: Capsule())
+                            .bojiControlGlass(in: Capsule(), interactive: true)
                     }
                     .buttonStyle(.bojiTap)
                     .accessibilityLabel("回到今天")
                     .accessibilityIdentifier("plan-calendar-today")
                 }
 
-                HStack(spacing: 6) {
-                    circleButton("chevron.left") { page(by: -1) }
-                    circleButton("chevron.right") { page(by: 1) }
+                if showingMonth {
+                    HStack(spacing: 6) {
+                        circleButton("chevron.left") { page(by: -1) }
+                        circleButton("chevron.right") { page(by: 1) }
+                    }
+                } else {
+                    Text(weekTrainedCount > 0 ? "本周已练 \(weekTrainedCount) 天" : "本周待开练")
+                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(weekTrainedCount > 0 ? BojiColor.emerald : BojiColor.textTertiary)
+                        .lineLimit(1)
                 }
             }
         } else {
@@ -534,7 +545,8 @@ struct PlanWeekCard: View {
         // BUILD214：已「标为没练」的往期日子用灰点，不再是提示待补的橙点。
         let dotColor = model.trained ? BojiColor.emerald : (state == .pastMissed && store.log(for: date).missedMarkedAt != nil)
             ? BojiColor.textTertiary.opacity(0.68) : statusDotColor(for: state)
-        let circle: CGFloat = dynamicTypeSize.isAccessibilitySize ? 64 : (showingMonth ? 32 : 36)
+        let circle: CGFloat = dynamicTypeSize.isAccessibilitySize ? 64 : (showingMonth ? 34 : (minimalist ? 38 : 36))
+        let dayFontSize: CGFloat = showingMonth ? 15 : (minimalist ? 18.5 : 17)
 
         let cellButton = Button {
             guard !isSelected else { return }
@@ -544,11 +556,11 @@ struct PlanWeekCard: View {
                 selectedDate = date
             }
         } label: {
-            VStack(spacing: 3) {
+            VStack(spacing: minimalist && !showingMonth ? 5 : 3) {
                 if !showingMonth {
                     Text(model.weekday)
                         .font(dynamicTypeSize.isAccessibilitySize ? .caption2 : .system(size: 11, weight: isSelected || isToday ? .semibold : .medium))
-                        .foregroundStyle(isSelected || isToday ? BojiColor.textPrimary : BojiColor.textTertiary)
+                        .foregroundStyle(isSelected ? BojiColor.textPrimary : (isToday ? BojiColor.timerAccent : BojiColor.textTertiary))
                 }
 
                 ZStack {
@@ -556,13 +568,13 @@ struct PlanWeekCard: View {
                         selectionDisc(diameter: circle)
                     } else if isToday {
                         Circle()
-                            .strokeBorder(BojiColor.inkPrimary.opacity(0.32), lineWidth: 1.2)
+                            .strokeBorder(BojiColor.timerAccent.opacity(0.32), lineWidth: 1.25)
                             .frame(width: circle, height: circle)
                     }
                     Text("\(model.day)")
-                        .font(dynamicTypeSize.isAccessibilitySize ? .headline.monospacedDigit() : .system(size: showingMonth ? 15 : 17, weight: isSelected || isToday ? .semibold : .regular, design: .rounded).monospacedDigit())
+                        .font(dynamicTypeSize.isAccessibilitySize ? .headline.monospacedDigit() : .system(size: dayFontSize, weight: isSelected || isToday ? .semibold : .medium, design: .rounded).monospacedDigit())
                         .lineLimit(1).minimumScaleFactor(0.7)
-                        .foregroundStyle(isSelected ? BojiColor.invertedInk : BojiColor.textPrimary)
+                        .foregroundStyle(isSelected ? BojiColor.invertedInk : (isToday ? BojiColor.timerAccent : BojiColor.textPrimary))
                         .contentTransition(.identity)
                 }
                 .frame(width: circle, height: circle)
@@ -576,8 +588,8 @@ struct PlanWeekCard: View {
 
                 if !showingMonth {
                     Text(model.tag)
-                        .font(dynamicTypeSize.isAccessibilitySize ? .caption2 : .system(size: 11, weight: model.trained || isSelected ? .semibold : .regular))
-                        .foregroundStyle(model.trained ? BojiColor.emerald : (isSelected ? BojiColor.textPrimary : BojiColor.textSecondary))
+                        .font(dynamicTypeSize.isAccessibilitySize ? .caption2 : .system(size: 10.5, weight: model.trained || isSelected ? .semibold : .regular))
+                        .foregroundStyle(model.trained ? BojiColor.emerald : (isSelected ? BojiColor.textPrimary : BojiColor.textTertiary))
                         .lineLimit(1)
                         .minimumScaleFactor(0.72)
                         .frame(minHeight: 12)

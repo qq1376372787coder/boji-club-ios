@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-// MARK: - BUILD221：苹果原生交互动效与全幅编辑美学组件层
-// 1) 首页底部三联「原地跟手液态形变 + 颜色破开光晕 + 液态波纹」面板
-// 2) 训练页「日历 + 沉浸开练主角 + 底部锚点」满屏编辑感舞台
+// MARK: - BUILD222：苹果原生液态玻璃交互与编辑美学组件层
+// 1) 首页底部三联「2D 轴锁跟手横滑 + 1:1 液态玻璃展开 + 原生玻璃分段栏」面板
+// 2) 训练页「极简纵向节拍时间轴 + 顶部完成环 + 底部悬浮曜石黑液态玻璃主操作栏」（方案 C）
 // 3) 记录页「无框全幅铺开式」纯白 / 纯黑画布精要组件
 
 enum BojiHomePanelKind: Int, CaseIterable, Identifiable, Hashable {
@@ -36,35 +36,19 @@ enum BojiHomePanelKind: Int, CaseIterable, Identifiable, Hashable {
         case .brief: return "sparkles"
         }
     }
-
-    /// 每张面板专属「颜色破开」液态光晕双色组合（克制通透，适配深浅模式）。
-    var bloomColors: (primary: Color, secondary: Color) {
-        switch self {
-        case .training: return (BojiColor.timerAccent, BojiColor.emerald)
-        case .diet: return (Color.orange, BojiColor.macroProtein)
-        case .brief: return (BojiColor.actionBlue, BojiColor.aiViolet)
-        }
-    }
 }
 
-// MARK: - 独立 120Hz 物理形变控制器（仅驱动底部面板层，拖动期首页舞台零重算）
+// MARK: - 独立 120Hz 物理形变控制器（纯净苹果阻尼弹簧，零多余光圈特效）
 
 @MainActor
 final class BojiHomeDeckPhysics220: ObservableObject {
-    /// 0 = 92pt 悬浮卡片，1 = 75% 展开原生液态玻璃面板；支持橡皮筋过冲 [-0.08 ... 1.08]
+    /// 0 = 92pt 悬浮玻璃卡，1 = 75% 展开原生液态玻璃面板；支持橡皮筋微过冲 [-0.08 ... 1.06]
     @Published var progress: CGFloat = 0
     @Published var isExpanded: Bool = false
     @Published var isDragging: Bool = false
-    /// 颜色破开脉冲能量（展开/切卡瞬间短暂推高，随后回落为克制环境底光）
-    @Published var bloomEnergy: CGFloat = 0
-    /// 边缘液态高光波纹进度 0 -> 1
-    @Published var rippleProgress: CGFloat = 0
-    @Published var rippleVisible: Bool = false
 
     private var dragStartProgress: CGFloat = 0
     private var crossedLatch: Bool = false
-    private var bloomTask: Task<Void, Never>?
-    private var rippleTask: Task<Void, Never>?
 
     func beginDrag() {
         isDragging = true
@@ -78,25 +62,19 @@ final class BojiHomeDeckPhysics220: ObservableObject {
         let raw = dragStartProgress - (translationY / travel)
         let rubber: CGFloat
         if raw < 0 {
-            rubber = raw * 0.22
+            rubber = raw * 0.20
         } else if raw > 1 {
-            rubber = 1 + (raw - 1) * 0.18
+            rubber = 1 + (raw - 1) * 0.16
         } else {
             rubber = raw
         }
-        progress = max(-0.10, min(1.08, rubber))
+        progress = max(-0.08, min(1.06, rubber))
 
-        // 手指拖动时实时驱动色彩破开强度，在 0.18..0.85 区间视觉最丰盈
-        let dragBloom = max(0, min(1, progress * 1.15))
-        bloomEnergy = max(bloomEnergy * 0.85, dragBloom)
-
-        // 越过临界点瞬间给一次清脆触感 + 液态光环波纹
         let threshold: CGFloat = dragStartProgress > 0.5 ? 0.72 : 0.26
         let nowOver = progress >= threshold
         if nowOver != crossedLatch {
             crossedLatch = nowOver
             BojiHaptics.latch()
-            fireRipple()
         }
     }
 
@@ -115,12 +93,10 @@ final class BojiHomeDeckPhysics220: ObservableObject {
         isExpanded = true
         isDragging = false
         BojiHaptics.selection()
-        fireBloomBurst(peak: 1.0, settle: 0.34, reduceMotion: reduceMotion)
-        fireRipple()
         if reduceMotion {
             progress = 1
         } else {
-            withAnimation(.spring(response: 0.44, dampingFraction: 0.77)) {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
                 progress = 1
             }
         }
@@ -130,168 +106,17 @@ final class BojiHomeDeckPhysics220: ObservableObject {
         isExpanded = false
         isDragging = false
         BojiHaptics.tick()
-        bloomTask?.cancel()
         if reduceMotion {
             progress = 0
-            bloomEnergy = 0
         } else {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                 progress = 0
-                bloomEnergy = 0
             }
-        }
-    }
-
-    func pulseColorSwitch(reduceMotion: Bool) {
-        guard isExpanded else { return }
-        fireBloomBurst(peak: 0.92, settle: 0.34, reduceMotion: reduceMotion)
-        fireRipple()
-    }
-
-    private func fireBloomBurst(peak: CGFloat, settle: CGFloat, reduceMotion: Bool) {
-        bloomTask?.cancel()
-        if reduceMotion {
-            bloomEnergy = settle
-            return
-        }
-        withAnimation(.easeOut(duration: 0.24)) {
-            bloomEnergy = peak
-        }
-        bloomTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(360))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.65)) {
-                self.bloomEnergy = self.isExpanded ? settle : 0
-            }
-        }
-    }
-
-    private func fireRipple() {
-        rippleTask?.cancel()
-        rippleProgress = 0
-        rippleVisible = true
-        withAnimation(.easeOut(duration: 0.56)) {
-            rippleProgress = 1
-        }
-        rippleTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(580))
-            guard !Task.isCancelled else { return }
-            self.rippleVisible = false
         }
     }
 }
 
-// MARK: - 颜色破开液态光晕层（Chromatic Bloom）
-
-private struct BojiChromaticBloomLayer220: View {
-    let colors: (primary: Color, secondary: Color)
-    let progress: CGFloat
-    let energy: CGFloat
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let p = max(0, min(1.08, progress))
-        let intensity = max(0, min(1, energy))
-        let baseOpacity = (scheme == .dark ? 0.36 : 0.28) * intensity * max(0.2, min(1, p * 1.4))
-
-        GeometryReader { geo in
-            let w = geo.size.width
-            let h = geo.size.height
-            let spread = 0.25 + p * 1.15 + intensity * 0.35
-
-            ZStack {
-                // 主色液滴：从左上图标原点向四周破开铺展
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                colors.primary.opacity(baseOpacity),
-                                colors.primary.opacity(baseOpacity * 0.42),
-                                colors.primary.opacity(0)
-                            ],
-                            center: .center,
-                            startRadius: 8,
-                            endRadius: max(120, w * 0.68 * spread)
-                        )
-                    )
-                    .frame(width: w * 1.35 * spread, height: w * 1.35 * spread)
-                    .position(x: w * (0.20 + p * 0.14), y: min(h * 0.24, 90 + p * 42))
-                    .blur(radius: 26)
-
-                // 次色折射波：向右上方轻盈弥散，形成双色破开的层次感
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                colors.secondary.opacity(baseOpacity * 0.85),
-                                colors.secondary.opacity(baseOpacity * 0.25),
-                                colors.secondary.opacity(0)
-                            ],
-                            center: .center,
-                            startRadius: 6,
-                            endRadius: max(100, w * 0.56 * spread)
-                        )
-                    )
-                    .frame(width: w * 1.15 * spread, height: w * 1.15 * spread)
-                    .position(x: w * (0.82 - p * 0.16), y: min(h * 0.20, 64 + p * 28))
-                    .blur(radius: 30)
-            }
-            .animation(.easeOut(duration: 0.36), value: colors.primary)
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-// MARK: - 边缘液态高光波纹层（Fluid Ripple）
-
-private struct BojiFluidRippleOverlay220: View {
-    let color: Color
-    let rippleProgress: CGFloat
-    let visible: Bool
-    let topRadius: CGFloat
-    let bottomRadius: CGFloat
-
-    var body: some View {
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: topRadius,
-            bottomLeadingRadius: bottomRadius,
-            bottomTrailingRadius: bottomRadius,
-            topTrailingRadius: topRadius,
-            style: .continuous
-        )
-        ZStack {
-            if visible {
-                // 顶部边缘流光微澜
-                shape
-                    .strokeBorder(
-                        AngularGradient(
-                            colors: [
-                                color.opacity(0),
-                                color.opacity(0.65 * (1 - rippleProgress)),
-                                Color.white.opacity(0.55 * (1 - rippleProgress)),
-                                color.opacity(0)
-                            ],
-                            center: .top,
-                            angle: .degrees(Double(rippleProgress) * 140 - 70)
-                        ),
-                        lineWidth: 1.8
-                    )
-
-                // 扩散水波光环
-                Circle()
-                    .stroke(color.opacity(0.32 * (1 - rippleProgress)), lineWidth: 2.0)
-                    .scaleEffect(0.25 + rippleProgress * 1.75)
-                    .frame(width: 140, height: 140)
-                    .offset(y: -40)
-                    .blur(radius: 1.5)
-            }
-        }
-        .clipShape(shape)
-        .allowsHitTesting(false)
-    }
-}
-
-// MARK: - 首页底部原生三联可形变液态玻璃面板宿主（1A：最大展开 75% 屏高，原地跟手回弹）
+// MARK: - 首页底部原生三联可形变液态玻璃面板宿主（收起态 + 展开态双态丝滑横滑 + 全原生液态玻璃）
 
 struct BojiHomeMorphDeckHost220: View {
     @Binding var selectedPanel: BojiHomePanelKind
@@ -331,6 +156,8 @@ struct BojiHomeMorphDeckHost220: View {
     let onOpenSense: () -> Void
     let onDockTopChanged: (CGFloat) -> Void
 
+    private enum DragAxis { case horizontal, vertical }
+
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var ai: AIService
     @EnvironmentObject private var weekly: WeeklyReviewService
@@ -339,12 +166,13 @@ struct BojiHomeMorphDeckHost220: View {
     @Environment(\.bojiTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var scrollPanelID: BojiHomePanelKind? = .training
-    @State private var cardDragAxisVertical: Bool? = nil
+    @Namespace private var deckSegmentNS
+    @State private var horizontalDragOffset: CGFloat = 0
+    @State private var lockedAxis: DragAxis? = nil
 
     private let collapsedHeight: CGFloat = 92
     private var expandedHeight: CGFloat {
-        max(430, min(650, screenHeight * 0.75))
+        max(440, min(640, screenHeight * 0.74))
     }
     private var travelDistance: CGFloat {
         max(220, expandedHeight - collapsedHeight)
@@ -364,18 +192,18 @@ struct BojiHomeMorphDeckHost220: View {
     }
 
     var body: some View {
-        let p = max(0, min(1.08, physics.progress))
+        let p = max(0, min(1.06, physics.progress))
         let showingMorph = p > 0.02 || physics.isDragging || physics.isExpanded
 
         ZStack(alignment: .bottom) {
-            // 顶部雾化遮罩：保留顶部 25% 柔和虚化舞台，轻点任意处平滑缩回 92pt 悬浮卡
+            // 顶部柔和虚化遮罩：保留顶部 25% 舞台视觉呼吸，轻点任意处平滑缩回小卡片
             if p > 0.01 {
                 ZStack {
                     Rectangle()
                         .fill(.ultraThinMaterial)
-                        .opacity(min(0.68, Double(p) * 0.72))
+                        .opacity(min(0.64, Double(p) * 0.68))
                     Color.black
-                        .opacity(min(0.22, Double(p) * 0.24))
+                        .opacity(min(0.20, Double(p) * 0.22))
                 }
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
@@ -385,80 +213,129 @@ struct BojiHomeMorphDeckHost220: View {
                 .accessibilityLabel("收起面板")
             }
 
+            // 收起态常驻 ZStack：上滑拖动期间绝不卸载，保证 1:1 垂直拖拽手势从起点到松手全程不断裂
+            collapsedDeck
+                .frame(maxWidth: maxWidth)
+                .padding(.bottom, compact ? 10 : 14)
+                .opacity(showingMorph ? 0 : 1)
+                .allowsHitTesting(!physics.isExpanded)
+                .accessibilityHidden(showingMorph)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { value in
+                    if !showingMorph {
+                        onDockTopChanged(value)
+                    }
+                }
+                .zIndex(1)
+
             if showingMorph {
                 morphingSheet(progress: p)
                     .frame(maxWidth: maxWidth)
-                    .zIndex(2)
-            } else {
-                collapsedDeck
-                    .frame(maxWidth: maxWidth)
-                    .padding(.bottom, compact ? 10 : 14)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { value in
-                        onDockTopChanged(value)
-                    }
+                    .allowsHitTesting(physics.isExpanded)
                     .zIndex(2)
             }
         }
-        .onAppear {
-            scrollPanelID = selectedPanel
+        .bojiOnChange(of: physics.isExpanded) { _, _ in
+            horizontalDragOffset = 0
+            lockedAxis = nil
         }
-        .bojiOnChange(of: scrollPanelID) { _, next in
-            guard let next, next != selectedPanel else { return }
-            selectedPanel = next
+        .bojiOnChange(of: selectedPanel) { _, _ in
             BojiHaptics.selection()
-        }
-        .bojiOnChange(of: selectedPanel) { _, next in
-            guard scrollPanelID != next else { return }
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
-                scrollPanelID = next
-            }
         }
     }
 
-    // MARK: 收起态：三联可横滑原生液态玻璃卡 + 3 枚轻圆点
+    // MARK: 收起态：统一 2D 轴锁三联原生液态玻璃轮播（横滑 1:1 切卡，上滑 1:1 展开，零冲突）
 
     private var collapsedDeck: some View {
         VStack(spacing: 8) {
-            collapsedPager
+            collapsedCarousel
             pagerDots
         }
     }
 
-    @ViewBuilder
-    private var collapsedPager: some View {
-        if #available(iOS 17.0, *) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 10) {
-                    ForEach(BojiHomePanelKind.allCases) { kind in
-                        collapsedPanelCard(kind)
-                            .containerRelativeFrame(.horizontal)
-                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                                content
-                                    .scaleEffect(1 - abs(phase.value) * 0.04)
-                                    .opacity(1 - abs(phase.value) * 0.22)
-                            }
-                            .id(kind)
-                    }
-                }
-                .scrollTargetLayout()
-            }
-            .contentMargins(.horizontal, 18, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $scrollPanelID)
-            .scrollIndicators(.hidden)
-            .bojiUnclip()
-            .frame(height: 98)
-        } else {
-            TabView(selection: $selectedPanel) {
+    private var collapsedCarousel: some View {
+        GeometryReader { geo in
+            let viewportW = max(240, geo.size.width)
+            let sideInset: CGFloat = 18
+            let spacing: CGFloat = 12
+            let cardW = max(200, viewportW - sideInset * 2)
+            let step = cardW + spacing
+            let baseOffset = -CGFloat(selectedPanel.rawValue) * step + horizontalDragOffset
+
+            HStack(spacing: spacing) {
                 ForEach(BojiHomePanelKind.allCases) { kind in
+                    let centerDelta = abs((CGFloat(kind.rawValue) * step + baseOffset) / max(1, step))
+                    let clampedDelta = min(1, centerDelta)
                     collapsedPanelCard(kind)
-                        .padding(.horizontal, 18)
-                        .tag(kind)
+                        .frame(width: cardW)
+                        .scaleEffect(1 - clampedDelta * 0.035)
+                        .opacity(1 - clampedDelta * 0.20)
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 98)
+            .padding(.horizontal, sideInset)
+            .offset(x: baseOffset)
+            .frame(width: viewportW, height: 98, alignment: .leading)
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .onChanged { value in
+                        if lockedAxis == nil {
+                            let dx = abs(value.translation.width)
+                            let dy = abs(value.translation.height)
+                            guard max(dx, dy) >= 8 else { return }
+                            if dx >= dy * 0.9 {
+                                lockedAxis = .horizontal
+                            } else if value.translation.height < 0 {
+                                lockedAxis = .vertical
+                                horizontalDragOffset = 0
+                                physics.beginDrag()
+                            } else {
+                                return
+                            }
+                        }
+                        switch lockedAxis {
+                        case .horizontal:
+                            let raw = value.translation.width
+                            let atLeftEdge = selectedPanel == .training && raw > 0
+                            let atRightEdge = selectedPanel == .brief && raw < 0
+                            horizontalDragOffset = (atLeftEdge || atRightEdge) ? raw * 0.26 : raw
+                        case .vertical:
+                            physics.updateDrag(translationY: value.translation.height, travel: travelDistance)
+                        case nil:
+                            break
+                        }
+                    }
+                    .onEnded { value in
+                        let axis = lockedAxis
+                        lockedAxis = nil
+                        switch axis {
+                        case .horizontal:
+                            let predicted = value.predictedEndTranslation.width
+                            let threshold = step * 0.26
+                            var nextIdx = selectedPanel.rawValue
+                            if predicted < -threshold && nextIdx < BojiHomePanelKind.allCases.count - 1 {
+                                nextIdx += 1
+                            } else if predicted > threshold && nextIdx > 0 {
+                                nextIdx -= 1
+                            }
+                            let target = BojiHomePanelKind(rawValue: nextIdx) ?? selectedPanel
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84)) {
+                                selectedPanel = target
+                                horizontalDragOffset = 0
+                            }
+                        case .vertical:
+                            physics.endDrag(
+                                predictedTranslationY: value.predictedEndTranslation.height,
+                                travel: travelDistance,
+                                reduceMotion: reduceMotion
+                            )
+                        case nil:
+                            break
+                        }
+                    }
+            )
         }
+        .frame(height: 98)
+        .bojiUnclip()
     }
 
     private var pagerDots: some View {
@@ -466,10 +343,9 @@ struct BojiHomeMorphDeckHost220: View {
             ForEach(BojiHomePanelKind.allCases) { kind in
                 let active = selectedPanel == kind
                 Button {
-                    BojiHaptics.selection()
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.26)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.84)) {
                         selectedPanel = kind
-                        scrollPanelID = kind
+                        horizontalDragOffset = 0
                     }
                 } label: {
                     Capsule(style: .continuous)
@@ -512,36 +388,11 @@ struct BojiHomeMorphDeckHost220: View {
             selectedPanel = kind
             physics.expand(reduceMotion: reduceMotion)
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                .onChanged { value in
-                    if cardDragAxisVertical == nil {
-                        let dx = abs(value.translation.width)
-                        let dy = abs(value.translation.height)
-                        guard max(dx, dy) >= 8 else { return }
-                        if dy > dx * 1.15 && value.translation.height < 0 {
-                            cardDragAxisVertical = true
-                            selectedPanel = kind
-                            physics.beginDrag()
-                        } else {
-                            cardDragAxisVertical = false
-                        }
-                    }
-                    guard cardDragAxisVertical == true else { return }
-                    physics.updateDrag(translationY: value.translation.height, travel: travelDistance)
-                }
-                .onEnded { value in
-                    let wasVertical = cardDragAxisVertical == true
-                    cardDragAxisVertical = nil
-                    guard wasVertical else { return }
-                    physics.endDrag(predictedTranslationY: value.predictedEndTranslation.height, travel: travelDistance, reduceMotion: reduceMotion)
-                }
-        )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home_deck_panel_\(kind.rawValue)")
     }
 
-    // MARK: 展开态：1:1 原地跟手形变液态玻璃舞台（含颜色破开光晕 + 边缘波纹 + 回弹）
+    // MARK: 展开态：纯净 1:1 液态玻璃舞台（原生玻璃分段栏 + 支持任意处左右滑切页 + 顶栏下拉缩回）
 
     private func morphingSheet(progress p: CGFloat) -> some View {
         let clampedP = max(0, min(1, p))
@@ -550,8 +401,8 @@ struct BojiHomeMorphDeckHost220: View {
         let topRadius = 26 + 8 * clampedP
         let bottomRadius = 26 * max(0, 1 - min(1, p * 1.6))
         let bottomMargin = (compact ? 28.0 : 32.0) * max(0, 1 - min(1, p * 1.6))
-        let contentAlpha = max(0, min(1, (p - 0.16) / 0.52))
-        let contentLift = (1 - clampedP) * 26
+        let contentAlpha = max(0, min(1, (p - 0.16) / 0.50))
+        let contentLift = (1 - clampedP) * 22
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: topRadius,
             bottomLeadingRadius: bottomRadius,
@@ -559,25 +410,18 @@ struct BojiHomeMorphDeckHost220: View {
             topTrailingRadius: topRadius,
             style: .continuous
         )
-        let bloomPalette = selectedPanel.bloomColors
 
         return ZStack(alignment: .top) {
-            // 1. 液态玻璃底衬 + 颜色破开弥散光晕
+            // 纯净液态玻璃底衬（零光圈、零波纹特效）
             ZStack {
                 Color.clear
                     .clubFloatingGlass(in: shape)
                 shape
-                    .fill(BojiColor.editorialCanvas.opacity(scheme == .dark ? 0.72 * clampedP : 0.78 * clampedP))
-                BojiChromaticBloomLayer220(
-                    colors: bloomPalette,
-                    progress: p,
-                    energy: physics.bloomEnergy
-                )
+                    .fill(BojiColor.editorialCanvas.opacity(scheme == .dark ? 0.80 * clampedP : 0.86 * clampedP))
             }
             .clipShape(shape)
             .ignoresSafeArea(edges: clampedP > 0.75 ? .bottom : [])
 
-            // 2. 顶部抓手 + 丝滑切卡胶囊 + 收起钮（支持随时向下拖拽 1:1 缩回卡片）
             VStack(spacing: 0) {
                 morphHeader(contentAlpha: contentAlpha)
                     .contentShape(Rectangle())
@@ -588,32 +432,47 @@ struct BojiHomeMorphDeckHost220: View {
                                 physics.updateDrag(translationY: value.translation.height, travel: travelDistance)
                             }
                             .onEnded { value in
-                                physics.endDrag(predictedTranslationY: value.predictedEndTranslation.height, travel: travelDistance, reduceMotion: reduceMotion)
+                                physics.endDrag(
+                                    predictedTranslationY: value.predictedEndTranslation.height,
+                                    travel: travelDistance,
+                                    reduceMotion: reduceMotion
+                                )
                             }
                     )
 
-                // 3. 展开态内容区（按进度平滑弹性显现）
                 if contentAlpha > 0.02 {
-                    ScrollView(showsIndicators: false) {
-                        expandedPanelBody
-                            .padding(.horizontal, 20)
-                            .padding(.top, 6)
-                            .padding(.bottom, 28)
+                    // 展开态原生横向分页：内容区左右滑动直接丝滑切换 训练 / 饮食 / 简报，并与顶部玻璃分段胶囊双向联动
+                    TabView(selection: $selectedPanel) {
+                        ScrollView(showsIndicators: false) {
+                            expandedTrainingBody
+                                .padding(.horizontal, 20)
+                                .padding(.top, 8)
+                                .padding(.bottom, 26)
+                        }
+                        .tag(BojiHomePanelKind.training)
+
+                        ScrollView(showsIndicators: false) {
+                            expandedDietBody
+                                .padding(.horizontal, 20)
+                                .padding(.top, 8)
+                                .padding(.bottom, 26)
+                        }
+                        .tag(BojiHomePanelKind.diet)
+
+                        ScrollView(showsIndicators: false) {
+                            expandedBriefBody
+                                .padding(.horizontal, 20)
+                                .padding(.top, 8)
+                                .padding(.bottom, 26)
+                        }
+                        .tag(BojiHomePanelKind.brief)
                     }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
                     .opacity(contentAlpha)
                     .offset(y: contentLift)
                 }
             }
             .clipShape(shape)
-
-            // 4. 液态高光波纹边框
-            BojiFluidRippleOverlay220(
-                color: bloomPalette.primary,
-                rippleProgress: physics.rippleProgress,
-                visible: physics.rippleVisible,
-                topRadius: topRadius,
-                bottomRadius: bottomRadius
-            )
         }
         .frame(maxWidth: .infinity)
         .frame(height: max(collapsedHeight * 0.9, rawHeight), alignment: .top)
@@ -630,40 +489,42 @@ struct BojiHomeMorphDeckHost220: View {
                 .padding(.top, 10)
 
             HStack(spacing: 10) {
-                // 三联极简切换胶囊：展开态下也能一键切换训练 / 饮食 / 简报，自带色彩破开切换动效
-                HStack(spacing: 4) {
+                // iOS 26 原生液态玻璃分段胶囊（纯透玻璃外轨 + 滑动曜石黑玻璃选中胶囊）
+                HStack(spacing: 3) {
                     ForEach(BojiHomePanelKind.allCases) { kind in
                         let active = selectedPanel == kind
                         Button {
                             guard selectedPanel != kind else { return }
-                            BojiHaptics.selection()
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.80)) {
+                            withAnimation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.16)) {
                                 selectedPanel = kind
                             }
-                            physics.pulseColorSwitch(reduceMotion: reduceMotion)
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: kind.symbol)
                                     .font(.system(size: 11, weight: .semibold))
                                 Text(kind.shortTitle)
-                                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+                                    .font(.system(size: 13.5, weight: active ? .semibold : .medium))
                             }
-                            .foregroundStyle(active ? BojiColor.textPrimary : BojiColor.textSecondary)
-                            .padding(.horizontal, 12)
+                            .foregroundStyle(active ? BojiColor.invertedInk : BojiColor.textSecondary)
+                            .padding(.horizontal, 13)
                             .frame(height: 32)
                             .background {
                                 if active {
                                     Capsule(style: .continuous)
-                                        .fill(BojiColor.cardSurface)
-                                        .shadow(color: .black.opacity(0.06), radius: 4, y: 1)
+                                        .fill(Color.clear)
+                                        .bojiProminentGlass(in: Capsule(), interactive: true)
+                                        .matchedGeometryEffect(id: "home-deck-glass-segment", in: deckSegmentNS)
                                 }
                             }
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
                 .padding(3)
-                .background(BojiColor.subtleSurface.opacity(0.9), in: Capsule())
+                .bojiControlGlass(in: Capsule(), interactive: false)
+                .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.16), value: selectedPanel)
 
                 Spacer(minLength: 4)
 
@@ -685,18 +546,6 @@ struct BojiHomeMorphDeckHost220: View {
         }
     }
 
-    @ViewBuilder
-    private var expandedPanelBody: some View {
-        switch selectedPanel {
-        case .training:
-            expandedTrainingBody
-        case .diet:
-            expandedDietBody
-        case .brief:
-            expandedBriefBody
-        }
-    }
-
     // MARK: 收起态 3 张卡片内容
 
     private var trainingCollapsedContent: some View {
@@ -704,7 +553,6 @@ struct BojiHomeMorphDeckHost220: View {
         let badgeTint: Color = isActive ? BojiColor.emerald : (isTodayCompleted ? BojiColor.emerald : (hasPlannedExercises ? theme.accent : BojiColor.textSecondary))
         let eyebrow: String = isActive ? "训练进行中" : (isTodayCompleted ? "今日已完成" : (hasPlannedExercises ? "今日训练" : "自由训练"))
         let ctaLabel: String = isActive ? "继续" : (isTodayCompleted ? "查看" : (hasPlannedExercises ? "开始" : "开练"))
-        let ctaAccent: Color? = isActive ? BojiColor.emerald : nil
 
         return HStack(spacing: 12) {
             ZStack {
@@ -749,18 +597,19 @@ struct BojiHomeMorphDeckHost220: View {
                     physics.expand(reduceMotion: reduceMotion)
                 }
             } label: {
-                Text(ctaLabel)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(ctaAccent != nil ? Color.white : BojiColor.invertedInk)
-                    .padding(.horizontal, 16)
-                    .frame(height: 38)
-                    .background {
-                        if let ctaAccent {
-                            Capsule(style: .continuous).fill(ctaAccent)
-                        } else {
-                            Capsule(style: .continuous).fill(BojiColor.inkPrimary)
-                        }
+                HStack(spacing: 5) {
+                    if isActive {
+                        Circle()
+                            .fill(BojiColor.emerald)
+                            .frame(width: 6, height: 6)
                     }
+                    Text(ctaLabel)
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                .foregroundStyle(BojiColor.invertedInk)
+                .padding(.horizontal, 16)
+                .frame(height: 38)
+                .bojiProminentGlass(in: Capsule(), interactive: true)
             }
             .buttonStyle(.bojiTap)
             .accessibilityIdentifier("home_deck_training_cta")
@@ -928,10 +777,10 @@ struct BojiHomeMorphDeckHost220: View {
                 } label: {
                     Text("阅读")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 14)
+                        .foregroundStyle(BojiColor.invertedInk)
+                        .padding(.horizontal, 15)
                         .frame(height: 36)
-                        .background(BojiColor.actionBlue, in: Capsule())
+                        .bojiProminentGlass(in: Capsule(), interactive: true)
                 }
                 .buttonStyle(.bojiTap)
             } else {
@@ -978,56 +827,111 @@ struct BojiHomeMorphDeckHost220: View {
         return parts.joined(separator: "  ")
     }
 
-    // MARK: 展开态内容 1：开始训练
+    // MARK: 展开态内容 1：开始训练（极简时间轴预览 + 曜石黑液态玻璃主钮 + 双列原生玻璃快捷块）
 
     private var expandedTrainingBody: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .firstTextBaseline) {
+        let isActive = activeWorkout != nil
+        let previewRows = Array(exercises.prefix(4))
+        let nextActiveIdx = exercises.firstIndex { $0.sets.contains { !$0.validCompletion } }
+
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
+                    Text(isActive ? "训练进行中" : (isTodayCompleted ? "今日已完成" : (hasPlannedExercises ? "今日安排" : "自由训练")))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isActive || isTodayCompleted ? BojiColor.emerald : BojiColor.timerAccent)
                     Text(trainingTitle)
-                        .font(.system(size: 26, weight: .bold))
+                        .font(.system(size: 25, weight: .bold))
+                        .tracking(-0.3)
                         .foregroundStyle(BojiColor.textPrimary)
+                        .lineLimit(1)
                     Text(trainingMeta)
                         .font(.subheadline)
                         .foregroundStyle(BojiColor.textSecondary)
+                        .lineLimit(1)
                 }
-                Spacer()
-                Button("训练日历") {
+                Spacer(minLength: 8)
+                Button {
+                    BojiHaptics.tick()
                     physics.collapse(reduceMotion: reduceMotion)
                     onOpenTrainingTab()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("日历")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .bojiControlGlass(in: Capsule(), interactive: true)
                 }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(BojiColor.timerAccent)
+                .buttonStyle(.bojiTap)
             }
 
-            if !exercises.isEmpty {
+            if !previewRows.isEmpty {
                 VStack(spacing: 0) {
-                    ForEach(Array(exercises.prefix(6).enumerated()), id: \.element.id) { idx, ex in
+                    ForEach(Array(previewRows.enumerated()), id: \.element.id) { idx, ex in
                         let done = ex.sets.filter(\.validCompletion).count
-                        let finished = done >= ex.sets.count && !ex.sets.isEmpty
-                        HStack(spacing: 12) {
-                            Image(systemName: finished ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(finished ? BojiColor.emerald : BojiColor.textTertiary)
-                            Text(ex.displayName)
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(BojiColor.textPrimary)
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(done)/\(ex.sets.count) 组")
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(BojiColor.textSecondary)
+                        let total = ex.sets.count
+                        let finished = total > 0 && done >= total
+                        let isCurrent = nextActiveIdx == idx
+                        let prevFinished = idx > 0 && {
+                            let prev = previewRows[idx - 1]
+                            return !prev.sets.isEmpty && prev.sets.allSatisfy(\.validCompletion)
+                        }()
+                        let isLastShown = idx == previewRows.count - 1 && exercises.count <= previewRows.count
+
+                        HStack(alignment: .center, spacing: 12) {
+                            BojiTimelineNodeRail222(
+                                isFirst: idx == 0,
+                                isLast: isLastShown,
+                                isCompleted: finished,
+                                isCurrent: isCurrent,
+                                prevCompleted: prevFinished
+                            )
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(ex.displayName)
+                                    .font(.system(size: 15.5, weight: .semibold))
+                                    .foregroundStyle(BojiColor.textPrimary)
+                                    .lineLimit(1)
+                                Text(BojiTrainingEditorialHero220.exerciseDoseLine(ex))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(BojiColor.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            Text(done > 0 ? "\(done)/\(total)" : "\(total) 组")
+                                .font(.subheadline.weight(.medium).monospacedDigit())
+                                .foregroundStyle(finished ? BojiColor.emerald : BojiColor.textSecondary)
                         }
-                        .frame(minHeight: 48)
-                        if idx < min(5, exercises.count - 1) {
-                            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+                        .frame(minHeight: 50)
+                    }
+
+                    if exercises.count > previewRows.count {
+                        Button {
+                            BojiHaptics.tick()
+                            physics.collapse(reduceMotion: reduceMotion)
+                            onOpenTrainingTab()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text("查看全部 \(exercises.count) 个动作")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(BojiColor.timerAccent)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(BojiColor.timerAccent)
+                            }
+                            .padding(.leading, 30)
+                            .padding(.top, 8)
                         }
+                        .buttonStyle(.bojiTap)
                     }
                 }
             }
 
             Button {
-                BojiHaptics.tick()
                 physics.collapse(reduceMotion: reduceMotion)
                 if isTodayCompleted && activeWorkout == nil {
                     onOpenTrainingTab()
@@ -1035,24 +939,26 @@ struct BojiHomeMorphDeckHost220: View {
                     onStartTraining()
                 }
             } label: {
-                Text(activeWorkout != nil ? "继续训练" : (isTodayCompleted ? "查看训练记录" : (exercises.isEmpty ? "开始自由训练" : "开始训练")))
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(activeWorkout != nil ? Color.white : BojiColor.invertedInk)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background(activeWorkout != nil ? BojiColor.emerald : BojiColor.inkPrimary, in: Capsule())
+                HStack(spacing: 8) {
+                    if isActive {
+                        Circle()
+                            .fill(BojiColor.emerald)
+                            .frame(width: 7, height: 7)
+                    } else {
+                        Image(systemName: isTodayCompleted ? "doc.text.magnifyingglass" : (exercises.isEmpty ? "bolt.fill" : "play.fill"))
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    Text(isActive ? "继续训练" : (isTodayCompleted ? "查看训练记录" : (exercises.isEmpty ? "开始自由训练" : "开始训练")))
+                }
             }
-            .buttonStyle(.bojiTap)
+            .buttonStyle(.bojiPrimary)
 
-            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-
-            VStack(spacing: 0) {
-                morphActionRow(symbol: "square.stack.3d.up.fill", title: "从训练包开练", subtitle: "挑选常用组合一键开始", tint: BojiColor.actionBlue) {
+            HStack(spacing: 10) {
+                morphGlassTile(symbol: "square.stack.3d.up", title: "常用训练包", subtitle: "套用模板开练") {
                     physics.collapse(reduceMotion: reduceMotion)
                     onOpenPlanPacks()
                 }
-                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-                morphActionRow(symbol: "figure.run", title: "跑步与有氧", subtitle: "户外跑、室内跑或有氧器械", tint: BojiColor.emerald) {
+                morphGlassTile(symbol: "figure.run", title: "跑步与有氧", subtitle: "户外跑与器械") {
                     physics.collapse(reduceMotion: reduceMotion)
                     onOpenCardio()
                 }
@@ -1060,7 +966,7 @@ struct BojiHomeMorphDeckHost220: View {
         }
     }
 
-    // MARK: 展开态内容 2：饮食记录
+    // MARK: 展开态内容 2：饮食记录（等宽大数字 + 宏量微进度轨 + 全原生液态玻璃快记）
 
     private var expandedDietBody: some View {
         let todayLog = store.log(for: Date())
@@ -1069,32 +975,53 @@ struct BojiHomeMorphDeckHost220: View {
         let waterData = todayLog.diet218 ?? DietDay218()
         let reachedWater = plan.goal > 0 && waterData.total >= plan.goal
         let waterAccent = reachedWater ? BojiColor.emerald : BojiColor.timerAccent
+        let calorieRatio = min(1.0, max(0.0, ledger.intake / max(1.0, ledger.budget)))
 
         return VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
+                    Text(ledger.shortHomeCaption)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.nutrition)
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(Int(ledger.intake.rounded()).formatted(.number.grouping(.automatic)))
-                            .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
+                            .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(ledger.intake > 0 ? BojiColor.textPrimary : BojiColor.zeroValueInk)
                         Text("/ \(Int(ledger.budget.rounded()).formatted(.number.grouping(.automatic))) kcal")
                             .font(.subheadline.weight(.medium).monospacedDigit())
                             .foregroundStyle(BojiColor.textSecondary)
                     }
-                    Text(ledger.shortHomeCaption)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(theme.nutrition)
                 }
-                Spacer()
-                Button("完整记录") {
+                Spacer(minLength: 6)
+                Button {
+                    BojiHaptics.tick()
                     physics.collapse(reduceMotion: reduceMotion)
                     onOpenDietTab()
+                } label: {
+                    Text("完整记录")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .bojiControlGlass(in: Capsule(), interactive: true)
                 }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(BojiColor.timerAccent)
+                .buttonStyle(.bojiTap)
             }
 
-            HStack(spacing: 16) {
+            // 热量进度细轨
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    if calorieRatio > 0 {
+                        Capsule()
+                            .fill(theme.nutrition)
+                            .frame(width: max(6, geo.size.width * CGFloat(calorieRatio)))
+                    }
+                }
+            }
+            .frame(height: 5)
+
+            HStack(spacing: 14) {
                 macroInlineStat(label: "蛋白", actual: Int(todayLog.protein.rounded()), goal: Int(nutritionTarget.targetProteinGrams.rounded()), tint: BojiColor.macroProtein)
                 macroInlineStat(label: "碳水", actual: Int(todayLog.carbs.rounded()), goal: Int(nutritionTarget.targetCarbsGrams.rounded()), tint: BojiColor.macroCarbs)
                 macroInlineStat(label: "脂肪", actual: Int(todayLog.fat.rounded()), goal: Int(nutritionTarget.targetFatGrams.rounded()), tint: BojiColor.macroFat)
@@ -1106,12 +1033,11 @@ struct BojiHomeMorphDeckHost220: View {
                 quickMealPill(symbol: "square.and.pencil", title: "文字记餐", mode: "文字")
             }
 
-            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-
             if let owner = store.editingAccountID {
+                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
                 HStack(spacing: 12) {
                     Image(systemName: "drop.fill")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(waterAccent)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("今日饮水")
@@ -1136,7 +1062,7 @@ struct BojiHomeMorphDeckHost220: View {
                             .foregroundStyle(waterAccent)
                             .padding(.horizontal, 14)
                             .frame(height: 36)
-                            .background(waterAccent.opacity(0.14), in: Capsule())
+                            .bojiControlGlass(in: Capsule(), interactive: true)
                     }
                     .buttonStyle(.bojiTap)
                 }
@@ -1145,19 +1071,19 @@ struct BojiHomeMorphDeckHost220: View {
             if !todayLog.meals.isEmpty {
                 Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
                 VStack(spacing: 0) {
-                    ForEach(Array(todayLog.meals.prefix(5).enumerated()), id: \.element.id) { idx, meal in
+                    ForEach(Array(todayLog.meals.prefix(4).enumerated()), id: \.element.id) { idx, meal in
                         HStack(spacing: 12) {
                             if let fileURL = store.photoFile(for: meal) {
-                                BojiAsyncMealThumbView(fileURL: fileURL, size: 40, cornerRadius: 10)
-                                    .frame(width: 40, height: 40)
+                                BojiAsyncMealThumbView(fileURL: fileURL, size: 38, cornerRadius: 10)
+                                    .frame(width: 38, height: 38)
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             } else {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(BojiColor.subtleSurface)
-                                    .frame(width: 40, height: 40)
+                                    .fill(Color.primary.opacity(0.06))
+                                    .frame(width: 38, height: 38)
                                     .overlay {
                                         Image(systemName: "fork.knife")
-                                            .font(.system(size: 13))
+                                            .font(.system(size: 12.5))
                                             .foregroundStyle(BojiColor.textTertiary)
                                     }
                             }
@@ -1175,9 +1101,9 @@ struct BojiHomeMorphDeckHost220: View {
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(meal.hasNutrition ? BojiColor.textPrimary : BojiColor.textTertiary)
                         }
-                        .padding(.vertical, 9)
-                        if idx < min(4, todayLog.meals.count - 1) {
-                            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5).padding(.leading, 52)
+                        .padding(.vertical, 8)
+                        if idx < min(3, todayLog.meals.count - 1) {
+                            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5).padding(.leading, 50)
                         }
                     }
                 }
@@ -1186,7 +1112,8 @@ struct BojiHomeMorphDeckHost220: View {
     }
 
     private func macroInlineStat(label: String, actual: Int, goal: Int, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let ratio = min(1.0, max(0.0, Double(actual) / Double(max(1, goal))))
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
                 Circle().fill(tint).frame(width: 6, height: 6)
                 Text(label)
@@ -1195,12 +1122,23 @@ struct BojiHomeMorphDeckHost220: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text("\(actual)")
-                    .font(.system(size: 19, weight: .bold, design: .rounded).monospacedDigit())
+                    .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(BojiColor.textPrimary)
                 Text("/ \(goal)g")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(BojiColor.textTertiary)
             }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    if ratio > 0 {
+                        Capsule()
+                            .fill(tint)
+                            .frame(width: max(4, geo.size.width * CGFloat(ratio)))
+                    }
+                }
+            }
+            .frame(height: 3.5)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1222,33 +1160,46 @@ struct BojiHomeMorphDeckHost220: View {
                     .foregroundStyle(BojiColor.textPrimary)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 60)
-            .background(BojiColor.subtleSurface.opacity(0.9), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(height: 64)
+            .bojiControlGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
         }
         .buttonStyle(.bojiTap)
     }
 
-    // MARK: 展开态内容 3：今日简报与身体状态
+    // MARK: 展开态内容 3：今日简报与身体状态（Apple Health 紧凑信息层级，一屏尽览）
 
     private var expandedBriefBody: some View {
         let dailyReady = B180ClubAIStatus.todayDailyReady(store: store, ai: ai)
+        let weightStr = weightKG.map { String(format: "%.1f", $0) } ?? "—"
+        let sleepStr = sleepHours.flatMap { $0 > 0 ? String(format: "%.1f", $0) : nil } ?? "—"
+        let stepsStr = stepsCount.flatMap { $0 > 0 ? $0.formatted(.number.grouping(.automatic)) : nil } ?? "—"
+
         return VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Club AI 简报")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BojiColor.timerAccent)
                     Text(briefHeadline)
                         .font(.system(size: 24, weight: .bold))
+                        .tracking(-0.3)
                         .foregroundStyle(BojiColor.textPrimary)
-                    Text("Club AI 复盘与今日身体信号")
-                        .font(.caption)
-                        .foregroundStyle(BojiColor.textSecondary)
+                        .lineLimit(1)
                 }
-                Spacer()
-                Button("身体数据") {
+                Spacer(minLength: 6)
+                Button {
+                    BojiHaptics.tick()
                     physics.collapse(reduceMotion: reduceMotion)
                     onOpenBodyRecords()
+                } label: {
+                    Text("身体数据")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .bojiControlGlass(in: Capsule(), interactive: true)
                 }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(BojiColor.timerAccent)
+                .buttonStyle(.bojiTap)
             }
 
             HStack(spacing: 10) {
@@ -1262,22 +1213,31 @@ struct BojiHomeMorphDeckHost220: View {
                 }
             }
 
-            VStack(spacing: 0) {
-                morphActionRow(symbol: "scalemass.fill", title: "当前体重", subtitle: weightKG.map { String(format: "%.1f kg  轻点记录", $0) } ?? "轻点记录体重", tint: BojiColor.actionBlue) {
+            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+
+            // 横向三栏 Apple Health 体征带（替代原本 3 条冗长列表行）
+            HStack(spacing: 0) {
+                briefVitalColumn(title: "体重", value: weightStr, unit: weightStr == "—" ? "" : "kg") {
                     physics.collapse(reduceMotion: reduceMotion)
                     onOpenBodyEntry()
                 }
-                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-                morphActionRow(symbol: "bed.double.fill", title: "睡眠与活动", subtitle: briefVitalsSubtitle, tint: BojiColor.timerAccent) {
+                Rectangle().fill(BojiColor.editorialHairline).frame(width: 0.5, height: 32)
+                briefVitalColumn(title: "睡眠", value: sleepStr, unit: sleepStr == "—" ? "" : "h") {
                     physics.collapse(reduceMotion: reduceMotion)
                     onOpenBodyRecords()
                 }
-                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-                morphActionRow(symbol: "doc.text", title: "全部报告与实验室", subtitle: "历史日报、周报与 AI 洞察", tint: BojiColor.aiViolet) {
+                Rectangle().fill(BojiColor.editorialHairline).frame(width: 0.5, height: 32)
+                briefVitalColumn(title: "步数", value: stepsStr, unit: "") {
                     physics.collapse(reduceMotion: reduceMotion)
-                    onOpenReports()
+                    onOpenBodyRecords()
                 }
-                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+            }
+            .padding(.vertical, 2)
+
+            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+
+            // 底部极简双出口：穿戴设备状态 + 全部历史报告
+            VStack(spacing: 0) {
                 Button {
                     BojiHaptics.tick()
                     physics.collapse(reduceMotion: reduceMotion)
@@ -1291,7 +1251,31 @@ struct BojiHomeMorphDeckHost220: View {
                             .foregroundStyle(BojiColor.textTertiary)
                     }
                     .font(.caption)
-                    .frame(height: 48)
+                    .frame(height: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.bojiTap)
+
+                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+
+                Button {
+                    BojiHaptics.tick()
+                    physics.collapse(reduceMotion: reduceMotion)
+                    onOpenReports()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "doc.text")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(BojiColor.textSecondary)
+                        Text("全部历史报告与实验室")
+                            .font(.system(size: 14.5, weight: .medium))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(BojiColor.textTertiary)
+                    }
+                    .frame(height: 46)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.bojiTap)
@@ -1299,12 +1283,33 @@ struct BojiHomeMorphDeckHost220: View {
         }
     }
 
-    private var briefVitalsSubtitle: String {
-        var parts: [String] = []
-        if let s = sleepHours, s > 0 { parts.append("睡眠 " + String(format: "%.1f h", s)) }
-        if let e = activeKcal, e > 0 { parts.append("活动 \(e) kcal") }
-        if let st = stepsCount, st > 0 { parts.append("\(st.formatted(.number.grouping(.automatic))) 步") }
-        return parts.isEmpty ? "连接 Apple 健康后自动同步" : parts.joined(separator: "  ")
+    private func briefVitalColumn(title: String, value: String, unit: String, action: @escaping () -> Void) -> some View {
+        Button {
+            BojiHaptics.tick()
+            action()
+        } label: {
+            VStack(alignment: .center, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(value)
+                        .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(value == "—" ? BojiColor.zeroValueInk : BojiColor.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    if !unit.isEmpty {
+                        Text(unit)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(BojiColor.textSecondary)
+                    }
+                }
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(BojiColor.textTertiary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.bojiTap)
     }
 
     private func briefReportPill(symbol: String, title: String, subtitle: String, unread: Bool, tint: Color, action: @escaping () -> Void) -> some View {
@@ -1312,10 +1317,10 @@ struct BojiHomeMorphDeckHost220: View {
             BojiHaptics.tick()
             action()
         } label: {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Image(systemName: symbol)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(tint)
                     Spacer()
                     if unread {
@@ -1327,7 +1332,7 @@ struct BojiHomeMorphDeckHost220: View {
                     }
                 }
                 Text(title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 15.5, weight: .semibold))
                     .foregroundStyle(BojiColor.textPrimary)
                 Text(subtitle)
                     .font(.caption)
@@ -1335,39 +1340,92 @@ struct BojiHomeMorphDeckHost220: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(BojiColor.subtleSurface.opacity(0.9), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .bojiControlGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
         }
         .buttonStyle(.bojiTap)
     }
 
-    private func morphActionRow(symbol: String, title: String, subtitle: String, tint: Color, action: @escaping () -> Void) -> some View {
+    private func morphGlassTile(symbol: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
         Button {
             BojiHaptics.tick()
             action()
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Image(systemName: symbol)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 26)
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .frame(width: 24)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(BojiColor.textPrimary)
+                        .lineLimit(1)
                     Text(subtitle)
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(BojiColor.textSecondary)
                         .lineLimit(1)
                 }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(BojiColor.textTertiary)
+                Spacer(minLength: 0)
             }
-            .frame(minHeight: 54)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity)
+            .frame(height: 54)
+            .bojiControlGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
         }
         .buttonStyle(.bojiTap)
+    }
+}
+
+/// 极简纵向节拍时间轴节点轨道（方案 C 核心，首页展开态与训练页共用统一美学语法）。
+struct BojiTimelineNodeRail222: View {
+    let isFirst: Bool
+    let isLast: Bool
+    let isCompleted: Bool
+    let isCurrent: Bool
+    let prevCompleted: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(isFirst ? Color.clear : (prevCompleted ? BojiColor.emerald.opacity(0.60) : BojiColor.editorialHairline))
+                .frame(width: 1.5)
+                .frame(maxHeight: .infinity)
+
+            ZStack {
+                if isCompleted {
+                    Circle()
+                        .fill(BojiColor.emerald)
+                        .frame(width: 13, height: 13)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundStyle(Color.white)
+                } else if isCurrent {
+                    Circle()
+                        .fill(BojiColor.editorialCanvas)
+                        .frame(width: 13, height: 13)
+                    Circle()
+                        .strokeBorder(BojiColor.timerAccent, lineWidth: 2)
+                        .frame(width: 13, height: 13)
+                    Circle()
+                        .fill(BojiColor.timerAccent)
+                        .frame(width: 5, height: 5)
+                } else {
+                    Circle()
+                        .fill(BojiColor.editorialCanvas)
+                        .frame(width: 10, height: 10)
+                    Circle()
+                        .strokeBorder(BojiColor.textTertiary.opacity(0.45), lineWidth: 1.5)
+                        .frame(width: 10, height: 10)
+                }
+            }
+            .frame(width: 18, height: 18)
+
+            Rectangle()
+                .fill(isLast ? Color.clear : (isCompleted ? BojiColor.emerald.opacity(0.60) : BojiColor.editorialHairline))
+                .frame(width: 1.5)
+                .frame(maxHeight: .infinity)
+        }
+        .frame(width: 18)
     }
 }
 
@@ -1387,7 +1445,7 @@ struct BojiMinimalDeviceStatusDots220: View {
     }
 }
 
-// MARK: - 训练页：大气满屏编辑感主舞台（日历 + 聚焦开练主角 + 本周节奏 + 54pt 大主钮）
+// MARK: - 训练页方案 C：极简纵向节拍时间轴 + 顶部完成环 + 底部悬浮曜石黑液态玻璃主操作栏
 
 struct BojiTrainingEditorialHero220: View {
     let date: Date
@@ -1429,9 +1487,31 @@ struct BojiTrainingEditorialHero220: View {
         return t.workoutStartedAt != nil && t.workoutSavedAt == nil && !t.exercises.isEmpty
     }
 
-    private var hasEndedUnconfirmed: Bool {
-        if let s = unfinishedSession { return s.endedAt != nil }
-        return day.hasUnconfirmedTraining && day.trainingLog.workoutEndedAt != nil && day.trainingLog.workoutSavedAt == nil
+    private var totalSets: Int { entries.reduce(0) { $0 + $1.sets.count } }
+    private var completedSets: Int { entries.reduce(0) { $0 + $1.sets.filter(\.validCompletion).count } }
+    private var estimatedMinutes: Int { max(15, totalSets * 3) }
+
+    private var completionRatio: Double {
+        guard totalSets > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(completedSets) / Double(totalSets)))
+    }
+
+    private var eyebrowMeta: (text: String, color: Color) {
+        if (isToday && resumeOvernight != nil) || hasOngoingWorkout {
+            return ("训练进行中", BojiColor.emerald)
+        }
+        if !entries.isEmpty {
+            if dayState == .completed || (totalSets > 0 && completedSets >= totalSets) {
+                return ("已完成", BojiColor.emerald)
+            }
+            if isPast { return ("往期记录", BojiColor.textSecondary) }
+            return (isToday ? "今日计划" : "计划安排", BojiColor.timerAccent)
+        }
+        switch dayState {
+        case .restDay: return ("恢复日", BojiColor.textSecondary)
+        case .moved: return ("已调整", BojiColor.textSecondary)
+        default: return (isPast ? "历史日期" : "自由训练", BojiColor.textSecondary)
+        }
     }
 
     private var focusTitle: String {
@@ -1450,12 +1530,8 @@ struct BojiTrainingEditorialHero220: View {
         }
     }
 
-    private var focusSubtitle: String {
-        let dateStr = ClubDates.label(date, format: "M月d日 EEEE") + (isToday ? "  今天" : "")
-        guard !entries.isEmpty else { return dateStr }
-        let totalSets = entries.reduce(0) { $0 + $1.sets.count }
-        let estMinutes = max(20, totalSets * 3)
-        return "\(dateStr)  \(entries.count) 动作  \(totalSets) 组  约 \(estMinutes) 分钟"
+    private var dateCaption: String {
+        ClubDates.label(date, format: "M月d日 EEEE") + (isToday ? "  今天" : "")
     }
 
     private var canEditRest: Bool {
@@ -1466,13 +1542,14 @@ struct BojiTrainingEditorialHero220: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 22) {
             editorialFocusHeader
 
             if isToday, let resumeOvernight {
                 ongoingBanner(action: resumeOvernight)
             } else if !entries.isEmpty {
-                exerciseEditorialList
+                metricsSummaryStrip
+                exerciseTimelineList
             } else {
                 emptyHeroBody
             }
@@ -1480,36 +1557,126 @@ struct BojiTrainingEditorialHero220: View {
             if !ClubDates.isFuture(date) {
                 BojiExternalWorkoutRows(date: date, asCard: false)
             }
-
-            Spacer(minLength: 12)
-
-            weeklyRhythmStrip
-
-            primaryAnchorCTA
         }
-        .frame(maxWidth: .infinity, minHeight: 410, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .bojiOnChange(of: ClubDates.key(date)) { _, _ in
             showAllExercises = false
         }
     }
 
+    // MARK: 顶部大标题 + 方案 C 完成环 + 原生玻璃更多圆钮
+
     private var editorialFocusHeader: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
+        let eyebrow = eyebrowMeta
+        return HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if eyebrow.color == BojiColor.emerald {
+                        Circle().fill(BojiColor.emerald).frame(width: 6, height: 6)
+                    }
+                    Text(eyebrow.text)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(eyebrow.color)
+                }
                 Text(focusTitle)
-                    .font(.system(size: 30, weight: .bold))
-                    .tracking(-0.4)
+                    .font(.system(size: 31, weight: .bold))
+                    .tracking(-0.5)
                     .foregroundStyle(BojiColor.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Text(focusSubtitle)
+                Text(dateCaption)
                     .font(.subheadline)
                     .foregroundStyle(BojiColor.textSecondary)
-                    .lineLimit(2)
             }
-            Spacer(minLength: 4)
-            dayOverflowMenu
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 10) {
+                topCompletionRing
+                dayOverflowMenu
+            }
         }
+    }
+
+    private var topCompletionRing: some View {
+        let finished = totalSets > 0 && completedSets >= totalSets
+        let hasProgress = completedSets > 0
+        let ringColor: Color = (finished || hasProgress) ? BojiColor.emerald : BojiColor.timerAccent
+
+        return ZStack {
+            Circle()
+                .stroke(BojiColor.textTertiary.opacity(0.16), lineWidth: 3.5)
+
+            if !entries.isEmpty {
+                Circle()
+                    .trim(from: 0, to: max(hasProgress ? 0.04 : 0, completionRatio))
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.spring(response: 0.45, dampingFraction: 0.85), value: completionRatio)
+
+                if finished {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(BojiColor.emerald)
+                } else if hasProgress {
+                    Text("\(completedSets)/\(totalSets)")
+                        .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .minimumScaleFactor(0.75)
+                } else {
+                    VStack(spacing: -1) {
+                        Text("\(estimatedMinutes)")
+                            .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Text("分")
+                            .font(.system(size: 8.5, weight: .medium))
+                            .foregroundStyle(BojiColor.textTertiary)
+                    }
+                }
+            } else {
+                Image(systemName: dayState == .restDay ? "moon.stars" : "dumbbell")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(BojiColor.textTertiary)
+            }
+        }
+        .frame(width: 48, height: 48)
+        .accessibilityHidden(true)
+    }
+
+    // MARK: Apple Health 风格三栏数据摘要带
+
+    private var metricsSummaryStrip: some View {
+        HStack(spacing: 0) {
+            metricSummaryColumn(value: "\(entries.count)", label: "动作")
+            Rectangle().fill(BojiColor.editorialHairline).frame(width: 0.5, height: 26)
+            metricSummaryColumn(
+                value: completedSets > 0 ? "\(completedSets)/\(totalSets)" : "\(totalSets)",
+                label: completedSets > 0 ? "完成组数" : "计划组数"
+            )
+            Rectangle().fill(BojiColor.editorialHairline).frame(width: 0.5, height: 26)
+            metricSummaryColumn(value: "\(estimatedMinutes)", label: "预计分钟")
+        }
+        .padding(.vertical, 12)
+        .overlay(alignment: .top) {
+            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+        }
+    }
+
+    private func metricSummaryColumn(value: String, label: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.system(size: 21, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(BojiColor.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(BojiColor.textTertiary)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var dayOverflowMenu: some View {
@@ -1545,24 +1712,33 @@ struct BojiTrainingEditorialHero220: View {
     }
 
     private func ongoingBanner(action: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Circle().fill(BojiColor.emerald).frame(width: 8, height: 8)
-                Text("上一场训练尚未结束，轻点下方继续记录原场次。")
-                    .font(.subheadline)
-                    .foregroundStyle(BojiColor.textSecondary)
-            }
-            .padding(.vertical, 12)
+        HStack(spacing: 10) {
+            Circle().fill(BojiColor.emerald).frame(width: 8, height: 8)
+            Text("上一场训练尚未结束，轻点下方继续记录原场次。")
+                .font(.subheadline)
+                .foregroundStyle(BojiColor.textSecondary)
         }
+        .padding(.vertical, 12)
     }
 
-    private var exerciseEditorialList: some View {
-        let shown = showAllExercises ? entries : Array(entries.prefix(5))
+    // MARK: 方案 C 核心：极简纵向节拍时间轴动作流
+
+    private var exerciseTimelineList: some View {
+        let shown = showAllExercises ? entries : Array(entries.prefix(6))
+        let nextActiveIdx = entries.firstIndex { $0.sets.contains { !$0.validCompletion } }
+
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(shown.enumerated()), id: \.element.id) { idx, ex in
                 let done = ex.sets.filter(\.validCompletion).count
                 let total = ex.sets.count
                 let completed = total > 0 && done >= total
+                let isCurrent = nextActiveIdx == idx
+                let prevCompleted = idx > 0 && {
+                    let prev = shown[idx - 1]
+                    return !prev.sets.isEmpty && prev.sets.allSatisfy(\.validCompletion)
+                }()
+                let isLastShown = idx == shown.count - 1 && (showAllExercises || entries.count <= 6)
+
                 Button {
                     BojiHaptics.tick()
                     if isPast {
@@ -1573,72 +1749,84 @@ struct BojiTrainingEditorialHero220: View {
                         onAdjustDay()
                     }
                 } label: {
-                    HStack(spacing: 14) {
-                        ZStack {
-                            Circle()
-                                .fill(completed ? BojiColor.emerald.opacity(0.14) : BojiColor.subtleSurface)
-                                .frame(width: 30, height: 30)
-                            if completed {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(BojiColor.emerald)
-                            } else {
-                                Text("\(idx + 1)")
-                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(BojiColor.textSecondary)
-                            }
-                        }
+                    HStack(alignment: .center, spacing: 14) {
+                        BojiTimelineNodeRail222(
+                            isFirst: idx == 0,
+                            isLast: isLastShown,
+                            isCompleted: completed,
+                            isCurrent: isCurrent,
+                            prevCompleted: prevCompleted
+                        )
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(ex.displayName)
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: 16.5, weight: .semibold))
                                 .foregroundStyle(BojiColor.textPrimary)
                                 .lineLimit(1)
-                            if !ex.muscle.isEmpty {
-                                Text(ex.muscle)
-                                    .font(.caption)
-                                    .foregroundStyle(BojiColor.textTertiary)
-                                    .lineLimit(1)
-                            }
+                            Text(Self.exerciseDoseLine(ex))
+                                .font(.system(size: 13).monospacedDigit())
+                                .foregroundStyle(BojiColor.textSecondary)
+                                .lineLimit(1)
                         }
 
                         Spacer(minLength: 8)
 
-                        Text(done > 0 ? "\(done)/\(total) 组" : "\(total) 组")
-                            .font(.subheadline.weight(.medium).monospacedDigit())
-                            .foregroundStyle(completed ? BojiColor.emerald : BojiColor.textSecondary)
+                        HStack(spacing: 8) {
+                            if done > 0 && !completed && total > 0 {
+                                Capsule()
+                                    .fill(Color.primary.opacity(0.08))
+                                    .frame(width: 28, height: 3.5)
+                                    .overlay(alignment: .leading) {
+                                        Capsule()
+                                            .fill(BojiColor.emerald)
+                                            .frame(width: max(4, 28 * CGFloat(done) / CGFloat(total)))
+                                    }
+                            }
+                            Text(done > 0 ? "\(done)/\(total)" : "\(total) 组")
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(completed ? BojiColor.emerald : BojiColor.textSecondary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(BojiColor.textTertiary.opacity(0.75))
+                        }
                     }
-                    .frame(minHeight: 56)
+                    .frame(minHeight: 62)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
                 if idx < shown.count - 1 {
-                    Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5).padding(.leading, 44)
+                    Rectangle()
+                        .fill(BojiColor.editorialHairline)
+                        .frame(height: 0.5)
+                        .padding(.leading, 32)
                 }
             }
 
-            if entries.count > 5 {
+            if entries.count > 6 {
                 Button {
                     BojiHaptics.selection()
                     withAnimation(.snappy(duration: 0.24)) { showAllExercises.toggle() }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(showAllExercises ? "收起部分动作" : "展开其余 \(entries.count - 5) 个动作")
+                    HStack(spacing: 5) {
+                        Text(showAllExercises ? "收起部分动作" : "展开其余 \(entries.count - 6) 个动作")
                         Image(systemName: showAllExercises ? "chevron.up" : "chevron.down")
                             .font(.system(size: 10.5, weight: .semibold))
                     }
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(BojiColor.textSecondary)
-                    .padding(.top, 12)
+                    .foregroundStyle(BojiColor.timerAccent)
+                    .padding(.leading, 32)
+                    .padding(.top, 14)
                 }
                 .buttonStyle(.bojiTap)
             }
         }
     }
 
+    // MARK: 空白 / 休息日：留白通透的双列原生液态玻璃快捷磁贴
+
     private var emptyHeroBody: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 16) {
             if case .moved(let destination) = dayState, let targetDate = ClubDates.date(fromKey: destination) {
                 Button {
                     BojiHaptics.selection()
@@ -1655,113 +1843,140 @@ struct BojiTrainingEditorialHero220: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(BojiColor.textTertiary)
                     }
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 10)
                 }
                 .buttonStyle(.bojiTap)
                 Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+            } else if dayState == .restDay {
+                Text("今天安排为恢复休息日，让肌群充分修复，随时也可以自由开练。")
+                    .font(.subheadline)
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !isPast {
+                Text("还没有预设动作，点下方主按钮直接自由开练，或从常用模板快速开始。")
+                    .font(.subheadline)
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if isPast {
-                starterRow(symbol: "clock.arrow.circlepath", title: "补记当天训练", subtitle: "补充记录这天完成的力量或有氧", tint: BojiColor.timerAccent) {
-                    onBackfill(false)
-                }
-                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5).padding(.leading, 46)
-                starterRow(symbol: "square.stack.3d.up.fill", title: "用训练包快速补记", subtitle: "直接套用常用动作模板", tint: BojiColor.actionBlue) {
-                    onOpenPacks()
+                HStack(spacing: 12) {
+                    emptyGlassTile(symbol: "clock.arrow.circlepath", title: "补记当天训练", subtitle: "补充记录力量或有氧") {
+                        onBackfill(false)
+                    }
+                    emptyGlassTile(symbol: "square.stack.3d.up", title: "用训练包补记", subtitle: "套用模板快速填入") {
+                        onOpenPacks()
+                    }
                 }
             } else {
-                starterRow(symbol: "bolt.fill", title: "自由开练", subtitle: "空白模板直接开练，支持手表自动识别", tint: BojiColor.timerAccent) {
-                    openPlan()
-                }
-                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5).padding(.leading, 46)
-                starterRow(symbol: "square.stack.3d.up.fill", title: "选择常用训练包", subtitle: "胸背腿三分化与自建模板一键开始", tint: BojiColor.actionBlue) {
-                    onOpenPacks()
-                }
-                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5).padding(.leading, 46)
-                starterRow(symbol: "figure.run", title: "跑步与有氧", subtitle: "户外跑、室内跑或椭圆机单车", tint: BojiColor.emerald) {
-                    onOpenCardio()
+                HStack(spacing: 12) {
+                    emptyGlassTile(symbol: "square.stack.3d.up", title: "常用训练包", subtitle: "胸背腿与自建模板") {
+                        onOpenPacks()
+                    }
+                    emptyGlassTile(symbol: "figure.run", title: "跑步与有氧", subtitle: "户外跑与有氧器械") {
+                        onOpenCardio()
+                    }
                 }
             }
         }
-        .padding(.top, 4)
     }
 
-    private func starterRow(symbol: String, title: String, subtitle: String, tint: Color, action: @escaping () -> Void) -> some View {
+    private func emptyGlassTile(symbol: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
         Button {
             BojiHaptics.tick()
             action()
         } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    Circle()
-                        .fill(tint.opacity(0.13))
-                        .frame(width: 38, height: 38)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
                     Image(systemName: symbol)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(tint)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(BojiColor.textPrimary)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(BojiColor.textSecondary)
-                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(BojiColor.textTertiary)
                 }
-                Spacer(minLength: 6)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(BojiColor.textTertiary)
+                Spacer(minLength: 4)
+                Text(title)
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .lineLimit(1)
             }
-            .frame(minHeight: 64)
-            .contentShape(Rectangle())
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 98)
+            .bojiControlGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
         }
         .buttonStyle(.bojiTap)
     }
 
-    private var weeklyRhythmStrip: some View {
-        let weekDates = BojiWorkoutRecordCollector219.mondayWeek(containing: date)
-        let trainedKeys = store.derived.trainedDayKeys
-        let trainedCount = weekDates.filter { trainedKeys.contains(ClubDates.key($0)) }.count
-        let labels = ["一", "二", "三", "四", "五", "六", "日"]
+    static func exerciseDoseLine(_ ex: Exercise) -> String {
+        let ref = ex.sets.first(where: { !$0.validCompletion }) ?? ex.sets.first
+        if let sec = ref?.durationSeconds, sec > 0 {
+            return ex.isCardioExercise ? "\(max(1, sec / 60)) 分钟有氧" : "\(sec) 秒每组"
+        }
+        let unit = ex.effectiveWeightUnit
+        let weight = ref?.effectiveWeight ?? 0
+        let reps = ref?.effectiveReps ?? 10
+        if weight > 0 {
+            return "\(unit.formatDisplay(weight)) \(unit.label) × \(reps) 次"
+        }
+        if !ex.muscle.isEmpty {
+            return "\(ex.muscle)  \(reps) 次每组"
+        }
+        return "\(reps) 次每组"
+    }
+}
 
-        return VStack(spacing: 10) {
-            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-            HStack(spacing: 10) {
-                Text("本周节奏")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(BojiColor.textSecondary)
-                HStack(spacing: 6) {
-                    ForEach(Array(weekDates.enumerated()), id: \.offset) { idx, d in
-                        let hit = trainedKeys.contains(ClubDates.key(d))
-                        let isCur = ClubDates.calendar.isDate(d, inSameDayAs: date)
-                        VStack(spacing: 3) {
-                            Circle()
-                                .fill(hit ? BojiColor.emerald : BojiColor.textTertiary.opacity(0.22))
-                                .frame(width: isCur ? 8 : 6, height: isCur ? 8 : 6)
-                            Text(labels[min(6, idx)])
-                                .font(.system(size: 9.5, weight: isCur ? .bold : .regular))
-                                .foregroundStyle(isCur ? BojiColor.textPrimary : BojiColor.textTertiary)
-                        }
-                    }
-                }
-                Spacer()
-                Text("已练 \(trainedCount) 天")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(trainedCount > 0 ? BojiColor.emerald : BojiColor.textTertiary)
+// MARK: - 训练页底部固定悬浮曜石黑原生液态玻璃主操作栏
+
+struct BojiTrainingStickyCTA220: View {
+    let date: Date
+    let openWorkout: () -> Void
+    let openPlan: () -> Void
+    let onOpenSummary: () -> Void
+    let onAddExtraWorkout: (() -> Void)?
+    let onBackfill: (Bool) -> Void
+    let resumeOvernight: (() -> Void)?
+
+    @EnvironmentObject private var store: AppStore
+
+    private var day: DayLog { store.log(for: date) }
+    private var dayState: PlanDayState { store.calendarDay217(date).status }
+    private var isToday: Bool { ClubDates.calendar.isDateInToday(date) }
+    private var isPast: Bool { ClubDates.key(date) < ClubDates.key(Date()) }
+    private var entries: [Exercise] { PlanCalendarDay.liveExercises(day) }
+
+    private var unfinishedSession: WorkoutSession? {
+        let sessions = (day.workoutSessions ?? []).filter { item in
+            item.cancelledAt == nil && item.savedAt == nil && day.exercises.contains { ex in
+                ex.workoutSessionID == item.id && (item.startedAt != nil || ex.sets.contains(where: \.validCompletion))
             }
         }
+        return sessions.first { $0.id == day.activeWorkoutSessionID } ?? sessions.first
     }
 
-    @ViewBuilder
-    private var primaryAnchorCTA: some View {
+    private var hasOngoingWorkout: Bool {
+        if day.hasUnconfirmedTraining || unfinishedSession != nil { return true }
+        let t = day.trainingLog
+        return t.workoutStartedAt != nil && t.workoutSavedAt == nil && !t.exercises.isEmpty
+    }
+
+    private var hasEndedUnconfirmed: Bool {
+        if let s = unfinishedSession { return s.endedAt != nil }
+        return day.hasUnconfirmedTraining && day.trainingLog.workoutEndedAt != nil && day.trainingLog.workoutSavedAt == nil
+    }
+
+    var body: some View {
         let isResume = (isToday && resumeOvernight != nil) || hasOngoingWorkout
         let isCompleted = !entries.isEmpty && !hasOngoingWorkout && (dayState == .completed || (dayState == .loggedOnly && (day.hasConfirmedTraining || entries.contains { $0.sets.contains(where: \.validCompletion) })))
 
         HStack(spacing: 10) {
             Button {
-                BojiHaptics.tick()
                 if isToday, let resumeOvernight {
                     resumeOvernight()
                 } else if hasOngoingWorkout {
@@ -1780,17 +1995,18 @@ struct BojiTrainingEditorialHero220: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: ctaSymbol(isResume: isResume, isCompleted: isCompleted))
-                        .font(.system(size: 15, weight: .semibold))
+                    if isResume {
+                        Circle()
+                            .fill(BojiColor.emerald)
+                            .frame(width: 7, height: 7)
+                    } else {
+                        Image(systemName: ctaSymbol(isResume: isResume, isCompleted: isCompleted))
+                            .font(.system(size: 15, weight: .semibold))
+                    }
                     Text(ctaTitle(isResume: isResume, isCompleted: isCompleted))
-                        .font(.system(size: 17, weight: .semibold))
                 }
-                .foregroundStyle(isResume ? Color.white : BojiColor.invertedInk)
-                .frame(maxWidth: .infinity)
-                .frame(height: 54)
-                .background(isResume ? BojiColor.emerald : BojiColor.inkPrimary, in: Capsule())
             }
-            .buttonStyle(.bojiTap)
+            .buttonStyle(.bojiPrimary)
             .accessibilityIdentifier("training-primary-cta")
 
             if isCompleted, let onAddExtraWorkout, !isPast {
@@ -1802,11 +2018,28 @@ struct BojiTrainingEditorialHero220: View {
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(BojiColor.textPrimary)
                         .frame(width: 54, height: 54)
-                        .bojiLiquidGlass(in: Circle(), interactive: true)
+                        .bojiControlGlass(in: Circle(), interactive: true)
                 }
                 .buttonStyle(.bojiTap)
                 .accessibilityLabel("再加一场训练")
             }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .frame(maxWidth: ClubUI.contentWidth)
+        .frame(maxWidth: .infinity)
+        .background {
+            LinearGradient(
+                colors: [
+                    BojiColor.editorialCanvas.opacity(0),
+                    BojiColor.editorialCanvas.opacity(0.86),
+                    BojiColor.editorialCanvas
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
         }
     }
 
@@ -2340,10 +2573,10 @@ struct BojiBodyRecoverySummaryCard220: View {
                 onConnectHealth()
             }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(Color.white)
-            .padding(.horizontal, 12)
+            .foregroundStyle(BojiColor.invertedInk)
+            .padding(.horizontal, 14)
             .frame(height: 32)
-            .background(BojiColor.actionBlue, in: Capsule())
+            .bojiProminentGlass(in: Capsule(), interactive: true)
             .buttonStyle(.bojiTap)
         }
         .padding(.vertical, 6)
