@@ -784,4 +784,43 @@ final class BojiWatchControlContractTests: XCTestCase {
         XCTAssertTrue(BojiWatchDiscardMark.covers(discardedAt: discardedAt, startedAt: nil))
         XCTAssertFalse(BojiWatchDiscardMark.covers(discardedAt: nil, startedAt: discardedAt))
     }
+
+    func testQ2TaxonomyAndLosslessCodecAndSelfSimilarity() {
+        // 1. 动作库 Q 标映射与低腕部信号器械排除
+        XCTAssertEqual(BojiQ2Taxonomy.canonicalClass(forExerciseName: "平板杠铃卧推"), .chestFlatPress)
+        XCTAssertEqual(BojiQ2Taxonomy.canonicalClass(forExerciseName: "宽握高位下拉"), .latPulldown)
+        XCTAssertEqual(BojiQ2Taxonomy.canonicalClass(forExerciseName: "哑铃二头弯举"), .bicepCurlSupinated)
+        XCTAssertNil(BojiQ2Taxonomy.canonicalClass(forExerciseName: "坐姿腿屈伸"))
+        XCTAssertNil(BojiQ2Taxonomy.canonicalClass(forExerciseName: "器械坐姿提踵"))
+        XCTAssertNil(BojiQ2Taxonomy.canonicalClass(forExerciseName: "平板支撑"))
+        XCTAssertTrue(BojiQ2Taxonomy.isAutoDetectSupported(exerciseName: "上斜哑铃卧推"))
+        XCTAssertFalse(BojiQ2Taxonomy.isAutoDetectSupported(exerciseName: "45度腿举"))
+
+        // 2. 无损 50Hz 10 通道二进制压缩编解码往返精度校验
+        let samples = (0..<200).map { i -> BojiSenseMotionSample in
+            let t = Double(i) / 50.0
+            let s = sin(2.0 * .pi * 0.7 * t)
+            return BojiSenseMotionSample(
+                t: t,
+                ax: 0.3 * s, ay: -0.95, az: 0.12 * s,
+                gx: 1.2 * s, gy: -0.4 * s, gz: 0.25 * s,
+                ux: 0.3 * s, uy: 0.05 * s, uz: 0.12 * s,
+                gvx: 0.0, gvy: -1.0, gvz: 0.0
+            )
+        }
+        let encoded = BojiQ2LosslessCodec.encode(samples)
+        let decoded = BojiQ2LosslessCodec.decode(encoded)
+        XCTAssertEqual(decoded.count, samples.count)
+        XCTAssertLessThan(abs((decoded[50].ux ?? 0) - (samples[50].ux ?? 0)), 0.001)
+        XCTAssertLessThan(abs(decoded[50].gx - samples[50].gx), 0.001)
+
+        // 3. 周期波形自相似度：规则正弦力量组高分
+        let sim = BojiQ2AntiFalsePositiveGate.cycleSelfSimilarity(
+            samples: samples,
+            repTimestamps: [0.35, 1.78, 3.21],
+            archetype: .horizontalPress,
+            sampleRateHz: 50.0
+        )
+        XCTAssertGreaterThan(sim, 0.70)
+    }
 }

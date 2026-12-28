@@ -177,26 +177,58 @@ struct BojiStudioRoot: View {
     @available(iOS 18.0, *)
     private var modernTabs: some View {
         TabView(selection: $tab) {
-            Tab("主页", systemImage: "house", value: BojiStudioTab.home) { homeStack }
-            Tab("训练", systemImage: "figure.strengthtraining.traditional", value: BojiStudioTab.training) { trainingStack }
-            Tab("记录", systemImage: "list.bullet", value: BojiStudioTab.records) { recordsStack }
-            Tab("我的", systemImage: "person", value: BojiStudioTab.me) { meTab }
+            Tab(value: BojiStudioTab.home) {
+                homeStack
+            } label: {
+                Image(systemName: "house")
+                    .accessibilityLabel("主页")
+            }
+            Tab(value: BojiStudioTab.training) {
+                trainingStack
+            } label: {
+                Image(systemName: "dumbbell")
+                    .accessibilityLabel("训练")
+            }
+            Tab(value: BojiStudioTab.records) {
+                recordsStack
+            } label: {
+                Image(systemName: "chart.bar")
+                    .accessibilityLabel("记录")
+            }
+            Tab(value: BojiStudioTab.me) {
+                meTab
+            } label: {
+                Image(systemName: "person")
+                    .accessibilityLabel("我的")
+            }
         }
     }
 
     private var legacyTabs: some View {
         TabView(selection: $tab) {
             homeStack
-                .tabItem { Label("主页", systemImage: "house") }
+                .tabItem {
+                    Image(systemName: "house")
+                        .accessibilityLabel("主页")
+                }
                 .tag(BojiStudioTab.home)
             trainingStack
-                .tabItem { Label("训练", systemImage: "figure.strengthtraining.traditional") }
+                .tabItem {
+                    Image(systemName: "dumbbell")
+                        .accessibilityLabel("训练")
+                }
                 .tag(BojiStudioTab.training)
             recordsStack
-                .tabItem { Label("记录", systemImage: "list.bullet") }
+                .tabItem {
+                    Image(systemName: "chart.bar")
+                        .accessibilityLabel("记录")
+                }
                 .tag(BojiStudioTab.records)
             meTab
-                .tabItem { Label("我的", systemImage: "person") }
+                .tabItem {
+                    Image(systemName: "person")
+                        .accessibilityLabel("我的")
+                }
                 .tag(BojiStudioTab.me)
         }
     }
@@ -649,9 +681,6 @@ struct BojiStudioHome: View {
     @State private var showCardioChoices = false
     @State private var showRunLaunch = false
     @State private var showCompanion = false
-    @ObservedObject private var homeTiles = BojiHomeTilesStore.shared
-    @State private var showHomeTilesEditor = false
-    @State private var showHealthAccessGuide = false
     /// BUILD181 #1：首页舞台（上半屏放什么）和主题（配色 / 吉祥物）分开存。
     @AppStorage(BojiStageStorage.key) private var stageRaw = ""
     /// v18.3：常驻舞台（左右滑的那几页）与智能切换。
@@ -1090,7 +1119,7 @@ struct BojiStudioHome: View {
         heroTitleDebounce?.cancel()
         heroTitleDebounce = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled, isHomeActive, !dockExpanded, titleProbe.dragBaseHeight == nil, dockSpring.value < 1 else { return }
+            guard !Task.isCancelled, isHomeActive else { return }
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -1219,16 +1248,14 @@ struct BojiStudioHome: View {
         if coachStep == step { withAnimation(.easeOut(duration: 0.25)) { coachStep = nil } }
     }
 
-    /// 第一次进首页：依次提示「左右滑换舞台」「上滑看全部数据」。等短片、弹层都收起来再出现；
-    /// 用户真的做了这个手势就立刻消失；6 秒没操作就淡出，下次进首页最多再提示 1 次。
+    /// 第一次进首页：仅提示「左右滑换舞台」。底部三联面板自带露出边缘与圆点，无需弹新手指引。
     @MainActor
     private func runCoachIfNeeded() async {
         let owner = store.editingAccountID
         guard owner != nil, isHomeActive, !UIAccessibility.isVoiceOverRunning else { return }
-        let pending = [BojiCoachStep.stage, .dock].filter { !BojiCoachRules.done($0, owner: owner) }
+        let pending = [BojiCoachStep.stage].filter { !BojiCoachRules.done($0, owner: owner) }
         guard !pending.isEmpty, BojiCoachRules.sessions(owner: owner) < 2 else { return }
         try? await Task.sleep(for: .milliseconds(1200))
-        // 新手短片、首页弹出的 sheet 还在时先等着（最多等 90 秒）。
         var waited = 0
         while !BojiCoachRules.nothingPresented || !isHomeActive {
             guard !Task.isCancelled, waited < 450 else { return }
@@ -1252,13 +1279,12 @@ struct BojiStudioHome: View {
             try? await Task.sleep(for: .milliseconds(450))
         }
         if BojiCoachRules.sessions(owner: owner) >= 2 {
-            // 两次都没理会：之后不再打扰。
             BojiCoachRules.complete(.stage, owner: owner)
             BojiCoachRules.complete(.dock, owner: owner)
         }
     }
 
-    /// 让用户看到「这里是可以拖的」：舞台往左探一下再弹回，底部面板往上抬一下再落回。
+    /// 让用户看到舞台是可以左右滑的：往左探一下再弹回。
     @MainActor
     private func nudge(_ step: BojiCoachStep) {
         guard !reduceMotion else { return }
@@ -1269,14 +1295,7 @@ struct BojiStudioHome: View {
                 try? await Task.sleep(for: .milliseconds(360))
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.55)) { stageNudge = 0 }
             }
-        case .dock:
-            guard !dockExpanded else { return }
-            dockSpring.animate(to: 26, response: 0.38, dampingRatio: 0.7)
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(380))
-                if !dockExpanded { dockSpring.animate(to: 0, response: 0.46, dampingRatio: 0.62) }
-            }
-        case .recordsDrag:
+        case .dock, .recordsDrag:
             return
         }
     }
@@ -1303,68 +1322,14 @@ struct BojiStudioHome: View {
         return activeWorkout == nil && rawDayLog.isTrainingConfirmed && !activeHasUnstartedPlan
     }
 
-    private var startTitle: String {
-        if activeWorkout != nil { return "继续训练" }
-        if isTodayCompleted { return "查看训练" }
-        if trainingLog.exercises.isEmpty { return "查看训练" }
-        return "开始训练"
-    }
-
-    private var calorieText: String {
-        guard log.calories > 0 else { return "—" }
-        return Int(log.calories.rounded()).formatted(.number.grouping(.automatic))
-    }
-
-    private var stepsCompactText: String {
-        if let s = todayHealth?.steps?.value, s > 0 {
-            return Int(s.rounded()).formatted(.number.grouping(.automatic))
-        }
-        return health.enabled ? "—" : "未授权"
-    }
-
-    private var activeEnergyCompactText: String {
-        // BUILD178d：含没有手表实测的 App 力量训练估算。
-        if let e = store.dayActiveEnergy(on: Date(), health: todayHealth).totalKcal, e > 0 {
-            return "\(Int(e.rounded()))"
-        }
-        // BUILD197-fix：已开启 Apple 健康授权后首页不再误标「未授权」，暂无活动能量样本时显示「—」。
-        if !health.enabled { return "未授权" }
-        return "—"
-    }
-
-    private var sleepCompactText: String {
-        if let sl = (todayHealth?.nightSleep ?? todayHealth?.sleep)?.value, sl > 0 {
-            return String(format: "%.1fh", sl)
-        }
-        return "—"
-    }
-
-    private var distanceOrHRCompactText: String {
-        if let dist = todayHealth?.distanceKM?.value, dist > 0 {
-            return String(format: "%.1fkm", dist)
-        }
-        if let rhr = todayHealth?.restingHeartRate?.value, rhr > 0 {
-            return "\(Int(rhr.rounded()))bpm"
-        }
-        if let matched = matchedWatchWorkout, let hr = matched.averageHeartRate {
-            return "\(Int(hr.rounded()))bpm"
-        }
-        return "—"
-    }
-
-    /// v27：刻意用 @State 而非 @StateObject 持有 BojiSpringDriver——
-    /// @StateObject 会让 BojiStudioHome 订阅 objectWillChange，拖动和弹簧每帧触发 120Hz 整页 body 重算；
-    /// 改为 @State 后仅叶节点 BojiDockExpandReader（@ObservedObject）逐帧刷新，首页本体拖动期零重算！
-    @State private var dockSpring = BojiSpringDriver(initialValue: 0, response: 0.36, dampingRatio: 0.86)
-    @State private var dockExpanded: Bool = false
     /// BUILD168 P1-3：hero 可用空白区（屏幕坐标），用于摆放舞台。
     /// BUILD188 #9：先用上次量到的值（按屏幕尺寸存），启动第一帧就按真实位置布局，不再先用估算值画一帧再跳。
     @State private var heroHeaderBottom: CGFloat = BojiHomeGeometryCache.value(.headerBottom)
     /// BUILD191 #11：标题位置也按屏幕尺寸缓存，启动第一帧就是最终位置，不用等量到再跳。
     @State private var heroTitleTop: CGFloat = BojiHomeGeometryCache.value(.titleTop)
-    /// BUILD191 #11 + v27：拖动中所有高频几何都写进引用探针，绝不触发首页 120Hz 重算。
+    /// BUILD191 #11 + v27：高频几何都写进引用探针，绝不触发首页 120Hz 重算。
     @State private var titleProbe = BojiHeroTitleProbe191()
-    /// BUILD185 #7：首页不在前台 / 面板展开时量到的新位置先存着，回到首页、面板收起后再用上。
+    /// BUILD185 #7：首页不在前台时量到的新位置先存着，回到首页后再用上。
     @State private var pendingHeaderBottom: CGFloat?
     @State private var heroTitleDebounce: Task<Void, Never>?
     /// BUILD182 #2：分页舞台当前停在哪一页（nil = 还没初始化）、连续的滑动进度、首帧前先隐藏（避免先闪第一页再跳过去）。
@@ -1385,11 +1350,11 @@ struct BojiStudioHome: View {
     /// BUILD187 #1：占位卡里选好的照片（还没写入），带进全屏编辑页。
     @State private var canvasDraftImage: UIImage?
     @State private var canvasEditorGuide = BojiCanvasLayoutGuide()
-    /// BUILD182 #11：Club AI 快捷卡片。
-    @State private var clubAIExpanded = false
+    /// BUILD220：底部三联原生滑出面板状态与半屏抽屉路由。
+    @State private var selectedHomePanel: BojiHomePanelKind = .training
+    @State private var activeHomeDrawer: BojiHomePanelKind? = nil
     /// BUILD182 #3：「我的画面」自动可读性——按照片顶部亮度切换顶栏文字的深浅。
     @ObservedObject private var canvasStore = BojiCanvasStore.shared
-    @State private var clubAIBarFrame: CGRect = .zero
 
     // v18.9-fix：首页 body 原来是一条 400 行的视图链（布局 + 面板手势 + 14 个 onChange / sheet），
     // Xcode 类型检查超时。拆成：布局（homeLayout）→ 面板（homeDock）→ 生命周期监听（homeStageObservers / homeLifecycleObservers）
@@ -1401,26 +1366,9 @@ struct BojiStudioHome: View {
     private var homeLayout: some View {
         GeometryReader { safeGeo in
             let compact = safeGeo.size.height < 640
-            let hasExercisesToday = !trainingLog.exercises.isEmpty
-            let maxExpandHeight: CGFloat = hasExercisesToday ? (compact ? 226 : 244) : (compact ? 190 : 208)
-            let dockShape = UnevenRoundedRectangle(
-                topLeadingRadius: 30,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: 30,
-                style: .continuous
-            )
             let topSafe = safeGeo.safeAreaInsets.top
             let fullWidth = safeGeo.size.width
             let isRegularWidth = horizontalSizeClass == .regular || fullWidth >= 560
-            // 素材是 544×870 的竖幅，只有按屏宽反推高度才可能横向铺满；
-            // 旧写法先拿屏高乘 0.62 反推宽度，iPhone 15 上只剩约 294pt，两侧各空 49pt。
-            // 宽度一律 屏宽 × 1.01（左右各溢出 1pt，等于横向铺满），高度严格按素材比例算，不设上限截断。
-            // 高度一旦被截断，填充方式就得改成 aspectFill 去裁边，等于把 544 宽的素材再放大，
-            // 画面必然发虚；保持纯比例 + aspectFit 才是原素材的像素一比一。
-            // BUILD170：恢复 build135 的正确摆法——宽 = 屏宽 × 1.01（左右各溢出 1pt），
-            // 高严格按素材比例 544:870 算，顶部留 20pt（小屏 12pt），整幅贯穿到底部状态坞后面。
-            // BUILD168/169 改成「按顶栏到标题的空白缩小 + 上提 24pt」后，器物整体变小、位置偏上，和原设计不符。
             let stageWidth = fullWidth * BojiHeroLayout.stageWidthMultiplier
             let stageHeight = stageWidth / BojiHeroLayout.videoAspect
             let stageOriginX = (fullWidth - stageWidth) * 0.5
@@ -1446,13 +1394,12 @@ struct BojiStudioHome: View {
 
                     homeSceneTitle(compact: compact)
 
-                    homeDock(compact: compact, maxExpandHeight: maxExpandHeight, dockShape: dockShape, dockMaxWidth: dockMaxWidth)
+                    homeQuickDeck(compact: compact, dockMaxWidth: dockMaxWidth)
                 }
                 .frame(width: fullWidth, height: safeGeo.size.height, alignment: .top)
 
                 homeForegroundLayers(fullWidth: fullWidth, topSafe: topSafe, stageOriginY: stageOriginY, stageHeight: stageHeight,
                                      screenHeight: safeGeo.size.height + safeGeo.safeAreaInsets.top + safeGeo.safeAreaInsets.bottom)
-                clubAIQuickLayer
             }
             .frame(width: fullWidth, height: safeGeo.size.height, alignment: .top)
         }
@@ -1510,190 +1457,81 @@ struct BojiStudioHome: View {
             return
         }
         titleProbe.hasPendingTitle = true
-        guard !dockExpanded, titleProbe.dragBaseHeight == nil, dockSpring.value < 1 else { return }
         scheduleHeroGeometrySettle()
     }
 
-    private var dockPhaseTitle: String {
-        switch sceneCopy.phase {
-        case .training: return "训练进行中"
-        case .finished: return "今天的结果"
-        case .before: return "今天"
+    private var homeDeckTrainingTitle: String {
+        if let active = activeWorkout {
+            return active.currentExerciseName ?? active.workoutName
         }
+        if !trainingLog.exercises.isEmpty {
+            let focus = PlanWeekCard.primaryFocusLabel(
+                for: Date(),
+                state: store.calendarDay217(Date()).status,
+                exercises: trainingLog.exercises
+            )
+            if !focus.isEmpty, focus != "训练", focus != "已练", focus != "待练", focus != "今天" {
+                return "\(focus)训练"
+            }
+            return trainingLog.exercises.first?.displayName ?? "今日训练"
+        }
+        return "今日休息"
     }
 
-    private func homeDock(compact: Bool, maxExpandHeight: CGFloat, dockShape: UnevenRoundedRectangle, dockMaxWidth: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: compact ? 9 : 11) {
-            Button {
-                toggleDock(maxExpandHeight: maxExpandHeight)
-            } label: {
-                HStack(spacing: 6) {
-                    Spacer()
-                    Capsule()
-                        .fill(Color.primary.opacity(0.24))
-                        .frame(width: 36, height: 4.5)
-                    Image(systemName: dockExpanded ? "chevron.compact.down" : "chevron.compact.up")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .frame(height: 22)
-                .contentShape(Rectangle())
+    private var homeDeckTrainingMeta: String {
+        if let active = activeWorkout {
+            if active.totalSets > 0 {
+                return "已完成 \(active.completedSets)/\(active.totalSets) 组"
             }
-            .buttonStyle(.bojiTap)
-            .accessibilityIdentifier("home-dock-toggle")
-            .accessibilityLabel(dockExpanded ? "收起今日详细数据" : "展开今日详细数据")
-            .padding(.top, -6)
-            .padding(.bottom, -2)
-
-            homeDockSummary
-
-            // v27：将 4 张健康小卡并入 BojiDockExpandReader 随手势连续平滑拉出，
-            // 彻底消除松手瞬间 if dockExpanded 硬切挂载造成的布局跳变与掉帧。
-            BojiDockExpandReader(spring: dockSpring, maxExpandHeight: maxExpandHeight) {
-                expandedDockDetails
-            }
-
-            // BUILD180 #3：去掉紫色渐变 AI 圆标和墨色「拍一餐」胶囊（用户反馈：AI 味、不如改之前）。
-            // 改为系统玻璃胶囊（单色 sparkles + 标题 + 一行真实状态）+ 独立的玻璃圆形相机按钮，见 Boji180Plan.swift。
-            // 两个 accessibilityIdentifier（home_observation_hub / home_quick_camera）和点击动作保持不变。
-            B180HomeClubAIBar(
-                subtitle: latestAIInsight ?? homeAIDynamicStatus,
-                onOpen: {
-                    if titleProbe.clubAIBarFrame.width > 0 {
-                        clubAIBarFrame = titleProbe.clubAIBarFrame
-                    }
-                    // BUILD182 #11：原地展开成快捷卡片（画在首页最上层，不推动面板）。
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.82)) { clubAIExpanded.toggle() }
-                },
-                onCamera: { onQuickMeal("photo") },
-                onOpenLab: { onDaily() }
-            )
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-                guard isHomeActive, frame.width > 0 else { return }
-                titleProbe.clubAIBarFrame = frame
-                if clubAIExpanded, frame != clubAIBarFrame { clubAIBarFrame = frame }
-            }
-            .padding(.vertical, 2)
-
-            if activeWorkout != nil {
-                Button("继续训练", action: onStart)
-                    .buttonStyle(BojiButtonStyle(kind: .primary, accent: BojiColor.emerald))
-            } else if !trainingLog.exercises.isEmpty && !isTodayCompleted {
-                Button("开始训练", action: onStart)
-                    .buttonStyle(BojiButtonStyle(kind: .primary, accent: BojiColor.emerald))
-            } else {
-                Button("查看训练", action: onOpenTraining)
-                    .buttonStyle(BojiButtonStyle(kind: .primary))
-            }
+            return "点击继续记录"
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 14)
-        .padding(.bottom, compact ? 16 : 20)
-        .frame(maxWidth: dockMaxWidth)
-        .contentShape(dockShape)
-        .background {
-            Color.clear
-                .clubFloatingGlass(in: dockShape)
-                .ignoresSafeArea(edges: .bottom)
+        if !trainingLog.exercises.isEmpty {
+            let exCount = trainingLog.exercises.count
+            if isTodayCompleted {
+                return "\(exCount) 动作  \(homeTrainingValue)\(homeTrainingUnit)  已完成"
+            }
+            return "\(exCount) 动作  \(homeTrainingValue)\(homeTrainingUnit)"
         }
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 6, coordinateSpace: .global)
-                .onChanged { value in dockDragChanged(value, maxExpandHeight: maxExpandHeight) }
-                .onEnded { value in dockDragEnded(value, maxExpandHeight: maxExpandHeight) }
+        return "可随时自由开练或选训练包"
+    }
+
+    private func homeQuickDeck(compact: Bool, dockMaxWidth: CGFloat) -> some View {
+        let sleepHours: Double? = (todayHealth?.nightSleep ?? todayHealth?.sleep)?.value
+        let stepsCount: Int? = todayHealth?.steps?.value.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
+        return BojiHomeQuickDeck220(
+            selectedPanel: $selectedHomePanel,
+            activeWorkout: activeWorkout,
+            isTodayCompleted: isTodayCompleted,
+            trainingTitle: homeDeckTrainingTitle,
+            trainingMeta: homeDeckTrainingMeta,
+            trainingProgress: homeTrainingProgress,
+            hasPlannedExercises: !trainingLog.exercises.isEmpty,
+            ledger: todayEnergyLedger,
+            protein: log.protein,
+            carbs: log.carbs,
+            fat: log.fat,
+            nutritionTarget: nutritionTarget,
+            weightKG: weightKilograms,
+            sleepHours: sleepHours,
+            stepsCount: stepsCount,
+            latestAIInsight: latestAIInsight,
+            onStartTraining: onStart,
+            onOpenTrainingTab: onOpenTraining,
+            onQuickMeal: onQuickMeal,
+            onOpenTodayReport: onOpenTodayReport,
+            onOpenLastWeekly: onOpenLastWeekly,
+            onOpenDrawer: { kind in activeHomeDrawer = kind }
         )
+        .frame(maxWidth: dockMaxWidth)
+        .padding(.bottom, compact ? 10 : 14)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { value in
             dockTopChanged(value)
         }
     }
 
-    // BUILD170（二改）：长条进度换成三栏「大数字 + 小图示」——训练（分段胶囊：一组一格）、
-    // 饮食（刻度条：浅色带是目标区间，圆点是现在吃到哪）、体重（和上周比）。
-    // 原来下面还有一排重复的「训练组 / 摄入 / 体重」小数字，合并进这三栏。
-    private var homeDockSummary: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(dockPhaseTitle)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                // BUILD182 #11：「你的第一份日报写好了 / 今日简报已写好」胶囊去掉，改成 Club AI 胶囊右上角的小角标。
-            }
-            HStack(alignment: .top, spacing: 0) {
-                homeColumn(label: "训练", value: homeTrainingValue, unit: homeTrainingUnit, caption: homeTrainingCaption, action: onOpenTraining) {
-                    BojiSegmentStrip(done: homeTrainingSegments.done, total: homeTrainingSegments.total, tint: theme.accent)
-                }
-                homeColumnDivider
-                homeColumn(label: "饮食", value: calorieText, unit: log.calories > 0 ? "kcal" : "", caption: homeDietCaption, action: onOpenRecords) {
-                    let bounds = todayEnergyLedger.rangeBounds
-                    BojiRangeScale(
-                        value: rawDayLog.calories,
-                        low: bounds.low,
-                        high: bounds.high,
-                        tint: theme.nutrition
-                    )
-                }
-                homeColumnDivider
-                homeColumn(label: "体重", value: weightKilograms.map { String(format: "%.1f", $0) } ?? "—", unit: weightKilograms == nil ? "" : "kg", caption: homeWeightCaption, action: onOpenBody) {
-                    EmptyView()
-                }
-            }
-        }
-    }
-
-    private func dockDragChanged(_ value: DragGesture.Value, maxExpandHeight: CGFloat) {
-        if titleProbe.dragAxisLockedVertical == nil {
-            let dy = abs(value.translation.height)
-            let dx = abs(value.translation.width)
-            guard max(dx, dy) >= 6 else { return }
-            titleProbe.dragAxisLockedVertical = dy >= dx * 0.75
-        }
-        guard titleProbe.dragAxisLockedVertical == true else { return }
-        if titleProbe.dragBaseHeight == nil {
-            titleProbe.dragBaseHeight = dockSpring.value
-        }
-        let base = titleProbe.dragBaseHeight ?? 0
-        let raw = base - value.translation.height
-        let clamped: CGFloat
-        if raw < 0 {
-            clamped = raw * 0.14
-        } else if raw > maxExpandHeight {
-            clamped = maxExpandHeight + (raw - maxExpandHeight) * 0.18
-        } else {
-            clamped = raw
-        }
-        dockSpring.jump(to: max(0, clamped))
-    }
-
-    private func dockDragEnded(_ value: DragGesture.Value, maxExpandHeight: CGFloat) {
-        let wasVertical = titleProbe.dragAxisLockedVertical == true
-        titleProbe.dragAxisLockedVertical = nil
-        titleProbe.dragBaseHeight = nil
-        guard wasVertical else { return }
-        let current = dockSpring.value
-        let predicted = current - value.predictedEndTranslation.height * 0.35
-        let shouldExpand = dockExpanded
-            ? (predicted > maxExpandHeight * 0.62)
-            : (predicted > maxExpandHeight * 0.26)
-        if dockExpanded != shouldExpand {
-            dockExpanded = shouldExpand
-        }
-        if shouldExpand { completeCoach(.dock) }
-        let target: CGFloat = shouldExpand ? maxExpandHeight : 0
-        let velocity = -value.velocity.height
-        BojiHaptics.tick()
-        if reduceMotion {
-            dockSpring.jump(to: target)
-        } else {
-            dockSpring.animate(to: target, velocity: velocity, response: 0.36, dampingRatio: 0.86)
-        }
-        if !shouldExpand { scheduleHeroGeometrySettle() }
-    }
-
     private func dockTopChanged(_ value: CGFloat) {
-        // v27：拖动和展开期间绝不每帧写 @State dockTop 与 UserDefaults，仅在面板收起静止时同步一次。
         titleProbe.latestDockTop = value
-        guard isHomeActive, !dockExpanded, titleProbe.dragBaseHeight == nil, dockSpring.value < 1 else { return }
+        guard isHomeActive else { return }
         if abs(value - dockTop) > 1 {
             dockTop = value
             BojiHomeGeometryCache.store(.dockTop, value)
@@ -1722,15 +1560,9 @@ struct BojiStudioHome: View {
             }
             .task(id: isHomeActive) { await runCoachIfNeeded() }
             .bojiOnChange(of: isHomeActive) { _, active in
-                if !active, clubAIExpanded { clubAIExpanded = false }
                 if active { applyPendingHeroGeometry() }
             }
-            .bojiOnChange(of: dockExpanded) { _, expanded in
-                if !expanded { applyPendingHeroGeometry() }
-            }
             // 健康数据只在 .task(id:) 里刷新一次。
-            // 原来 onAppear 与 task(id:) 各自刷新 + 写盘一遍，切回首页时会同时触发两次
-            // 全局状态变更与两次同步落盘，正好压在转场动画上，是「切 tab 卡一下」的直接来源。
             .task(id: scenePhase == .active) { await refreshHomeHealth() }
     }
 
@@ -1810,12 +1642,54 @@ struct BojiStudioHome: View {
         if let h = health.summary(for: Date()), h.hasData {
             _ = store.saveHealthIfChanged(h, on: Date())
         }
+        if health.enabled {
+            await B180BodyInsightsStore.shared.load(health: health, date: Date())
+        }
     }
 
     // MARK: 首页弹窗
 
     private func homeSheets<Content: View>(_ content: Content) -> some View {
         content
+            .sheet(item: $activeHomeDrawer) { kind in
+                Group {
+                    switch kind {
+                    case .training:
+                        BojiHomeTrainingDrawer220(
+                            activeWorkout: activeWorkout,
+                            exercises: trainingLog.exercises,
+                            isTodayCompleted: isTodayCompleted,
+                            onStart: onStart,
+                            onOpenPlanPacks: { showPlanPacks = true },
+                            onOpenCardio: { showCardioChoices = true },
+                            onOpenTrainingTab: onOpenTraining
+                        )
+                    case .diet:
+                        BojiHomeDietDrawer220(
+                            ledger: todayEnergyLedger,
+                            nutritionTarget: nutritionTarget,
+                            onQuickMeal: onQuickMeal,
+                            onOpenDietTab: onOpenRecords
+                        )
+                    case .brief:
+                        BojiHomeBriefDrawer220(
+                            weightKG: weightKilograms,
+                            sleepHours: (todayHealth?.nightSleep ?? todayHealth?.sleep)?.value,
+                            stepsCount: todayHealth?.steps?.value.flatMap { $0 > 0 ? Int($0.rounded()) : nil },
+                            activeKcal: store.dayActiveEnergy(on: Date(), health: todayHealth).totalKcal.flatMap { $0 > 0 ? Int($0.rounded()) : nil },
+                            onOpenTodayReport: onOpenTodayReport,
+                            onOpenLastWeekly: onOpenLastWeekly,
+                            onOpenReports: onOpenReports,
+                            onOpenLab: onDaily,
+                            onOpenBodyEntry: onOpenBody,
+                            onOpenBodyRecords: onOpenBodyRecords,
+                            onOpenSense: onOpenSense
+                        )
+                    }
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
             .sheet(isPresented: $showStageGallery) {
                 BojiStageGallerySheet(palette: theme) { mode in
                     stageRaw = mode.rawValue
@@ -1857,90 +1731,6 @@ struct BojiStudioHome: View {
                     .presentationDetents([.height(340), .medium])
                     .presentationDragIndicator(.visible)
             }
-            .sheet(isPresented: $showHomeTilesEditor) {
-                BojiHomeTilesEditorSheet(tilesStore: homeTiles)
-            }
-            .sheet(isPresented: $showHealthAccessGuide) {
-                BojiHealthAccessGuideSheet(metricName: "活动能量")
-            }
-    }
-
-    private func homeTileValue(for tile: BojiHomeTileKind) -> String {
-        switch tile {
-        case .steps:
-            return stepsCompactText
-        case .activeEnergy:
-            return activeEnergyCompactText
-        case .sleep:
-            return sleepCompactText
-        case .distance:
-            if let dist = todayHealth?.distanceKM?.value, dist > 0 {
-                return String(format: "%.1fkm", dist)
-            }
-            return "—"
-        case .heartRate:
-            if let rhr = todayHealth?.restingHeartRate?.value, rhr > 0 {
-                return "\(Int(rhr.rounded()))bpm"
-            }
-            if let matched = matchedWatchWorkout, let hr = matched.averageHeartRate {
-                return "\(Int(hr.rounded()))bpm"
-            }
-            return "—"
-        case .protein:
-            return log.protein > 0 ? "\(Int(log.protein.rounded()))g" : "—"
-        case .remainingKcal:
-            let rem = max(0, Int(todayEnergyLedger.remaining.rounded()))
-            return "\(rem)"
-        case .weight:
-            return weightKilograms.map { String(format: "%.1fkg", $0) } ?? "—"
-        }
-    }
-
-    private func handleHomeTileTap(_ tile: BojiHomeTileKind) {
-        switch tile {
-        case .steps, .activeEnergy, .sleep, .distance, .heartRate:
-            // BUILD179 #1：显示「未授权」的格子，点了要真的去修权限，而不是跳去身体页（原来看起来就是「点了没反应」）。
-            if homeTileValue(for: tile) == "未授权" {
-                Task {
-                    let stillDenied = await health.repairReadAuthorization(on: Date())
-                    if !health.enabled || (tile == .activeEnergy && stillDenied) {
-                        showHealthAccessGuide = true
-                    }
-                }
-            } else if health.enabled {
-                onOpenBodyRecords()
-            } else {
-                Task { await health.connect(on: Date()) }
-            }
-        case .protein, .remainingKcal:
-            onOpenRecords()
-        case .weight:
-            onOpenBody()
-        }
-    }
-
-    private func compactHealthPill(icon: String, label: String, value: String, tint: Color = .secondary) -> some View {
-        let isEmpty = value == "—" || value == "未授权"
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(tint)
-                Text(label)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(BojiColor.textSecondary)
-                    .lineLimit(1)
-            }
-            Text(value)
-                .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(isEmpty ? BojiColor.zeroValueInk : BojiColor.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(BojiColor.cardSurface.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var homeCardioSheet: some View {
@@ -1950,185 +1740,6 @@ struct BojiStudioHome: View {
             // 保存完有氧留在首页。原来这里调 onStart()，人会被踢到训练登记页，
             // 用户看到的就是「关掉完成页又进了记录组数那一页」。
         })
-    }
-
-    private func toggleDock(maxExpandHeight: CGFloat) {
-        BojiHaptics.tick()
-        dockExpanded.toggle()
-        if dockExpanded { completeCoach(.dock) }
-        let target: CGFloat = dockExpanded ? maxExpandHeight : 0
-        if reduceMotion {
-            dockSpring.jump(to: target)
-        } else {
-            dockSpring.animate(to: target, response: 0.36, dampingRatio: 0.86)
-        }
-    }
-
-    @ViewBuilder
-    private var expandedDockDetails: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                ForEach(Array(homeTiles.tiles.enumerated()), id: \.element.id) { index, tile in
-                    Button {
-                        BojiHaptics.tick()
-                        handleHomeTileTap(tile)
-                    } label: {
-                        compactHealthPill(
-                            icon: tile.icon,
-                            label: tile.title,
-                            value: homeTileValue(for: tile),
-                            tint: tile.tint
-                        )
-                    }
-                    .buttonStyle(.bojiTap)
-                    .draggable(tile.rawValue)
-                    .dropDestination(for: String.self) { items, _ in
-                        guard let draggedRaw = items.first,
-                              let dragged = BojiHomeTileKind(rawValue: draggedRaw),
-                              dragged != tile else { return false }
-                        BojiHaptics.selection()
-                        withAnimation(.snappy) {
-                            homeTiles.swap(dragged, with: tile)
-                        }
-                        return true
-                    }
-                    .contextMenu {
-                        Menu("替换为其他指标") {
-                            ForEach(BojiHomeTileKind.allCases) { candidate in
-                                if candidate != tile {
-                                    Button {
-                                        BojiHaptics.selection()
-                                        withAnimation(.snappy) {
-                                            homeTiles.replace(slot: index, with: candidate)
-                                        }
-                                    } label: {
-                                        Label(candidate.title, systemImage: candidate.icon)
-                                    }
-                                }
-                            }
-                        }
-                        Button {
-                            BojiHaptics.tick()
-                            showHomeTilesEditor = true
-                        } label: {
-                            Label("自定义首页卡片", systemImage: "slider.horizontal.3")
-                        }
-                        Button(role: .destructive) {
-                            BojiHaptics.selection()
-                            withAnimation(.snappy) {
-                                homeTiles.reset()
-                            }
-                        } label: {
-                            Label("恢复默认指标", systemImage: "arrow.counterclockwise")
-                        }
-                    }
-                }
-            }
-            .accessibilityIdentifier("home_apple_health_strip")
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("今日营养拆解")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                macroBar(title: "蛋白", value: log.protein, target: nutritionTarget.targetProteinGrams, tint: BojiColor.macroProtein)
-                macroBar(title: "碳水", value: log.carbs, target: nutritionTarget.targetCarbsGrams, tint: BojiColor.macroCarbs)
-                macroBar(title: "脂肪", value: log.fat, target: nutritionTarget.targetFatGrams, tint: BojiColor.macroFat)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-            homeDeviceRow
-
-            if !trainingLog.exercises.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(trainingLog.exercises.prefix(6)) { ex in
-                            let done = ex.sets.filter(\.validCompletion).count
-                            HStack(spacing: 6) {
-                                Text(ex.displayName)
-                                    .font(.caption.weight(.medium))
-                                    .lineLimit(1)
-                                Text("\(done)/\(ex.sets.count)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var matchedWatchWorkout: DeviceWorkout? {
-        let workouts = todayHealth?.workouts ?? []
-        if let linked = log.linkedDeviceWorkoutID, let match = workouts.first(where: { $0.id == linked }) {
-            return WorkoutAssociation.mergingSegments(of: match, in: workouts).matched
-        }
-        return workouts.first.map { WorkoutAssociation.mergingSegments(of: $0, in: workouts).matched }
-    }
-
-    private func macroBar(title: String, value: Double, target: Double, tint: Color) -> some View {
-        let ratio = target > 0 ? min(1, max(0, value / target)) : 0
-        return HStack(spacing: 8) {
-            Text(title)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, alignment: .leading)
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.08))
-                    Capsule().fill(tint)
-                        .frame(width: max(ratio > 0 ? 4 : 0, g.size.width * ratio))
-                }
-            }
-            .frame(height: 6)
-            Text("\(Int(value.rounded()))/\(Int(target.rounded()))g")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 68, alignment: .trailing)
-        }
-    }
-
-    private var homeDeviceRow: some View {
-        Button {
-            BojiHaptics.tick()
-            onOpenSense()
-        } label: {
-            HStack(spacing: 16) {
-                HomeDeviceStatusDots()
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(BojiColor.textTertiary)
-            }
-            .font(.caption)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .buttonStyle(.bojiTap)
-        .accessibilityLabel("设备状态，点击进入智能识别")
-    }
-
-    private func healthBadge(icon: String, label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 10))
-                Text(label).font(.system(size: 10))
-            }
-            .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     @ViewBuilder
@@ -2143,16 +1754,14 @@ struct BojiStudioHome: View {
     ) -> some View {
         // 首页自己弹出的 sheet 也属于「不在前台可视」，
         // 原来只判断账户页与设置页，弹层打开时 hero 仍在 30fps 渲染模糊与 3D 旋转。
-        let anyOverlayPresented = showPlanPacks || showCardioChoices || showRunLaunch || showCompanion || showHomeTilesEditor || showCanvasEditor || showStageGallery
-        // BUILD181 #1：舞台可用区域 = 顶栏下沿到标题上沿之间（还没量到时按素材比例估一个）。
+        let anyOverlayPresented = activeHomeDrawer != nil || showPlanPacks || showCardioChoices || showRunLaunch || showCompanion || showCanvasEditor || showStageGallery
+        // BUILD181 #1：舞台可用区域 = 顶栏下沿到标题上沿之间（还没量到时按新版三联轻面板比例估一个）。
         let shown = visibleStage ?? stageMode
         let geometry = stageGeometry(topSafe: topSafe, stageOriginY: stageOriginY, stageHeight: stageHeight)
         let freeTop = geometry.freeTop
         let freeHeight = geometry.freeHeight
         let stageSize = CGSize(width: fullWidth, height: freeHeight)
-        // BUILD187 #4：左右滑动的范围往下延伸到底部面板上沿。原来分页只到标题上方 10pt，
-        // 「今天练什么」那一段（标题本身不接收触摸）手指落下去下面什么都没有，滑不动。舞台内容仍画在原位置。
-        let dockEdge = dockTop > 0 ? dockTop : screenHeight * 0.6
+        let dockEdge = dockTop > 0 ? dockTop : screenHeight * 0.78
         let swipeExtra = max(0, dockEdge - (freeTop + freeHeight) - 6)
         let stageLive = isHomeActive && !anyOverlayPresented && scenePhase == .active
         let snapshot = stageSnapshot
@@ -2164,7 +1773,7 @@ struct BojiStudioHome: View {
             focusY: canvasFocusY,
             headerBottom: (heroHeaderBottom > 0 ? heroHeaderBottom : topSafe + 64) / max(1, screenHeight),
             titleTop: (freeTop + freeHeight) / max(1, screenHeight),
-            dockTop: (dockTop > 0 ? dockTop : screenHeight * 0.6) / max(1, screenHeight),
+            dockTop: (dockTop > 0 ? dockTop : screenHeight * 0.78) / max(1, screenHeight),
             aspect: max(0.35, min(1, fullWidth / max(1, screenHeight)))
         )
         ZStack(alignment: .topLeading) {
@@ -2177,7 +1786,7 @@ struct BojiStudioHome: View {
                 let vinylLayout = BojiVinylLayout(size: stageSize)
                 let discCenterX = vinylLayout.center.x
                 let discCenterY = freeTop + vinylLayout.center.y
-                let fadeBottom = dockTop > 0 ? dockTop : screenHeight * 0.62
+                let fadeBottom = dockTop > 0 ? dockTop : screenHeight * 0.78
                 BojiStagePagedLayer(progress: stageProgress, pageIndex: BojiStageMode.vinyl.pageIndex, width: fullWidth) {
                     BojiVinylAmbienceLayer(size: stageSize)
                         .position(x: discCenterX, y: discCenterY)
@@ -2292,45 +1901,6 @@ struct BojiStudioHome: View {
         return canvasStore.topIsBright ? .light : .dark
     }
 
-    /// BUILD182 #11：Club AI 快捷卡片层。卡片底边对齐胶囊底边、向上长出来；点卡片外收起。
-    @ViewBuilder
-    private var clubAIQuickLayer: some View {
-        if clubAIExpanded, clubAIBarFrame.width > 0 {
-            ZStack(alignment: .topLeading) {
-                Color.black.opacity(0.12)
-                    .contentShape(Rectangle())
-                    .onTapGesture { closeClubAI() }
-                    .transition(.opacity)
-                // BUILD183 #2：卡片底边停在胶囊上方 12pt（小三角指着胶囊），最高只到顶栏下方 12pt，
-                // 原来卡片盖住胶囊往上长，内容多时顶部被问候语 / 头像那一栏压住。
-                let cardBottom = clubAIBarFrame.minY - 12
-                let topLimit = (heroHeaderBottom > 0 ? heroHeaderBottom : 110) + 12
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    B180ClubAIQuickCard(
-                        maxHeight: max(160, cardBottom - topLimit),
-                        onClose: { closeClubAI() },
-                        onOpenToday: { closeClubAI(); onOpenTodayReport() },
-                        onOpenWeekly: { closeClubAI(); onOpenLastWeekly() },
-                        onOpenReports: { closeClubAI(); onOpenReports() },
-                        onOpenLab: { closeClubAI(); onDaily() }
-                    )
-                }
-                .frame(width: clubAIBarFrame.width, height: max(0, cardBottom), alignment: .bottom)
-                .offset(x: clubAIBarFrame.minX)
-                .transition(.scale(scale: 0.7, anchor: .bottom).combined(with: .opacity))
-            }
-            .ignoresSafeArea()
-            .gesture(DragGesture(minimumDistance: 20).onEnded { value in
-                if value.translation.height > 60 { closeClubAI() }
-            })
-        }
-    }
-
-    private func closeClubAI() {
-        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86)) { clubAIExpanded = false }
-    }
-
     /// BUILD182 #2 #3：首页最上层——「我的画面」景深主体（压在顶栏上）和新手手势指引。都不接收点按。
     @ViewBuilder
     private func homeForegroundLayers(fullWidth: CGFloat, topSafe: CGFloat, stageOriginY: CGFloat, stageHeight: CGFloat, screenHeight: CGFloat) -> some View {
@@ -2377,7 +1947,7 @@ struct BojiStudioHome: View {
     /// 舞台区的位置：顶栏下沿到标题上沿之间。首页 body 里的景深层、新手指引也按这个摆。
     private func stageGeometry(topSafe: CGFloat, stageOriginY: CGFloat, stageHeight: CGFloat) -> (freeTop: CGFloat, freeHeight: CGFloat) {
         let freeTop = (heroHeaderBottom > 0 ? heroHeaderBottom : topSafe + 64) + 22
-        let measuredBottom = heroTitleTop > 0 ? heroTitleTop - 10 : stageOriginY + stageHeight * 0.58
+        let measuredBottom = heroTitleTop > 0 ? heroTitleTop - 10 : stageOriginY + stageHeight * 0.68
         return (freeTop, max(140, measuredBottom - freeTop))
     }
 
@@ -2435,12 +2005,12 @@ struct BojiStudioHome: View {
         }
     }
 
-    // 修复问题 5：移除首页右上角头像旁边的彩色 AI 圆圈按钮（底部状态坞已包含 Club AI 实验室入口）
+    // BUILD220：极致精简顶栏，移除右上角与底栏重复的「看数据」和「头像」，把画面空间彻底还给舞台。
     private var headerBar: some View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(greeting)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
                 HStack(spacing: 6) {
@@ -2477,31 +2047,8 @@ struct BojiStudioHome: View {
             }
             .layoutPriority(1)
             Spacer(minLength: 6)
-            HStack(spacing: 10) {
-                Button(action: onOpenRecords) {
-                    HStack(spacing: 2) {
-                        Text("看数据")
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .font(.system(size: 13, weight: .medium))
-                    .padding(.horizontal, 11)
-                    .frame(minHeight: 32)
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-                .clubNativeGlassButton()
-
-                Button(action: onOpenMe) {
-                    ClubAvatarView(profile: profile, size: 34)
-                }
-                .buttonStyle(.bojiTap)
-                .accessibilityLabel("我的")
-            }
-            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 18)
         .padding(.top, 4)
     }
 

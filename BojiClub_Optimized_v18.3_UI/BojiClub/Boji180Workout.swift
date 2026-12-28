@@ -1689,6 +1689,7 @@ private enum BojiHeatmap14WCache219 {
 struct BojiTrainingHeatmap14WCard219: View {
     let store: AppStore
     var anchorDate: Date = Date()
+    var embedded: Bool = false
     var onTap: (() -> Void)? = nil
 
     struct DayCell {
@@ -1720,60 +1721,66 @@ struct BojiTrainingHeatmap14WCard219: View {
 
     var body: some View {
         let result = buildGrid()
-        let cardContent = BojiCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center) {
-                    BojiRecordCardHeader(
-                        title: "最近 14 周",
-                        symbol: "calendar.badge.checkmark",
-                        tint: BojiColor.timerAccent
-                    ) {
-                        HStack(spacing: 4) {
-                            Text("少")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(BojiColor.textTertiary)
-                            ForEach([0.07, 0.28, 0.50, 0.76, 1.0], id: \.self) { op in
-                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                    .fill(op < 0.1 ? Color.primary.opacity(0.07) : BojiColor.timerAccent.opacity(op))
-                                    .frame(width: 9, height: 9)
-                            }
-                            Text("久")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(BojiColor.textTertiary)
+        let inner = VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                BojiRecordCardHeader(
+                    title: "最近 14 周",
+                    symbol: "calendar.badge.checkmark",
+                    tint: BojiColor.timerAccent
+                ) {
+                    HStack(spacing: 4) {
+                        Text("少")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(BojiColor.textTertiary)
+                        ForEach([0.07, 0.28, 0.50, 0.76, 1.0], id: \.self) { op in
+                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                .fill(op < 0.1 ? Color.primary.opacity(0.07) : BojiColor.timerAccent.opacity(op))
+                                .frame(width: 9, height: 9)
+                        }
+                        Text("久")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(BojiColor.textTertiary)
+                    }
+                }
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(result.totalSessions)")
+                    .font(.system(size: embedded ? 26 : 32, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(result.totalSessions == 0 ? BojiColor.zeroValueInk : BojiColor.textPrimary)
+                Text("次训练")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(BojiColor.textSecondary)
+                Spacer()
+                if result.activeDays > 0 {
+                    Text("活跃 \(result.activeDays) 天")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(BojiColor.timerAccent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(BojiColor.timerAccentSoft.opacity(0.16), in: Capsule())
+                }
+            }
+
+            // 14 列 × 7 行等比圆角方格矩阵
+            HStack(spacing: 4) {
+                ForEach(Array(result.weeks.enumerated()), id: \.offset) { _, week in
+                    VStack(spacing: 4) {
+                        ForEach(Array(week.enumerated()), id: \.offset) { _, cell in
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(cellColor(for: cell))
+                                .aspectRatio(1, contentMode: .fit)
                         }
                     }
                 }
+            }
+        }
 
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(result.totalSessions)")
-                        .font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(result.totalSessions == 0 ? BojiColor.zeroValueInk : BojiColor.textPrimary)
-                    Text("次训练")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(BojiColor.textSecondary)
-                    Spacer()
-                    if result.activeDays > 0 {
-                        Text("活跃 \(result.activeDays) 天")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(BojiColor.timerAccent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(BojiColor.timerAccentSoft.opacity(0.16), in: Capsule())
-                    }
-                }
-
-                // 14 列 × 7 行等比圆角方格矩阵
-                HStack(spacing: 4) {
-                    ForEach(Array(result.weeks.enumerated()), id: \.offset) { _, week in
-                        VStack(spacing: 4) {
-                            ForEach(Array(week.enumerated()), id: \.offset) { _, cell in
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(cellColor(for: cell))
-                                    .aspectRatio(1, contentMode: .fit)
-                            }
-                        }
-                    }
-                }
+        let cardContent = Group {
+            if embedded {
+                inner
+            } else {
+                BojiCard { inner }
             }
         }
 

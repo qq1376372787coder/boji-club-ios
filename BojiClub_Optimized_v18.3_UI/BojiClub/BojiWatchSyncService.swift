@@ -531,7 +531,8 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
             // 会员状态随计划下发：手表据此提前拦住「手机这边根本记不了」的开练 / 记组，并说明原因。
             writesAllowed: store.memberWritesAllowed,
             // BUILD199：舍弃 / 删除的场次。手表正在记录同一场时会跟着丢弃，并忽略舍弃之前生成的旧计划。
-            discardedSessions: discardMarksForWatch(day: rawDay)
+            discardedSessions: discardMarksForWatch(day: rawDay),
+            flywheelUploadEnabled: quality.uploadConsent
         )
         // 只有真发出去了才算同步成功，否则界面上的「上次同步」是假的。
         guard WCSession.isSupported() else { return }
@@ -1081,6 +1082,30 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
             }
             return
         }
+        if let freeformName = event.freeformExerciseName,
+           !freeformName.isEmpty,
+           (event.kind == .confirmedSet || event.kind == .adjustedSet),
+           let date = ClubDates.date(fromKey: event.dateKey),
+           store.log(for: date).trainingLog.exercises.first(where: { $0.id == event.exerciseID }) == nil {
+            let saved = store.recordFreeformWatchSet(
+                exerciseName: freeformName,
+                canonicalClass: event.freeformCanonicalClass,
+                setID: event.setID,
+                weight: event.weight,
+                reps: event.reps,
+                date: date,
+                event: event
+            )
+            if saved {
+                rememberProcessedEvent(event.id)
+                ackEvent(event, ok: true)
+                syncPlan(from: store, on: date)
+                NotificationCenter.default.post(name: .bojiWatchCommittedSet, object: nil, userInfo: ["dateKey": event.dateKey])
+            } else {
+                ackEvent(event, ok: false, reason: watchWriteFailureReason(store))
+            }
+            return
+        }
         guard let date = ClubDates.date(fromKey: event.dateKey),
               let ex = store.log(for: date).trainingLog.exercises.first(where: { $0.id == event.exerciseID }),
               let set = ex.sets.first(where: { $0.id == event.setID }) else {
@@ -1440,6 +1465,17 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
     }
 
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        if file.metadata?["boji_q2_capture_file"] as? Bool == true {
+            let tempCopy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("q2_in_\(UUID().uuidString).json")
+            if (try? FileManager.default.copyItem(at: file.fileURL, to: tempCopy)) != nil {
+                Task { @MainActor in
+                    BojiQ2ModelManager.shared.ingestTransferredWatchFile(url: tempCopy, account: BojiAppModel.shared.account)
+                    try? FileManager.default.removeItem(at: tempCopy)
+                }
+            }
+            return
+        }
         guard file.metadata?["boji_watch_workout_file"] as? Bool == true,
               let data = try? Data(contentsOf: file.fileURL) else { return }
         decodeIncoming(["boji_watch_workout_result": data])
@@ -1731,6 +1767,7 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
         /// BUILD199：手表发来的控制指令（目前是「舍弃」）。
         var control: BojiWatchControlCommand?
         var tryOut: BojiWatchTryOutMessage?
+        var collectorStatus: BojiQ2CollectorStatusMessage?
         var event: BojiWatchSetEvent?
         var samples: [BojiSenseMotionSample] = []
     }
@@ -1770,6 +1807,10 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
         if let tryOutData = dict["boji_watch_tryout"] as? Data,
            let tryOut = try? JSONDecoder().decode(BojiWatchTryOutMessage.self, from: tryOutData) {
             payload.tryOut = tryOut
+        }
+        if let colData = dict[BojiQ2CollectorStatusMessage.messageKey] as? Data,
+           let colStatus = try? JSONDecoder().decode(BojiQ2CollectorStatusMessage.self, from: colData) {
+            payload.collectorStatus = colStatus
         }
         if let eventData = dict["boji_watch_event"] as? Data,
            let event = try? JSONDecoder().decode(BojiWatchSetEvent.self, from: eventData) {
@@ -1834,6 +1875,9 @@ final class BojiWatchSyncService: NSObject, ObservableObject, WCSessionDelegate 
         }
         if let tryOut = payload.tryOut {
             tryOutMessage = tryOut
+        }
+        if let colStatus = payload.collectorStatus {
+            BojiQ2ModelManager.shared.watchCollectorStatus = colStatus
         }
     }
 

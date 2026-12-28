@@ -40,6 +40,13 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         var isNearFailure: Bool = false
         var repConsistencyScore: Double? = nil
         var usedPersonalTemplate: Bool = false
+        /// BOJI Q2.0：完整无损 50Hz 波形、空白模板自由识别候选（Top-3）与动作原型 Embedding。
+        var losslessWindow: [BojiSenseMotionSample] = []
+        var isFreeform: Bool = false
+        var freeformCandidates: [BojiQ2Candidate] = []
+        var predictedCanonicalClass: BojiQ2CanonicalClass? = nil
+        var selectedCanonicalClass: BojiQ2CanonicalClass? = nil
+        var predictionEmbedding: [Float]? = nil
     }
 
     enum TryOutPhase: Equatable {
@@ -372,6 +379,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     /// 手机端发起 3-2-1 训前倒计时时，手表端同步显示的倒计时与 GO 提示。
     @Published private(set) var remoteCountdownSeconds: Int? = nil
     @Published private(set) var remoteCountdownGo: Bool = false
+    /// BOJI Q2.0：空白模板自由开练模式（无需预设动作列表，做完自动识别动作与次数）。
+    @Published private(set) var isFreeformMode: Bool = false
+    private let q2SessionPrior = BojiQ2SessionPrior()
     /// 手表端本地快捷开关覆盖值，立即生效并双向同步给手机。
     @Published private(set) var localAutoDetectOverride: Bool? = nil
     private var remoteCountdownTask: Task<Void, Never>?
@@ -389,6 +399,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             start50HzIMU()
         } else {
             motionManager.stopDeviceMotionUpdates()
+            WatchHardwareActivityGuard.shared.stop()
             detectorPhase = .idle
             liveDetectedReps = 0
             periodicityScore = 0
@@ -958,6 +969,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         pendingAbandonTask = nil
         stopLiveHeartRateQuery()
         motionManager.stopDeviceMotionUpdates()
+        WatchHardwareActivityGuard.shared.stop()
+        isFreeformMode = false
         cancelRestCountdown()
         segmentSwitchTask?.cancel()
         segmentSwitchTask = nil
@@ -1369,7 +1382,30 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             ownerID: plan?.ownerID,
             workoutStartedAt: wristWorkout?.startedAt
         )
-        registerCompletedSet(event, samples: detector?.snapshotRecentWindow() ?? [])
+        let manualRolling = (!ex.isCardio && duration == nil) ? (detector?.snapshotRollingWindow(seconds: 35.0) ?? []) : []
+        if registerCompletedSet(event, samples: detector?.snapshotRecentWindow() ?? []),
+           !manualRolling.isEmpty,
+           (plan?.flywheelUploadEnabled == true || WatchQ2ProCollector.shared.isActive),
+           let cls = BojiQ2Taxonomy.canonicalClass(forExerciseName: ex.name, bodyPart: ex.muscle, isCardio: ex.isCardio) {
+            let dur = max(1.0, (manualRolling.last?.t ?? 0) - (manualRolling.first?.t ?? 0))
+            let rec = WatchQ2ProCollector.shared.buildCaptureRecord(
+                samples: manualRolling,
+                collectorSource: .userManualFnRecovery,
+                canonicalClass: cls.rawValue,
+                libraryID: ex.libraryID,
+                exerciseName: ex.name,
+                equipment: BojiExerciseEquipmentKind.infer(exerciseName: ex.name, isBodyweight: ex.isBodyweight == true).rawValue,
+                weightKg: event.weight > 0 ? event.weight : nil,
+                trueReps: max(1, event.reps),
+                predictedClass: nil,
+                predictedReps: nil,
+                repConfidence: nil,
+                durationSec: dur,
+                avgHR: heartRateBPM > 0 ? heartRateBPM : nil,
+                peakHR: peakHeartRateDuringSet > 0 ? peakHeartRateDuringSet : nil
+            )
+            WatchQ2ProCollector.shared.enqueueCaptureRecord(rec)
+        }
     }
 
     /// Keep a durable group receipt before advancing the UI or starting the rest timer.
@@ -1438,6 +1474,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             let elapsed = Int(Date().timeIntervalSince(prevEnd).rounded())
             return (10...3600).contains(elapsed) ? elapsed : nil
         }()
+        let chosenClass = item.selectedCanonicalClass
+            ?? item.predictedCanonicalClass
+            ?? BojiQ2Taxonomy.canonicalClass(forExerciseName: item.exercise.name, bodyPart: item.exercise.muscle, isCardio: item.exercise.isCardio)
         let event = BojiWatchSetEvent(
             kind: item.reps == item.proposedReps ? .confirmedSet : .adjustedSet,
             dateKey: plan?.dateKey ?? "",
@@ -1463,10 +1502,44 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             velocityLossRatio: item.velocityLossRatio,
             isNearFailure: item.isNearFailure ? true : nil,
             repConsistencyScore: item.repConsistencyScore,
-            modelTag: BojiQ1ModelIdentity.shortTitle,
-            usedPersonalTemplate: item.usedPersonalTemplate ? true : nil
+            modelTag: BojiQ2CoreModelRunner.shared.isQ2NeuralActive ? "BOJI Q2.0" : BojiQ1ModelIdentity.shortTitle,
+            usedPersonalTemplate: item.usedPersonalTemplate ? true : nil,
+            freeformExerciseName: item.isFreeform ? item.exercise.name : nil,
+            freeformCanonicalClass: item.isFreeform ? chosenClass?.rawValue : nil
         )
         guard registerCompletedSet(event, samples: item.imuWindow) else { return }
+        if let chosenClass {
+            q2SessionPrior.recordConfirmed(canonicalClass: chosenClass, exerciseName: item.exercise.name)
+            if let emb = item.predictionEmbedding, !emb.isEmpty {
+                BojiQ2PrototypeMemory.shared.update(canonicalClass: chosenClass, exerciseName: item.exercise.name, vector: emb)
+            }
+        }
+        // BOJI Q2.0 无损 50Hz 飞轮样本回流（用户已授权开启「帮助改进手表识别」时执行）
+        if (plan?.flywheelUploadEnabled == true || WatchQ2ProCollector.shared.isActive),
+           let cls = chosenClass, !item.losslessWindow.isEmpty {
+            let switchedExercise = item.isFreeform && item.predictedCanonicalClass != nil && item.predictedCanonicalClass != chosenClass
+            let src: BojiQ2CaptureRecord.CollectorSource = switchedExercise
+                ? .userCorrectedExercise
+                : (item.reps != item.proposedReps ? .userCorrectedReps : .userConfirmed)
+            let dur = max(1.0, (item.losslessWindow.last?.t ?? 0) - (item.losslessWindow.first?.t ?? 0))
+            let rec = WatchQ2ProCollector.shared.buildCaptureRecord(
+                samples: item.losslessWindow,
+                collectorSource: src,
+                canonicalClass: cls.rawValue,
+                libraryID: item.exercise.libraryID,
+                exerciseName: item.exercise.name,
+                equipment: BojiExerciseEquipmentKind.infer(exerciseName: item.exercise.name, isBodyweight: item.exercise.isBodyweight == true).rawValue,
+                weightKg: item.weight > 0 ? item.weight : nil,
+                trueReps: max(1, item.reps),
+                predictedClass: item.predictedCanonicalClass?.rawValue,
+                predictedReps: item.detectedReps,
+                repConfidence: item.repConfidence,
+                durationSec: dur,
+                avgHR: heartRateBPM > 0 ? heartRateBPM : nil,
+                peakHR: peakHeartRateDuringSet > 0 ? peakHeartRateDuringSet : nil
+            )
+            WatchQ2ProCollector.shared.enqueueCaptureRecord(rec)
+        }
         // BOJI Q1.0 端侧闭环学习：确认或微调次数后立即更新本动作个人发力指纹，下一组即刻生效。
         let exKey = BojiSenseExerciseKey.make(libraryID: item.exercise.libraryID, name: item.exercise.name)
         let prevTemplate = resolvedQ1Template(for: item.exercise)
@@ -1515,9 +1588,58 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             activeSeconds: item.activeSeconds
         )
         sendEventToPhone(event, imuSamples: item.imuWindow)
+        // BOJI Q2.0：用户点「忽略/不是一组」→ 立刻打标为最珍贵的真实误报负样本（Hard Negative）回流训练集
+        if (plan?.flywheelUploadEnabled == true || WatchQ2ProCollector.shared.isActive), !item.losslessWindow.isEmpty {
+            let negCls: BojiQ2CanonicalClass = WatchHardwareActivityGuard.shared.isWalkingBlocked ? .negWalking : .negRandomFidget
+            let dur = max(1.0, (item.losslessWindow.last?.t ?? 0) - (item.losslessWindow.first?.t ?? 0))
+            let rec = WatchQ2ProCollector.shared.buildCaptureRecord(
+                samples: item.losslessWindow,
+                collectorSource: .userRejectedFP,
+                canonicalClass: negCls.rawValue,
+                libraryID: nil,
+                exerciseName: "误报拦截(\(item.exercise.name))",
+                equipment: nil,
+                weightKg: nil,
+                trueReps: 0,
+                predictedClass: item.predictedCanonicalClass?.rawValue,
+                predictedReps: item.detectedReps,
+                repConfidence: item.repConfidence,
+                durationSec: dur,
+                avgHR: heartRateBPM > 0 ? heartRateBPM : nil,
+                peakHR: peakHeartRateDuringSet > 0 ? peakHeartRateDuringSet : nil
+            )
+            WatchQ2ProCollector.shared.enqueueCaptureRecord(rec)
+        }
         WKInterfaceDevice.current().play(.failure)
         queuedConfirmationCount = pendingQueue.count
         showNextPendingIfAny()
+    }
+
+    /// BOJI Q2.0：在空白模板确认卡上从 Top-3 或全量 28 类动作中一键切换正确动作。
+    func selectPendingFreeformCandidate(_ candidate: BojiQ2Candidate) {
+        guard var item = pendingConfirm else { return }
+        var ex = item.exercise
+        ex.name = candidate.exerciseName
+        ex.muscle = candidate.canonicalClass.muscleGroup
+        ex.motionFamily = candidate.canonicalClass.motionFamily
+        ex.isBodyweight = candidate.canonicalClass.isBodyweightDefault
+        item.exercise = ex
+        item.selectedCanonicalClass = candidate.canonicalClass
+        item.family = candidate.canonicalClass.motionFamily
+        pendingConfirm = item
+        WKInterfaceDevice.current().play(.click)
+    }
+
+    /// BOJI Q2.0：开启空白模板自由开练模式（无需提前选动作，直接做组由手表自动识别动作和次数）。
+    func startFreeformWorkout() {
+        isFreeformMode = true
+        q2SessionPrior.reset()
+        watchEndedSessionKey = nil
+        planFinished = false
+        statusMessage = "自由开练：直接做组，自动识别动作"
+        startWatchSession()
+        rebuildDetector()
+        start50HzIMU()
     }
 
     func adjustPendingReps(delta: Int) {
@@ -1753,12 +1875,19 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         }
     }
 
-    private nonisolated static func makeQ1Sample(from motion: CMDeviceMotion, isRightWrist: Bool) -> BojiSenseMotionSample {
-        let g = BojiQ1MotionTransform.normalizedGravity(
-            gx: motion.gravity.x,
-            gy: motion.gravity.y,
-            gz: motion.gravity.z,
-            isRightWrist: isRightWrist
+    private nonisolated static func makeQ1Sample(from motion: CMDeviceMotion, isRightWrist: Bool, crownOnLeft: Bool = false) -> BojiSenseMotionSample {
+        let norm = BojiQ2AnatomicalNormalizer.normalize(
+            ux: motion.userAcceleration.x,
+            uy: motion.userAcceleration.y,
+            uz: motion.userAcceleration.z,
+            gx: motion.rotationRate.x,
+            gy: motion.rotationRate.y,
+            gz: motion.rotationRate.z,
+            gravX: motion.gravity.x,
+            gravY: motion.gravity.y,
+            gravZ: motion.gravity.z,
+            isRightWrist: isRightWrist,
+            crownOnLeft: crownOnLeft
         )
         let q = motion.attitude.quaternion
         let w = BojiQ1MotionTransform.rotateToWorld(
@@ -1769,16 +1898,16 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         )
         return BojiSenseMotionSample(
             t: motion.timestamp,
-            ax: motion.userAcceleration.x + motion.gravity.x,
-            ay: motion.userAcceleration.y + motion.gravity.y,
-            az: motion.userAcceleration.z + motion.gravity.z,
-            gx: motion.rotationRate.x,
-            gy: motion.rotationRate.y,
-            gz: motion.rotationRate.z,
-            ux: motion.userAcceleration.x,
-            uy: motion.userAcceleration.y,
-            uz: motion.userAcceleration.z,
-            gvx: g.0, gvy: g.1, gvz: g.2,
+            ax: norm.u.0 + norm.g.0,
+            ay: norm.u.1 + norm.g.1,
+            az: norm.u.2 + norm.g.2,
+            gx: norm.r.0,
+            gy: norm.r.1,
+            gz: norm.r.2,
+            ux: norm.u.0,
+            uy: norm.u.1,
+            uz: norm.u.2,
+            gvx: norm.g.0, gvy: norm.g.1, gvz: norm.g.2,
             wx: w.wx, wy: w.wy, wz: w.wz
         )
     }
@@ -2325,6 +2454,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         pendingAbandonTask = nil
         stopLiveHeartRateQuery()
         motionManager.stopDeviceMotionUpdates()
+        WatchHardwareActivityGuard.shared.stop()
+        isFreeformMode = false
         cancelRestCountdown()
         segmentSwitchTask?.cancel()
         segmentSwitchTask = nil
@@ -2465,14 +2596,19 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
               !isSessionPaused,
               segmentCardioExercise == nil else { return }
         let isRightWrist = WKInterfaceDevice.current().wristLocation == .right
+        let crownOnLeft = WKInterfaceDevice.current().crownOrientation == .left
+        WatchHardwareActivityGuard.shared.startIfNeeded()
         motionManager.deviceMotionUpdateInterval = 1.0 / 50.0
         motionManager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, _ in
             guard let self, let motion else { return }
-            let sample = Self.makeQ1Sample(from: motion, isRightWrist: isRightWrist)
+            let sample = Self.makeQ1Sample(from: motion, isRightWrist: isRightWrist, crownOnLeft: crownOnLeft)
             let now = Date()
+            let walkingBlocked = WatchHardwareActivityGuard.shared.isWalkingBlocked
             self.imuLock.lock()
+            self.detector?.externalWalkingBlocked = walkingBlocked
             let output = self.detector?.ingest(sample)
             let recentWindow = (output?.phase == .setCompleted) ? (self.detector?.snapshotLastCompletedSet(maxSamples: 300) ?? []) : []
+            let losslessWindow = (output?.phase == .setCompleted) ? (self.detector?.snapshotLosslessCompletedSet() ?? []) : []
             let shouldRefreshUI: Bool
             if let output, output.phase == .setCompleted || now.timeIntervalSince(self._lastUIMetricsDate) >= 0.25 {
                 self._lastUIMetricsDate = now
@@ -2525,9 +2661,13 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 }
 
                 // 有氧动作不靠手腕动作记组。
-                if output.phase == .setCompleted, let ex = self.currentExercise, !ex.isCardio,
-                   let setID = self.nextUnconsumedSetID(for: ex) {
-                    self.onAutoDetectedSet(exercise: ex, setID: setID, output: output, window: recentWindow)
+                if output.phase == .setCompleted {
+                    if let ex = self.currentExercise, !ex.isCardio,
+                       let setID = self.nextUnconsumedSetID(for: ex) {
+                        self.onAutoDetectedSet(exercise: ex, setID: setID, output: output, window: recentWindow, losslessWindow: losslessWindow)
+                    } else if self.currentExercise == nil && (self.isFreeformMode || (self.plan?.sessionActive == true && (self.plan?.exercises.isEmpty ?? true))) {
+                        self.onFreeformAutoDetectedSet(output: output, window: recentWindow, losslessWindow: losslessWindow)
+                    }
                 }
             }
         }
@@ -2567,10 +2707,12 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         exercise: BojiWatchExerciseItem,
         setID: UUID,
         output: WatchMotionDetectorOutput,
-        window: [BojiSenseMotionSample]
+        window: [BojiSenseMotionSample],
+        losslessWindow: [BojiSenseMotionSample] = []
     ) {
-        // 严格防误报：休息中/暂停/已有待确认组直接拒绝；宁可漏报、绝不因看手机/拿水杯/走路晃手而误报。
+        // 严格防误报：休息中/暂停/走路中/已有待确认组直接拒绝；宁可漏报、绝不因看手机/拿水杯/走路晃手而误报。
         guard isAutoDetectEnabled,
+              !WatchHardwareActivityGuard.shared.isWalkingBlocked,
               restEndsAt == nil,
               restRemainingSeconds == 0,
               !isRestPaused,
@@ -2582,6 +2724,17 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
               exercise.setTargets?.first(where: { $0.id == setID })?.isSplit != true,
               exercise.setTargets != nil || exercise.durationSeconds == nil else { return }
 
+        // BOJI Q2.0 整组多窗二次核验：若已部署 Q2 真机模型且整组判定为 6 类日常干扰，直接静默拦截。
+        let fullSamples = losslessWindow.isEmpty ? window : losslessWindow
+        let q2Pred = BojiQ2CoreModelRunner.shared.classifyCompletedSet(
+            samples: fullSamples,
+            fallbackSegmenter: segmenter,
+            sessionPrior: q2SessionPrior
+        )
+        if q2Pred.usedQ2NeuralModel && q2Pred.isNegativeNoise {
+            return
+        }
+
         // 计算去重力线性加速度 + 旋转角速度的联合有效能量，兼顾大重量短组与平滑绳索器械，同时过滤静止微动。
         let combinedEnergy: Double = {
             guard window.count >= 20 else { return 0 }
@@ -2589,19 +2742,19 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             let gyroRMS = sqrt(window.map { pow($0.gyroMagnitude, 2) }.reduce(0, +) / Double(window.count))
             return linRMS + gyroRMS * 0.28
         }()
-        // 统一门控：与 BOJI Q1.0 v2 生物力学 + 满 2 次锁定策略对齐，杜绝 0/1 次微抖误弹卡，同时兼容大重量换气深蹲与 2~5 次力量组。
+        // 统一门控：与 BOJI Q2.0 生物力学 + 满 2 次锁定 + 自相似度策略对齐，杜绝走路/喝水/调器械误弹卡。
         let reps = output.detectedReps ?? 0
         let repConf = output.repConfidence ?? 0
         let strongCountedSet = output.activeDurationSeconds >= 3.0
-            && output.periodicityConfidence >= 0.50
-            && ((reps >= 3 && repConf >= 0.45) || (reps == 2 && repConf >= 0.62 && output.activeDurationSeconds >= 3.2))
-            && combinedEnergy >= 0.11
+            && output.periodicityConfidence >= 0.52
+            && ((reps >= 3 && repConf >= 0.48) || (reps == 2 && repConf >= 0.65 && output.activeDurationSeconds >= 3.2))
+            && combinedEnergy >= 0.12
         let strongSustainedSet = tier == .autoSet
             && output.activeDurationSeconds >= 6.5
             && output.periodicityConfidence >= 0.58
             && reps >= 2
-            && repConf >= 0.42
-            && combinedEnergy >= 0.11
+            && repConf >= 0.46
+            && combinedEnergy >= 0.12
         guard strongCountedSet || strongSustainedSet else { return }
         WKInterfaceDevice.current().play(.notification)
 
@@ -2621,6 +2774,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         lastSetCompletedAt = Date()
         peakHeartRateDuringSet = max(peakHeartRateDuringSet, heartRateBPM)
 
+        let plannedCanonical = BojiQ2Taxonomy.canonicalClass(forExerciseName: exercise.name, bodyPart: exercise.muscle, isCardio: exercise.isCardio)
         let pending = PendingSetConfirmation(
             exercise: exercise,
             setID: setID,
@@ -2642,7 +2796,13 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             velocityLossRatio: output.velocityLossRatio,
             isNearFailure: output.isNearFailure,
             repConsistencyScore: output.repConsistencyScore,
-            usedPersonalTemplate: output.usedPersonalTemplate
+            usedPersonalTemplate: output.usedPersonalTemplate,
+            losslessWindow: fullSamples,
+            isFreeform: false,
+            freeformCandidates: q2Pred.candidates,
+            predictedCanonicalClass: q2Pred.candidates.first?.canonicalClass ?? plannedCanonical,
+            selectedCanonicalClass: plannedCanonical,
+            predictionEmbedding: q2Pred.embedding
         )
         // 必须由用户手动确认才写入记录。当前没有待确认的时候就顶上来，
         // 已经有一组待确认时排队等它处理完——直接覆盖会把前一组悄悄吞掉。
@@ -2681,6 +2841,99 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             usedPersonalTemplate: output.usedPersonalTemplate ? true : nil
         )
         sendEventToPhone(autoEvent, imuSamples: window)
+    }
+
+    /// BOJI Q2.0：空白模板自由开练整组识别（无需预设任何动作，整组多窗推理 Top-3 + 场次上下文先验 + 专属物理计次）。
+    private func onFreeformAutoDetectedSet(
+        output: WatchMotionDetectorOutput,
+        window: [BojiSenseMotionSample],
+        losslessWindow: [BojiSenseMotionSample]
+    ) {
+        guard isAutoDetectEnabled,
+              !WatchHardwareActivityGuard.shared.isWalkingBlocked,
+              restEndsAt == nil,
+              restRemainingSeconds == 0,
+              !isRestPaused,
+              !isSessionPaused,
+              pendingConfirm == nil else { return }
+        let fullSamples = losslessWindow.isEmpty ? window : losslessWindow
+        guard fullSamples.count >= 150 else { return }
+        let q2Pred = BojiQ2CoreModelRunner.shared.classifyCompletedSet(
+            samples: fullSamples,
+            fallbackSegmenter: segmenter,
+            sessionPrior: q2SessionPrior
+        )
+        guard !q2Pred.isNegativeNoise, let top1 = q2Pred.candidates.first else { return }
+
+        // 按识别出的具体原型用专属生物力学通道重算一次精确次数
+        let ctx = BojiExerciseKinematicContext(
+            exerciseName: top1.exerciseName,
+            archetype: top1.canonicalClass.kinematicArchetype,
+            equipment: BojiExerciseEquipmentKind.infer(exerciseName: top1.exerciseName, isBodyweight: top1.canonicalClass.isBodyweightDefault),
+            targetWeightKg: 0,
+            targetReps: 10,
+            expectedFamily: top1.canonicalClass.motionFamily
+        )
+        let exactCount = BojiRepCounter(kinematicContext: ctx).countReps(samples: fullSamples, sampleRateHz: 50.0, anchorEnd: true)
+        let reps = max(exactCount.reps, output.detectedReps ?? 0)
+        let conf = max(exactCount.confidence, output.repConfidence ?? 0)
+        guard reps >= 3 && conf >= 0.48 && output.activeDurationSeconds >= 3.2 else { return }
+
+        WKInterfaceDevice.current().play(.notification)
+        let setID = UUID()
+        let exID = UUID()
+        let syntheticEx = BojiWatchExerciseItem(
+            id: exID,
+            name: top1.exerciseName,
+            muscle: top1.canonicalClass.muscleGroup,
+            isCardio: false,
+            targetSets: 4,
+            completedSets: 0,
+            nextSetID: setID,
+            remainingSetIDs: [setID],
+            nextSetIndex: 1,
+            targetWeight: 0,
+            targetReps: reps,
+            durationSeconds: nil,
+            restSeconds: plan?.restSecondsDefault ?? 90,
+            motionFamily: top1.canonicalClass.motionFamily,
+            isBodyweight: top1.canonicalClass.isBodyweightDefault
+        )
+        let actualRest: Int? = lastSetCompletedAt.map { max(0, Int(Date().timeIntervalSince($0))) }
+        lastSetCompletedAt = Date()
+        peakHeartRateDuringSet = max(peakHeartRateDuringSet, heartRateBPM)
+
+        let pending = PendingSetConfirmation(
+            exercise: syntheticEx,
+            setID: setID,
+            reps: reps,
+            weight: 0,
+            family: top1.canonicalClass.motionFamily,
+            confidence: max(top1.confidence, conf),
+            imuWindow: window,
+            usedDetectedReps: true,
+            isTentativeReps: top1.confidence < 0.72 || conf < 0.65,
+            countsReps: true,
+            detectedReps: reps,
+            repConfidence: conf,
+            tempoSecondsPerRep: exactCount.tempoSecondsPerRep ?? output.tempoSecondsPerRep,
+            activeSeconds: output.activeDurationSeconds,
+            proposedReps: reps,
+            tier: .autoCount,
+            interSetIntervalSeconds: actualRest,
+            velocityLossRatio: exactCount.velocityLossRatio ?? output.velocityLossRatio,
+            isNearFailure: exactCount.isNearFailure || output.isNearFailure,
+            repConsistencyScore: exactCount.consistencyScore,
+            usedPersonalTemplate: false,
+            losslessWindow: fullSamples,
+            isFreeform: true,
+            freeformCandidates: q2Pred.candidates,
+            predictedCanonicalClass: top1.canonicalClass,
+            selectedCanonicalClass: top1.canonicalClass,
+            predictionEmbedding: q2Pred.embedding
+        )
+        pendingConfirm = pending
+        queuedConfirmationCount = pendingQueue.count
     }
 
     /// 上一组处理完（确认或误触）后，把排队等着的下一组顶上来。
@@ -4218,6 +4471,19 @@ extension WatchWorkoutManager: WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        if file.metadata?["boji_q2_model_file"] as? Bool == true {
+            let manifestData = file.metadata?["manifest"] as? Data
+            let manifest = manifestData.flatMap { try? JSONDecoder().decode(BojiQ2ModelManifest.self, from: $0) }
+                ?? BojiQ2ModelManifest.builtinFallback
+            let ok = BojiQ2CoreModelRunner.shared.installAndCompileModel(from: file.fileURL, manifest: manifest)
+            Task { @MainActor in
+                if ok {
+                    self.showWristNotice("BOJI Q 模型已更新至 \(manifest.modelVersion)", haptic: .success)
+                    WatchQ2ProCollector.shared.broadcastStatus()
+                }
+            }
+            return
+        }
         guard file.metadata?["boji_watch_plan_file"] != nil,
               let data = try? Data(contentsOf: file.fileURL),
               let payload = try? JSONDecoder().decode(BojiWatchPlanPayload.self, from: data) else { return }
@@ -4225,6 +4491,12 @@ extension WatchWorkoutManager: WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        if fileTransfer.file.metadata?["boji_q2_capture_file"] as? Bool == true {
+            if error == nil {
+                try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
+            }
+            return
+        }
         guard let raw = fileTransfer.file.metadata?["resultID"] as? String, let id = UUID(uuidString: raw) else { return }
         try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
         if error != nil { Task { @MainActor in self.inFlightWorkoutIDs.remove(id) } }
@@ -4233,6 +4505,10 @@ extension WatchWorkoutManager: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         acceptWorkoutReceipt(userInfo)
         acceptControlCommand(userInfo)
+        if let data = userInfo[BojiQ2CollectorControlMessage.messageKey] as? Data,
+           let cmd = try? JSONDecoder().decode(BojiQ2CollectorControlMessage.self, from: data) {
+            Task { @MainActor in WatchQ2ProCollector.shared.handleControlMessage(cmd) }
+        }
     }
 
     /// BUILD199：iPhone 发来的训练控制指令（舍弃 / 暂停 / 继续 / 结束）。
@@ -4321,6 +4597,10 @@ extension WatchWorkoutManager: WCSessionDelegate {
         if let data = message["boji_watch_tryout"] as? Data,
            let tryOut = try? JSONDecoder().decode(BojiWatchTryOutMessage.self, from: data) {
             Task { @MainActor in self.handleTryOutMessage(tryOut) }
+        }
+        if let data = message[BojiQ2CollectorControlMessage.messageKey] as? Data,
+           let cmd = try? JSONDecoder().decode(BojiQ2CollectorControlMessage.self, from: data) {
+            Task { @MainActor in WatchQ2ProCollector.shared.handleControlMessage(cmd) }
         }
     }
 }

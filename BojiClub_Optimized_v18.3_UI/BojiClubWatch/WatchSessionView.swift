@@ -9,6 +9,7 @@ import Charts
 /// 主页的重量、次数轻点选中后转表冠调，不再用两排很小的 −/+ 按钮。休息、待确认、暂停都只换主页内容，左右滑永远可用。
 struct WatchSessionView: View {
     @EnvironmentObject private var manager: WatchWorkoutManager
+    @ObservedObject private var collector = WatchQ2ProCollector.shared
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isLuminanceReduced) private var reduced
 
@@ -23,6 +24,9 @@ struct WatchSessionView: View {
     @State private var page: Page = .primary
     @State private var confirmEnd = false
     @State private var showingExercises = false
+    @State private var showingFreeformPicker = false
+    @State private var collectorFinishReps: Int = 10
+    @State private var showingCollectorClassPicker = false
     @State private var storageIssue: String?
     @State private var revealed = false
     @State private var crownField: CrownField = .weight
@@ -123,7 +127,9 @@ struct WatchSessionView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if manager.tryOutPhase != .idle {
+        if collector.isActive {
+            collectorOverlayView
+        } else if manager.tryOutPhase != .idle {
             tryOut
         } else if let countdown {
             countdownView(countdown, local: true)
@@ -185,6 +191,12 @@ struct WatchSessionView: View {
                     }
                     .disabled(!manager.phoneWritesAllowed)
                 }
+                Button {
+                    manager.startFreeformWorkout()
+                } label: {
+                    row("自由开练", "waveform.path.ecg", Color(red: 0.48, green: 0.62, blue: 0.84), "无模板自动识别")
+                }
+                .disabled(!manager.phoneWritesAllowed)
             }
             Section {
                 if let last = manager.lastWorkout {
@@ -472,6 +484,8 @@ struct WatchSessionView: View {
         } else if let exercise = manager.currentExercise, manager.plan?.detailsPending != true {
             strengthPrimary(exercise)
                 .id(exercise.nextSetID ?? exercise.id)
+        } else if manager.isFreeformMode || (manager.plan?.sessionActive == true && exercises.isEmpty) {
+            freeformPrimary
         } else {
             VStack(spacing: 10) {
                 Spacer(minLength: 0)
@@ -794,16 +808,32 @@ struct WatchSessionView: View {
         let queued = manager.queuedConfirmationCount > 0 ? "，另有 \(manager.queuedConfirmationCount) 组" : ""
         let brandBlue = Color(red: 0.48, green: 0.62, blue: 0.84)
         return VStack(alignment: .leading, spacing: 6) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.exercise.name)
-                    .font(.system(size: 16, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text(baseSubtitle + effortTag + queued)
-                    .font(.caption2)
-                    .foregroundStyle(item.isNearFailure ? Color.orange : brandBlue)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+            HStack(alignment: .top, spacing: 4) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.exercise.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text(baseSubtitle + effortTag + queued)
+                        .font(.caption2)
+                        .foregroundStyle(item.isNearFailure ? Color.orange : brandBlue)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Spacer(minLength: 2)
+                if item.isFreeform {
+                    Button {
+                        showingFreeformPicker = true
+                    } label: {
+                        Text("换动作")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(brandBlue.opacity(0.35), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             doseCells(item.exercise, weight: item.weight, reps: item.reps, needsWeight: needsWeight)
             Spacer(minLength: 0)
@@ -825,6 +855,186 @@ struct WatchSessionView: View {
         }
         .id(item.id)
         .onAppear { resetCrownField() }
+        .sheet(isPresented: $showingFreeformPicker) {
+            freeformCandidateSheet(item)
+        }
+    }
+
+    // MARK: BOJI Q2.0 空白模板自由开练主页 + Top-3 换动作页 + 开发者采集 HUD
+
+    private var freeformPrimary: some View {
+        let brandBlue = Color(red: 0.48, green: 0.62, blue: 0.84)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 4) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("自由开练")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text(manager.liveDetectedReps > 0 ? "正在识别 \(manager.liveDetectedReps) 次" : "BOJI Q 自动识别中")
+                        .font(.caption2)
+                        .foregroundStyle(brandBlue)
+                }
+                Spacer(minLength: 2)
+                if manager.heartRateBPM > 0 { heartBadge }
+                detectToggle
+            }
+            Spacer(minLength: 0)
+            VStack(spacing: 4) {
+                Text(clock(manager.elapsedSeconds))
+                    .font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(brandBlue)
+                Text("直接开始任意力量动作，停稳后自动弹出动作与次数")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func freeformCandidateSheet(_ item: WatchWorkoutManager.PendingSetConfirmation) -> some View {
+        NavigationStack {
+            List {
+                if !item.freeformCandidates.isEmpty {
+                    Section("识别推荐") {
+                        ForEach(item.freeformCandidates) { cand in
+                            Button {
+                                manager.selectPendingFreeformCandidate(cand)
+                                showingFreeformPicker = false
+                            } label: {
+                                HStack {
+                                    Text(cand.exerciseName).font(.footnote.weight(.semibold))
+                                    Spacer()
+                                    Text("\(Int((cand.confidence * 100).rounded()))%")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                Section("全部核心动作") {
+                    ForEach(BojiQ2Taxonomy.positiveClasses) { cls in
+                        Button {
+                            manager.selectPendingFreeformCandidate(
+                                BojiQ2Candidate(canonicalClass: cls, exerciseName: cls.defaultExerciseName, confidence: 1.0)
+                            )
+                            showingFreeformPicker = false
+                        } label: {
+                            HStack {
+                                Text(cls.defaultExerciseName).font(.footnote)
+                                Spacer()
+                                Text(cls.muscleGroup).font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("选择动作")
+        }
+    }
+
+    private var collectorOverlayView: some View {
+        let brandBlue = Color(red: 0.48, green: 0.62, blue: 0.84)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("BOJI Q2 采录")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(brandBlue)
+                    Spacer()
+                    Text("\(collector.capturedSetsCount)组 / \(collector.capturedNegClipsCount)负")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                if collector.countdownSeconds > 0 {
+                    Text("\(collector.countdownSeconds)")
+                        .font(.system(size: 46, weight: .bold, design: .rounded))
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                } else if collector.mode == .continuousSet {
+                    Text(collector.activeExerciseName)
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text("采组中 \(clock(collector.elapsedSeconds))")
+                        .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.green)
+                    HStack(spacing: 8) {
+                        Button { collectorFinishReps = max(1, collectorFinishReps - 1) } label: { Image(systemName: "minus") }
+                            .buttonStyle(.bordered)
+                        Text("\(collectorFinishReps) 次")
+                            .font(.headline.monospacedDigit())
+                            .frame(maxWidth: .infinity)
+                        Button { collectorFinishReps = min(50, collectorFinishReps + 1) } label: { Image(systemName: "plus") }
+                            .buttonStyle(.bordered)
+                    }
+                    Button {
+                        collector.markSetEnd(trueReps: collectorFinishReps, weightKg: collector.activeWeightKg)
+                    } label: {
+                        Label("结束并保存本组", systemImage: "checkmark.circle.fill")
+                    }
+                    .buttonStyle(WatchFilledButtonStyle(tint: .green))
+                } else if collector.mode == .negativeBurst {
+                    Text(collector.activeExerciseName)
+                        .font(.headline)
+                    Text("负样本连录 \(clock(collector.elapsedSeconds))")
+                        .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.orange)
+                    Button { collector.stopCollector() } label: {
+                        Label("结束负样本采集", systemImage: "stop.fill")
+                    }
+                    .buttonStyle(WatchFilledButtonStyle(tint: .red))
+                } else {
+                    Text("组间自动切负样本中 \(clock(collector.elapsedSeconds))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        showingCollectorClassPicker = true
+                    } label: {
+                        Label(collector.activeExerciseName, systemImage: "list.bullet")
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(WatchFilledButtonStyle(tint: brandBlue, prominent: false))
+                    Button {
+                        collector.markSetStart(canonicalClass: collector.activeClass, exerciseName: collector.activeExerciseName, weightKg: collector.activeWeightKg)
+                    } label: {
+                        Label("开始采下一组", systemImage: "record.circle")
+                    }
+                    .buttonStyle(WatchFilledButtonStyle(tint: .green))
+                    Button { collector.stopCollector() } label: {
+                        Label("结束采录", systemImage: "xmark")
+                    }
+                    .buttonStyle(WatchFilledButtonStyle(tint: .red, prominent: false))
+                }
+                if let banner = collector.statusBanner {
+                    Text(banner)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .sheet(isPresented: $showingCollectorClassPicker) {
+            NavigationStack {
+                List {
+                    ForEach(BojiQ2Taxonomy.positiveClasses) { cls in
+                        Button {
+                            collector.markSetStart(canonicalClass: cls, exerciseName: cls.defaultExerciseName)
+                            showingCollectorClassPicker = false
+                        } label: {
+                            HStack {
+                                Text(cls.defaultExerciseName).font(.footnote)
+                                Spacer()
+                                Text(cls.muscleGroup).font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("选择采集动作")
+            }
+        }
     }
 
     // MARK: 组间休息

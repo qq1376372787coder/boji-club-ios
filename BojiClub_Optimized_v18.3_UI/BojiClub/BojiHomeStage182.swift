@@ -1256,7 +1256,7 @@ enum BojiHomeGeometryCache {
     /// BUILD191 #11：加了 titleTop（首页标题上沿），舞台高度第一帧就按真实位置算。
     enum Key: String { case headerBottom, dockTop, titleTop }
 
-    private static func storageKey(_ key: Key) -> String { "home.geometry.188.\(key.rawValue)" }
+    private static func storageKey(_ key: Key) -> String { "home.geometry.220.\(key.rawValue)" }
 
     static func value(_ key: Key) -> CGFloat {
         let stored = UserDefaults.standard.double(forKey: storageKey(key))

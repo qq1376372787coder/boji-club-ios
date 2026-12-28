@@ -8,9 +8,13 @@ struct BojiAppleWatchPage196: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var account: AccountService
     @ObservedObject private var quality = BojiSenseQualityCenter.shared
+    @ObservedObject private var q2Manager = BojiQ2ModelManager.shared
+    @AppStorage("boji.q2.collector.unlocked") private var q2CollectorUnlocked = false
 
     @State private var showWatchInstallGuide = false
     @State private var showHealthConnectGuide = false
+    @State private var versionTapCount = 0
+    @State private var lastVersionTapAt = Date.distantPast
 
     private var watchReady: Bool { BojiSenseStatusKit.watchUsable(watchSync) }
     private var needsWatchInstall: Bool { !watchSync.isPaired || !watchSync.isWatchAppInstalled }
@@ -23,7 +27,7 @@ struct BojiAppleWatchPage196: View {
         false
         #endif
     }
-    private var hasRowsAfterConsent: Bool { quality.uploadConsent || showDebugRow }
+    private var hasRowsAfterConsent: Bool { quality.uploadConsent || showDebugRow || q2CollectorUnlocked }
     private var hasUploadNote: Bool { quality.lastUploadNote != nil }
 
     private var q1Templates: [BojiQ1PersonalTemplate] {
@@ -157,6 +161,7 @@ struct BojiAppleWatchPage196: View {
                     .font(.footnote)
                     .foregroundStyle(BojiColor.textSecondary)
                     .textCase(nil)
+                    .onTapGesture { handleVersionSecretTap() }
             } footer: {
                 Text("动作识别在手表与手机本地完成，每次确认组数都会逐步记住你的节奏。")
                     .font(.footnote)
@@ -226,6 +231,21 @@ struct BojiAppleWatchPage196: View {
                     }
                 }
 
+                if q2CollectorUnlocked {
+                    ClubSettingsLink(
+                        symbol: "record.circle",
+                        title: "BOJI Q2.0 采集工作室",
+                        subtitle: "无损 50Hz 真机采集与 OTA 模型"
+                    ) {
+                        Text("\(q2Manager.totalPositiveSets) 组")
+                            .font(.system(size: ListMetrics.trailingFontSize).monospacedDigit())
+                            .foregroundStyle(BojiColor.timerAccent)
+                    } destination: {
+                        BojiQ2CollectorStudioView()
+                    }
+                    .modifier(ConditionalSettingsRowDivider(shows: showDebugRow))
+                }
+
                 #if DEBUG || BOJI_TESTFLIGHT
                 ClubSettingsLink(symbol: "waveform.path", title: "动作原始数据（开发）") {
                     BojiSenseFlywheelDataView()
@@ -233,9 +253,15 @@ struct BojiAppleWatchPage196: View {
                 .listRowSeparator(.hidden)
                 #endif
             } footer: {
-                Text("开启「帮助改进手表识别」后，仅上传你确认过的匿名动作计数，用于优化 \(BojiQ1ModelIdentity.shortTitle) 模型，随时可关闭。")
-                    .font(.footnote)
-                    .foregroundStyle(BojiColor.textTertiary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("开启「帮助改进手表识别」后，仅上传你确认过的匿名动作计数，用于优化 \(BojiQ1ModelIdentity.shortTitle) 模型，随时可关闭。")
+                        .font(.footnote)
+                        .foregroundStyle(BojiColor.textTertiary)
+                    Text("识别引擎版本：\(BojiQ1ModelIdentity.shortTitle)（\(q2Manager.installedModelVersion)）")
+                        .font(.caption2)
+                        .foregroundStyle(BojiColor.textTertiary.opacity(0.8))
+                        .onTapGesture { handleVersionSecretTap() }
+                }
             }
         }
         .clubSettingsListChrome()
@@ -249,7 +275,27 @@ struct BojiAppleWatchPage196: View {
             quality.bind(owner: store.editingAccountID)
             watchSync.syncPlan(from: store, on: Date())
         }
-        .task { await quality.refreshRulesIfNeeded(account: account) }
+        .task {
+            await quality.refreshRulesIfNeeded(account: account)
+            await q2Manager.refreshManifestAndSyncModel(account: account)
+        }
+    }
+
+    /// 连续点击版本号 5 次解锁隐藏的 BOJI Q2.0 真机采集工作室（普通用户不可见）。
+    private func handleVersionSecretTap() {
+        let now = Date()
+        if now.timeIntervalSince(lastVersionTapAt) > 2.5 {
+            versionTapCount = 1
+        } else {
+            versionTapCount += 1
+        }
+        lastVersionTapAt = now
+        if versionTapCount >= 5 {
+            versionTapCount = 0
+            q2CollectorUnlocked = true
+            BojiHaptics.success()
+            BojiToastCenter.shared.show("已解锁 BOJI Q2.0 采集工作室", detail: "请在下方进入真机采集与 OTA 管理")
+        }
     }
 
     private func watchToggleRow(symbol: String, title: String, subtitle: String? = nil, isOn: Binding<Bool>) -> some View {

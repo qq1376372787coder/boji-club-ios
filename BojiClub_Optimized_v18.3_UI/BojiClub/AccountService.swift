@@ -1060,6 +1060,28 @@ extension AccountService {
         guard user?.id != nil, !isPreviewAccount else { throw AccountError.unauthorized }
         return try await request(path: "/sense/samples", method: "POST", body: body)
     }
+
+    /// BOJI Q2.0：拉取云端 Core ML OTA 模型清单（支持动态扩容 `Q` 标动作与静默热更新模型）。
+    func fetchQ2ModelManifest() async -> BojiQ2ModelManifest? {
+        guard let url = URL(string: baseURL + "/sense/v2/model/manifest") else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue(BojiInstall131.identifier, forHTTPHeaderField: "X-Boji-Install")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        do {
+            let (data, response) = try await networkSession.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+            return try JSONDecoder().decode(BojiQ2ModelManifest.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    /// BOJI Q2.0：上传无损 50Hz 10 通道压缩动作样本至云端数据湖。
+    func uploadQ2Captures(_ records: [BojiQ2CaptureRecord]) async throws -> BojiQ2IngestResponse {
+        guard user?.id != nil, !isPreviewAccount else { throw AccountError.unauthorized }
+        return try await request(path: "/sense/v2/ingest", method: "POST", body: BojiQ2IngestBody(records: records))
+    }
 }
 
 actor Routes215 {

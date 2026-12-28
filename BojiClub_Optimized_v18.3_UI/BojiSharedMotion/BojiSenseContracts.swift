@@ -1075,6 +1075,8 @@ struct BojiWatchPlanPayload: Codable, Equatable, Sendable {
     /// BUILD199：iPhone 上被舍弃 / 删除的场次和舍弃时间。手表据此丢弃仍在进行的同一场（不写入健康），
     /// 并忽略舍弃之前生成的旧计划。可选：旧版手机不带这个键。
     var discardedSessions: [BojiWatchDiscardMark]? = nil
+    /// BOJI Q2.0：用户是否在 iPhone 端授权开启了「帮助改进手表识别」（无损 50Hz 样本回流开关）。
+    var flywheelUploadEnabled: Bool? = nil
 }
 
 /// BUILD199：一条「这场训练已被舍弃」的标记。at 之前开始的同一场训练都视为已舍弃；
@@ -1218,6 +1220,9 @@ struct BojiWatchSetEvent: Codable, Identifiable, Equatable, Sendable {
     var repConsistencyScore: Double? = nil
     var modelTag: String? = nil
     var usedPersonalTemplate: Bool? = nil
+    /// BOJI Q2.0：空白模板自由开练时手表识别并经用户确认的动作名称与标准原型 ID。
+    var freeformExerciseName: String? = nil
+    var freeformCanonicalClass: String? = nil
 }
 
 /// Phase 3：本地收集与 Create ML 训练飞轮的高置信度 50Hz IMU 样本包。

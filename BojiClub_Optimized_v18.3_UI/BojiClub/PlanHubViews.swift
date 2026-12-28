@@ -186,6 +186,8 @@ struct PlanWeekCard: View {
     var cycleTitle: String? = nil
     var cycleDetail: String? = nil
     var embedded: Bool = false
+    /// BUILD220：极简原生模式（直接轻盈铺在页面顶部，月份标题轻点展开整月，隐藏多余图例行）。
+    var minimalist: Bool = false
     /// 长按日历日期圆球时的快捷动作（由外层训练页按需注入）。
     var onQuickAdvanceToToday: ((Date) -> Void)? = nil
     var onQuickMoveDate: ((Date) -> Void)? = nil
@@ -217,7 +219,9 @@ struct PlanWeekCard: View {
             .clipped()
             .transition(.opacity)
 
-            calendarSummaryFooter(models)
+            if !minimalist {
+                calendarSummaryFooter(models)
+            }
         }
         .padding(embedded ? 0 : BojiSpace.cardInset)
         .modifier(OptionalPlanCardChrome(embedded: embedded))
@@ -262,16 +266,73 @@ struct PlanWeekCard: View {
     }
 
     @ViewBuilder private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) {
-                headerTitle.fixedSize()
-                Spacer(minLength: 0)
-                returnToday.fixedSize()
-                headerButtons.fixedSize()
+        if minimalist {
+            HStack(spacing: 8) {
+                Button {
+                    BojiHaptics.selection()
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.26)) {
+                        showingMonth.toggle()
+                        if showingMonth { displayedMonth = selectedDate } else { centerDate = selectedDate }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(monthTitle)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .rotationEffect(.degrees(showingMonth ? 180 : 0))
+                    }
+                    .frame(minHeight: 34)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.bojiTap)
+                .accessibilityLabel(showingMonth ? "收起月历" : "展开整月日历")
+                .accessibilityIdentifier("plan-calendar-toggle")
+
+                Spacer(minLength: 4)
+
+                if shouldOfferReturnToday {
+                    Button {
+                        BojiHaptics.selection()
+                        pageForward = selectedDate < Date()
+                        let today = Date()
+                        withAnimation(animation) {
+                            selectedDate = today
+                            centerDate = today
+                            displayedMonth = today
+                        }
+                    } label: {
+                        Text("今天")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(BojiColor.actionBlue)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(BojiColor.actionBlue.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.bojiTap)
+                    .accessibilityLabel("回到今天")
+                    .accessibilityIdentifier("plan-calendar-today")
+                }
+
+                HStack(spacing: 6) {
+                    circleButton("chevron.left") { page(by: -1) }
+                    circleButton("chevron.right") { page(by: 1) }
+                }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                headerTitle
-                HStack { returnToday; Spacer(minLength: 0); headerButtons }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    headerTitle.fixedSize()
+                    Spacer(minLength: 0)
+                    returnToday.fixedSize()
+                    headerButtons.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    headerTitle
+                    HStack { returnToday; Spacer(minLength: 0); headerButtons }
+                }
             }
         }
     }

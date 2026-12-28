@@ -731,6 +731,7 @@ struct BojiRecordsDashboard: View {
     @State private var showDietMealsDetail = false
     @State private var showDietJournalBook = false
     @State private var showWaterSheet218 = false
+    @State private var showAllHealthMetrics220 = false
     @State private var showBodyCircumferenceDetail = false
     // BUILD196 #1：体脂率 / 腰围各自独立的半屏快速录入入口；体重仍走 showQuickWeight。
     @State private var quickEntryMetric: BodyMetric?
@@ -769,12 +770,6 @@ struct BojiRecordsDashboard: View {
     @ObservedObject private var layoutStore = BojiRecordsLayoutStore.shared
     /// BUILD180：身体 Tab 新卡片（恢复度 / 睡眠 / 活动圆环 / 心肺适能 / 更多指标）共用的数据。
     @ObservedObject private var b180BodyStore = B180BodyInsightsStore.shared
-    @State private var showLayoutEditor = false
-    /// BUILD182 #9：卡片拖动排序进行中（由 B180ReorderableStack 上报）。
-    @State private var reorderingCards = false
-    @State private var showRecordsDragCoach = false
-    @State private var recordsCoachNudge = false
-    @State private var recordsDragCoachTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var dashboardReduceMotion
     /// BUILD182 #10：训练总览卡底部「组类型 / 场次」是否展开。
     @State private var overviewDetailsExpanded = false
@@ -1020,8 +1015,6 @@ struct BojiRecordsDashboard: View {
                     .scrollTargetBehavior(.paging)
                     .scrollPosition(id: $pagedSlot)
                     .scrollIndicators(.hidden)
-                    // 卡片拖动排序进行中不能翻页。
-                    .scrollDisabled(reorderingCards)
                     .modifier(BojiRecordsPageProgressReader(progress: pagerProgress, loopCount: Self.categories.count))
                     .modifier(BojiLoopSettleReader { idle in
                         pagerBox.idle = idle
@@ -1035,7 +1028,7 @@ struct BojiRecordsDashboard: View {
                 } else {
                     TabView(selection: Binding(
                         get: { pagedSlot ?? .real(pagedCategory ?? category) },
-                        set: { if !reorderingCards { pagedSlot = $0 } }
+                        set: { pagedSlot = $0 }
                     )) {
                         ForEach(BojiLoopPaging.slots(Self.categories), id: \.self) { slot in
                             dashboardPage(slot.page, slot: slot)
@@ -1044,31 +1037,6 @@ struct BojiRecordsDashboard: View {
                                 .tag(slot)
                         }
                     }.tabViewStyle(.page(indexDisplayMode: .never))
-                }
-            }
-            .onPreferenceChange(B180ReorderingKey.self) { value in
-                if value != reorderingCards { reorderingCards = value }
-                if value {
-                    BojiCoachRules.complete(.recordsDrag, owner: store.editingAccountID)
-                    if showRecordsDragCoach {
-                        recordsDragCoachTask?.cancel()
-                        withAnimation(.easeOut(duration: 0.22)) { showRecordsDragCoach = false }
-                    }
-                }
-            }
-            .scaleEffect(recordsCoachNudge && !dashboardReduceMotion ? 1.012 : 1.0)
-            .offset(y: recordsCoachNudge && !dashboardReduceMotion ? -5 : 0)
-            .animation(.spring(response: 0.42, dampingFraction: 0.66), value: recordsCoachNudge)
-            .overlay {
-                if showRecordsDragCoach {
-                    BojiCoachMarkView(step: .recordsDrag)
-                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                        .background {
-                            BojiAnyTapObserver {
-                                recordsDragCoachTask?.cancel()
-                                withAnimation(.easeOut(duration: 0.25)) { showRecordsDragCoach = false }
-                            }
-                        }
                 }
             }
             .overlay { recordsPanelScrim }
@@ -1108,7 +1076,6 @@ struct BojiRecordsDashboard: View {
             if pagedCategory == nil { pagedCategory = category }
             if pagedSlot == nil { pagedSlot = .real(category) }
             if warmSlot == nil { warmSlot = .real(category) }
-            scheduleRecordsDragCoachIfNeeded()
             if pageRevealTick[category] == nil {
                 pageRevealTick[category] = BojiRecordsRevealSession.shared.hasRevealedPage(category) ? -1 : 1
                 BojiRecordsRevealSession.shared.markPageRevealed(category)
@@ -1263,6 +1230,11 @@ struct BojiRecordsDashboard: View {
         }
         .navigationDestination(isPresented: $showHealthConnections) {
             HealthConnectionsView(date: selectedDate, embeddedInNavigation: true)
+                .clubPushDestination132()
+                .toolbar(.hidden, for: .tabBar)
+        }
+        .navigationDestination(isPresented: $showAllHealthMetrics220) {
+            BojiAllHealthMetricsPage220(date: selectedDate)
                 .clubPushDestination132()
                 .toolbar(.hidden, for: .tabBar)
         }
@@ -1434,10 +1406,6 @@ struct BojiRecordsDashboard: View {
             ClubMonthCalendarSheet(selectedDate: $selectedDate)
                 .presentationDetents([.fraction(0.66), .large])
                 .presentationDragIndicator(.visible)
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showLayoutEditor) {
-            BojiRecordsLayoutEditorSheet(category: category, layoutStore: layoutStore)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             today218 = ClubDates.key(Date())
@@ -1546,32 +1514,11 @@ struct BojiRecordsDashboard: View {
                     switch item {
                     case "训练":
                         trainingDashboard
-                        // BUILD216：Apple 健康里其他 App / 手表自带「体能训练」记的运动，支持一键或自动计入当日运动。
-                        if timeScope == .day {
-                            BojiExternalWorkoutRows(date: selectedDate, asCard: true)
-                        }
                     case "饮食":
                         dietDashboard
                     default:
                         bodyDashboard
                     }
-
-                    // 「显示 / 隐藏卡片」在页面底部；排序直接长按卡片拖动。
-                    Button {
-                        BojiHaptics.tick()
-                        showLayoutEditor = true
-                    } label: {
-                        Label("整理卡片", systemImage: "slider.horizontal.3")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(BojiColor.textSecondary)
-                            .padding(.horizontal, 14)
-                            .frame(height: 34)
-                            .background(BojiColor.subtleSurface, in: Capsule())
-                    }
-                    .buttonStyle(.bojiTap)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 4)
-                    .accessibilityLabel("显示或隐藏卡片")
                 }
                 .bojiDuoReadableWidth(820)
                 .padding(.horizontal, 16)
@@ -1581,8 +1528,6 @@ struct BojiRecordsDashboard: View {
                 guard pagerBox.idle else { return }
                 if down != mealCapsuleCompact195 { withAnimation(.snappy) { mealCapsuleCompact195 = down } }
             })
-            // 拖动排序进行中锁住这一页的竖向滚动（按住之前完全不影响滚动）。
-            .scrollDisabled(reorderingCards)
             // BUILD184 #1 + v19：真页不绑 ScrollPosition（彻底消除切页下拉震动），仅替身页同步位置。
             .modifier(BojiLoopVerticalSync(
                 offset: Binding(get: { pagerBox.verticalOffsets[item] ?? 0 }, set: { pagerBox.verticalOffsets[item] = $0 }),
@@ -1592,9 +1537,7 @@ struct BojiRecordsDashboard: View {
             .bojiOnChange(of: recordsTopResetToken) { _, _ in
                 proxy.scrollTo("records-top-\(item)", anchor: .top)
             }
-            // 卡片拖到屏幕上下边缘时，排序容器用它自动滚动。
             .environment(\.b180ScrollProxy, proxy)
-            .environment(\.b180OrganizeCards, { showLayoutEditor = true })
             .environment(\.bojiPageRevealToken, slot.isGhost ? -1 : (pageRevealTick[item] ?? (BojiRecordsRevealSession.shared.hasRevealedPage(item) ? -1 : 0)))
         }
     }
@@ -1903,110 +1846,99 @@ struct BojiRecordsDashboard: View {
                     if let marker = recordsSelectionMarker, ClubDates.calendar.isDate(marker, inSameDayAs: date) { return }
                     recordsSelectionMarker = date
                 }
-
-                // 底部当日摘要状态行
-                HStack(spacing: 10) {
-                    HStack(spacing: 4) {
-                        Circle().fill(BojiColor.emerald).frame(width: 6, height: 6)
-                        Text(trainedSets > 0 ? "训练 \(trainedSets) 组" : "未训练")
-                    }
-                    Text(" ")
-                    HStack(spacing: 4) {
-                        Circle().fill(Color.orange).frame(width: 6, height: 6)
-                        Text(mealKcal > 0 ? "饮食 \(mealKcal) kcal" : "未记饮食")
-                    }
-                    Spacer()
-                    Button {
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                            isCalendarExpanded = false
-                        }
-                    } label: {
-                        Text("收起日历")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(BojiColor.textSecondary)
-                    }
-                    .buttonStyle(.bojiTap)
-                }
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(BojiColor.textSecondary)
-                .padding(.horizontal, 4)
             }
         }
     }
 
-    // MARK: - 1. 训练看板
-
-    /// 首次进入记录页（训练/饮食/身体任一页）时，复用首页同源引导手势提示「长按卡片，自由拖动排序」。
-    private func scheduleRecordsDragCoachIfNeeded() {
-        let owner = store.editingAccountID
-        guard owner != nil,
-              !UIAccessibility.isVoiceOverRunning,
-              !BojiCoachRules.done(.recordsDrag, owner: owner),
-              BojiCoachRules.recordsSessions(owner: owner) < 2,
-              !showRecordsDragCoach else { return }
-        recordsDragCoachTask?.cancel()
-        recordsDragCoachTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(900))
-            guard !Task.isCancelled, BojiCoachRules.nothingPresented, !reorderingCards else { return }
-            BojiCoachRules.noteRecordsSession(owner: owner)
-            withAnimation(.easeOut(duration: 0.3)) { showRecordsDragCoach = true }
-            if !dashboardReduceMotion {
-                try? await Task.sleep(for: .milliseconds(450))
-                if !Task.isCancelled && showRecordsDragCoach {
-                    recordsCoachNudge = true
-                    try? await Task.sleep(for: .milliseconds(380))
-                    recordsCoachNudge = false
-                }
-            }
-            try? await Task.sleep(for: .milliseconds(5200))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.35)) { showRecordsDragCoach = false }
-            if BojiCoachRules.recordsSessions(owner: owner) >= 2 {
-                BojiCoachRules.complete(.recordsDrag, owner: owner)
-            }
-        }
-    }
+    // MARK: - 1. 训练看板（BUILD220：聚焦为 3 张黄金卡）
 
     @ViewBuilder
     private var trainingDashboard: some View {
         let range = activeRange
         let summary = cachedTrainingSummary ?? BojiTrainingPeriodSummary.compute(state: store.state, range: range)
-        let allVisible = layoutStore.visibleOrder(for: .training)
-        let effortItems: [BojiWorkoutRecordItem219] = {
-            guard allVisible.contains("train_effort219") else { return [] }
-            let effortRange = timeScope == .day
-                ? BojiTimeScope.week.resolve(anchor: selectedDate, customStart: customStartDate, customEnd: customEndDate)
-                : range
-            return BojiWorkoutRecordCollector219.collect(store: store, keys: effortRange.keys)
-        }()
-        let heatmapHasData = allVisible.contains("train_heatmap219")
-            && BojiTrainingHeatmap14WCard219.hasAnySession(store: store, anchorDate: selectedDate)
-        // v18 + BUILD219：近 28 天无训练且「肌群分布」开启时，将其折叠为「练过之后解锁」卡，
-        // 仅当对应时间窗口也完全无数据时才一同折叠耗能分布与 14 周热力图，
-        // 避免停练超过 4 周但 14 周内有记录的用户丢失热力图，也避免周一开练前「本周耗能分布」消失无法查看与拖拽。
-        let collapsedSet: Set<String> = {
-            guard trainingInsightsCollapsed, allVisible.contains("train_muscles") else { return [] }
-            var ids: Set<String> = ["train_exercises", "train_load"]
-            if effortItems.isEmpty { ids.insert("train_effort219") }
-            if !heatmapHasData { ids.insert("train_heatmap219") }
-            return ids
-        }()
-        let visible = allVisible.filter { !collapsedSet.contains($0) }
-        if allVisible.isEmpty {
-            hiddenAllCardsPlaceholder(section: .training)
-        } else {
-            B183ReorderableBento(ids: visible, spacing: 10, span: { _ in 2 }, onCommit: { order in
-                // setVisibleOrder 原位保留未参与本次排序（隐藏或折叠）的卡片位置，绝不篡改用户已拖好的顺序。
-                layoutStore.setVisibleOrder(order, in: .training)
-            }) { cardID in
-                customizableCard(id: cardID, section: .training) {
-                    trainingCard(for: cardID, range: range, summary: summary, effortItems: effortItems)
-                }
+        let heatmapHasData = BojiTrainingHeatmap14WCard219.hasAnySession(store: store, anchorDate: selectedDate)
+        VStack(alignment: .leading, spacing: 12) {
+            // 黄金卡 1：训练总览与当日记录（含趋势、力量场次、跑步与外部健康运动，点击「明细」看耗能分布与全量报表）
+            b180OverviewTrendCard(range: range, summary: summary)
+
+            // 黄金卡 2：肌群分布与 14 周坚持热力（整合高审美图形视图）
+            trainingMuscleAndHeatmapCard(range: range, summary: summary, heatmapHasData: heatmapHasData)
+
+            // 黄金卡 3：动作进步（PR 与重量趋势）
+            if !trainingInsightsCollapsed {
+                trainingExercisesCard(range: range, summary: summary)
             }
         }
-        // BUILD180 #5：日视图的场次记录已并入「训练总览与趋势」卡底部；只有那张卡被隐藏时才单独显示。
-        if timeScope == .day, dayLog.hasConfirmedTraining, !visible.contains("train_overview") {
-            todaySessionList
+    }
+
+    @ViewBuilder
+    private func trainingMuscleAndHeatmapCard(
+        range: BojiTimeScope.DateRange,
+        summary: BojiTrainingPeriodSummary,
+        heatmapHasData: Bool
+    ) -> some View {
+        let muscleSummary = resolvedMusclesSummary
+        if trainingInsightsCollapsed && !heatmapHasData {
+            trainingInsightsLockedCard
+        } else {
+            BojiCard {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !muscleSummary.muscles.isEmpty {
+                        BojiRecordCardHeader(
+                            title: "肌群与坚持热力",
+                            symbol: "figure.strengthtraining.traditional",
+                            tint: chartAccent
+                        ) {
+                            Button {
+                                BojiHaptics.tick()
+                                showTrainingMuscleDetail = true
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text("肌群明细")
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(BojiColor.textSecondary)
+                            }
+                            .buttonStyle(.bojiTap)
+                        }
+
+                        Button {
+                            BojiHaptics.tick()
+                            showTrainingMuscleDetail = true
+                        } label: {
+                            VStack(alignment: .leading, spacing: 12) {
+                                B180MuscleHeatMap(
+                                    sets: Dictionary(muscleSummary.muscles.map { ($0.muscle, $0.sets) }, uniquingKeysWith: +),
+                                    tint: chartAccent,
+                                    showsBack: true
+                                )
+                                .frame(maxHeight: 168)
+
+                                let maxSets = muscleSummary.muscles.map(\.sets).max() ?? 1
+                                let totalSets = max(1, muscleSummary.muscles.reduce(0) { $0 + $1.sets })
+                                VStack(spacing: 8) {
+                                    ForEach(Array(muscleSummary.muscles.prefix(3).enumerated()), id: \.element.id) { idx, item in
+                                        muscleRow(item, maxSets: maxSets, totalSets: totalSets, delay: Double(idx) * 0.05)
+                                    }
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看肌群分布明细")
+
+                        Divider().overlay(BojiColor.divider)
+                    }
+
+                    BojiTrainingHeatmap14WCard219(store: store, anchorDate: selectedDate, embedded: true) {
+                        trainingDetailFocus = .overview
+                        trainingDetailInitialTab = 2
+                        showTrainingVolumeDetail = true
+                    }
+                }
+            }
         }
     }
 
@@ -2280,7 +2212,51 @@ struct BojiRecordsDashboard: View {
                         )
                     }
                 }
+
+                // BUILD220：有跑步记录或 Apple 健康外部运动时，轻盈归并在总览卡底部，不单开空卡。
+                compactRunningStrip(range: range)
+
+                if timeScope == .day {
+                    BojiExternalWorkoutRows(date: selectedDate, asCard: false)
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func compactRunningStrip(range: BojiTimeScope.DateRange) -> some View {
+        let rangeRuns = runTrackStore.records(in: Set(range.keys))
+        if let latestRun = rangeRuns.first {
+            Divider().overlay(BojiColor.divider)
+            Button {
+                BojiHaptics.tick()
+                selectedRunRecord = latestRun
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "figure.run")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(BojiColor.emerald)
+                        .frame(width: 28, height: 28)
+                        .background(BojiColor.emerald.opacity(0.14), in: Circle())
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(rangeRuns.count > 1 ? "跑步 \(rangeRuns.count) 次" : latestRun.mode.badge)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Text("配速 \(BojiRunMath.paceLabel(secondsPerKM: latestRun.avgPaceSeconds))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(BojiColor.textSecondary)
+                    }
+                    Spacer()
+                    Text(latestRun.distanceKM.formatted(.number.precision(.fractionLength(2))) + " km")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(BojiColor.textPrimary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(BojiColor.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.bojiTap)
         }
     }
 
@@ -2927,70 +2903,63 @@ struct BojiRecordsDashboard: View {
         let range = activeRange
         let dietSummary = cachedDietSummary ?? BojiDietPeriodSummary.compute(state: store.state, range: range)
 
-        // BUILD195 #8：记一餐的入口挪到屏幕底部的胶囊（见 body 的 overlay），顶部这一条不再出现。
-        if !BojiRedesign194.enabled { dietQuickRecordBar }
+        VStack(alignment: .leading, spacing: 12) {
+            if !BojiRedesign194.enabled { dietQuickRecordBar }
 
-        if !pendingBatches.isEmpty {
-            BojiGlassCard {
-                Text("识别完成，待确认保存").font(.subheadline.weight(.semibold))
-                ForEach(pendingBatches) { job in
-                    Button { pendingBatch = job } label: {
-                        HStack {
-                            Image(systemName: "sparkles")
-                            Text(pendingBatchTitle(job)).font(.subheadline)
-                            Spacer()
-                            Text("核对").font(.caption.weight(.semibold))
-                            Image(systemName: "chevron.right").font(.caption)
+            if !pendingBatches.isEmpty {
+                BojiGlassCard {
+                    Text("识别完成，待确认保存").font(.subheadline.weight(.semibold))
+                    ForEach(pendingBatches) { job in
+                        Button { pendingBatch = job } label: {
+                            HStack {
+                                Image(systemName: "sparkles")
+                                Text(pendingBatchTitle(job)).font(.subheadline)
+                                Spacer()
+                                Text("核对").font(.caption.weight(.semibold))
+                                Image(systemName: "chevron.right").font(.caption)
+                            }
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .padding(10)
+                            .background(BojiColor.inputSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
-                        .foregroundStyle(BojiColor.textPrimary)
-                        .padding(10)
-                        .background(BojiColor.inputSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .buttonStyle(.bojiTap)
                     }
-                    .buttonStyle(.bojiTap)
                 }
             }
-        }
 
-        let allDietVisible = layoutStore.visibleOrder(for: .diet)
-        // v18：日视图里「营养素」和「热量」两张卡合成一张「今日营养」：显示在两者中靠前的那个位置，另一张暂不排进来；
-        // 拖动排序后把它接回合并卡的后面，用户保存的顺序和显隐都不变。
-        let mergedDietPair = dietMergeActive && allDietVisible.contains("diet_plate") && allDietVisible.contains("diet_calories")
-        let dietLead = allDietVisible.first { $0 == "diet_plate" || $0 == "diet_calories" }
-        let dietTrail: String? = mergedDietPair ? (dietLead == "diet_plate" ? "diet_calories" : "diet_plate") : nil
-        // BUILD219：日视图里「今日饮水」和「饮食计划」是两张独立半宽卡，可自由拖拽上下挪动；
-        // 周 / 月视图下如两者均可见，则聚合为一张整宽趋势卡避免重复。
-        let mergedRhythmTrend = timeScope != .day && allDietVisible.contains("diet_water218") && allDietVisible.contains("diet_plan218")
-        let rhythmLead = allDietVisible.first { $0 == "diet_water218" || $0 == "diet_plan218" }
-        let rhythmTrail: String? = mergedRhythmTrend ? (rhythmLead == "diet_water218" ? "diet_plan218" : "diet_water218") : nil
-        let visible = allDietVisible.filter { $0 != dietTrail && $0 != rhythmTrail }
-        if visible.isEmpty {
-            hiddenAllCardsPlaceholder(section: .diet)
-        } else {
-            B183ReorderableBento(ids: visible, spacing: 10,
-                                 // BUILD191 #3 + BUILD219：热量整行，三大营养素三分之一，今日饮水/饮食计划日视图独立半宽（周月聚合整宽）。
-                                 span: { id in
-                                     if timeScope != .day && BojiRecordsLayoutStore.dietHalfTileIDs.contains(id) {
-                                         return B183BentoLayout.full
-                                     }
-                                     return BojiRecordsLayoutStore.dietSpan(id)
-                                 },
-                                 onCommit: { order in
-                                     var restored = order
-                                     if let dietTrail, let lead = dietLead, let at = restored.firstIndex(of: lead) {
-                                         restored.insert(dietTrail, at: at + 1)
-                                     }
-                                     if let rhythmTrail, let lead = rhythmLead, let at = restored.firstIndex(of: lead) {
-                                         restored.insert(rhythmTrail, at: at + 1)
-                                     }
-                                     layoutStore.setVisibleOrder(restored, in: .diet)
-                                 }) { cardID in
-                customizableCard(id: cardID, section: .diet) {
-                    dietCard(for: cardID, dietSummary: dietSummary)
+            // 黄金卡 1：今日热量与三大营养素（单卡合一，周 / 月视图同样保持单卡无套娃边框）
+            if dietMergeActive {
+                dietMergedNutritionCard(dietSummary: dietSummary)
+            } else {
+                dietPeriodUnifiedNutritionCard(dietSummary: dietSummary)
+            }
+
+            // 黄金卡 2：今日饮水（开启饮食计划时双半宽并排，未开启时整宽极简补水条不占空卡）
+            if let owner = store.editingAccountID {
+                let schedule = cachedDietSchedule ?? DietSchedule218(store.state.days)
+                if timeScope == .day {
+                    let plan = schedule.plan(selectedDate)
+                    let hasDietPlan = schedule.slot(selectedDate) != nil || plan.paused
+                    if hasDietPlan {
+                        HStack(spacing: 10) {
+                            DietWaterCard218(date: selectedDate, owner: owner, schedule: schedule)
+                                .id("water-\(owner)-\(ClubDates.key(selectedDate))")
+                            DietPlanCard218(date: selectedDate, owner: owner, schedule: schedule)
+                                .id("plan-\(owner)-\(ClubDates.key(selectedDate))")
+                        }
+                    } else {
+                        BojiCompactWaterCard220(date: selectedDate, owner: owner, schedule: schedule)
+                            .id("water-compact-\(owner)-\(ClubDates.key(selectedDate))")
+                    }
+                } else {
+                    DietTrendCard218(date: selectedDate, owner: owner, range: range, schedule: schedule)
+                        .id("trend-\(owner)-\(ClubDates.key(selectedDate))-\(timeScope.rawValue)")
                 }
             }
-        }
 
-        // BUILD178f #5：「添加记录」原来在饮食页最底部，记得多时要翻很久；已移到饮食页最上方（dietQuickRecordBar）。
+            // 黄金卡 3：今日餐食时间轴（时间轴 / 手账切换 + 手账本）
+            dietCard(for: "diet_timeline", dietSummary: dietSummary)
+        }
     }
 
     /// BUILD178f #5：饮食页顶部的记录入口：拍照 / 语音 两个主按钮，进页面就能点。
@@ -3018,6 +2987,70 @@ struct BojiRecordsDashboard: View {
                 .fill(BojiColor.listDivider)
                 .frame(height: ListMetrics.hairline)
                 .padding(.horizontal, 18)
+            dietPlateCard(dietSummary: dietSummary, embedded: true)
+        }
+        .bojiDS3Card()
+        .clipShape(RoundedRectangle(cornerRadius: BojiDS3.Radius.card, style: .continuous))
+    }
+
+    /// 周 / 月 / 自定义周期统一营养卡：上方日均热量条（无多余嵌套卡片框）+ 下方三大营养素盘。
+    private func dietPeriodUnifiedNutritionCard(dietSummary: BojiDietPeriodSummary) -> some View {
+        let actual = Int(Double(dietSummary.avgCalories).rounded())
+        let goal = max(1, Int(target.targetCaloriesMid.rounded()))
+        let ratio = min(1.0, max(0.0, Double(actual) / Double(goal)))
+        let energy = target.energyStatus(intake: Double(actual), dayIsOver: true)
+
+        return VStack(spacing: 0) {
+            Button {
+                BojiHaptics.selection()
+                activeNutrientDetail = .calories
+            } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    BojiRecordCardHeader(
+                        title: "日均热量",
+                        symbol: "flame.fill",
+                        tint: Color.orange,
+                        subtitle: activeRange.label
+                    ) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(BojiColor.textTertiary)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(actual > 0 ? actual.formatted(.number.grouping(.automatic)) : "0")
+                            .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(actual <= 0 ? BojiColor.zeroValueInk : BojiColor.textPrimary)
+                        Text("/ \(goal.formatted(.number.grouping(.automatic))) kcal")
+                            .font(.subheadline.weight(.medium).monospacedDigit())
+                            .foregroundStyle(BojiColor.textSecondary)
+                        Spacer()
+                        Text(energy.line)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(energy.tone == .warn ? Color.orange : (energy.tone == .good ? BojiColor.emerald : BojiColor.textSecondary))
+                            .lineLimit(1)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(BojiColor.inputSurface)
+                            if ratio > 0 {
+                                Capsule()
+                                    .fill(Color.orange)
+                                    .frame(width: max(8, geo.size.width * CGFloat(ratio)))
+                            }
+                        }
+                    }
+                    .frame(height: 6)
+                }
+                .padding(18)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Rectangle()
+                .fill(BojiColor.listDivider)
+                .frame(height: ListMetrics.hairline)
+                .padding(.horizontal, 18)
+
             dietPlateCard(dietSummary: dietSummary, embedded: true)
         }
         .bojiDS3Card()
@@ -3907,79 +3940,40 @@ struct BojiRecordsDashboard: View {
         }
     }
 
-    // MARK: - 3. 身体与 Apple 健康全面亮点看板
+    // MARK: - 3. 身体看板（BUILD220：从 11+ 张大幅聚焦为 3 张黄金卡，全部 12+ 项健康细项收拢至二级页）
 
     @ViewBuilder
     private var bodyDashboard: some View {
         let range = activeRange
         let bodySummary = cachedBodySummary ?? BojiBodyPeriodSummary.compute(state: store.state, healthDays: health.days, range: range)
         let currentDayIntake = timeScope == .day ? Int(dayLog.calories.rounded()) : (cachedDietSummary?.avgCalories ?? 0)
-        let visible = layoutStore.visibleOrder(for: .body)
-        if visible.isEmpty {
-            hiddenAllCardsPlaceholder(section: .body)
-        } else {
-            // BUILD180：新卡片没有数据时整张不渲染，这里先过滤掉，不留空位（b180BodyStore 更新会触发重算）。
-            // BUILD219：当日活动圆环全为「—」无实际数据时，不霸占首屏第一张，自动退后让「体重 / 能量账本 / 心肺适能」先展示。
-            let shownBase = visible.filter {
-                B180BodyCards.hasContent($0, date: selectedDate, healthEnabled: health.enabled, health: health)
-            }
-            let ringsHasTodayData: Bool = {
-                guard let week = B180BodyInsightsStore.shared.insights(for: selectedDate)?.ringsWeek else { return false }
-                if let today = week.first(where: { ClubDates.calendar.isDate($0.date, inSameDayAs: selectedDate) }) {
-                    return today.move > 0 || today.exercise > 0 || today.stand > 0
+        VStack(alignment: .leading, spacing: 12) {
+            // 黄金卡 1：体重与体成分
+            bodyWeightCurveCard(bodySummary: bodySummary)
+
+            // 黄金卡 2：能量账本（摄入 vs 消耗平衡）
+            vitalsAndEnergyCard(bodySummary: bodySummary, currentDayIntake: currentDayIntake)
+
+            // 黄金卡 3：身体恢复与健康精要（4 格核心健康信号 + 「全部健康指标 >」二级页入口）
+            BojiBodyRecoverySummaryCard220(
+                date: selectedDate,
+                onSelectMetric: { metric in
+                    metricDetail = B183MetricDetailRoute(metric: metric)
+                },
+                onOpenSteps: {
+                    activeHealthMetricDetail = .steps
+                },
+                onOpenAllMetrics: {
+                    showAllHealthMetrics220 = true
+                },
+                onConnectHealth: {
+                    showHealthConnections = true
                 }
-                return false
-            }()
-            let ringsOriginalIndex = shownBase.firstIndex(of: "body_rings")
-            let ringsDemoted = !ringsHasTodayData && (ringsOriginalIndex ?? 99) < 2 && shownBase.count > 2
-            let shown: [String] = {
-                guard ringsDemoted, let idx = ringsOriginalIndex else {
-                    return shownBase
-                }
-                var reordered = shownBase
-                reordered.remove(at: idx)
-                reordered.append("body_rings")
-                return reordered
-            }()
-            // BUILD183 #6：每张小卡都是独立的一项，整宽 / 半宽混排（两列流式），每张都能单独长按拖动。
-            B183ReorderableBento(
-                ids: shown,
-                spacing: 10,
-                // v18：方卡全部改成健康摘要行（整宽一行一个），不再两列混排。
-                span: { _ in 2 },
-                onCommit: { committed in
-                    var restored = committed
-                    if ringsDemoted, let origIdx = ringsOriginalIndex, restored.last == "body_rings" {
-                        restored.removeLast()
-                        restored.insert("body_rings", at: min(origIdx, restored.count))
-                    }
-                    layoutStore.setVisibleOrder(restored, in: .body)
-                }
-            ) { cardID in
-                if B180BodyBento.tileIDs.contains(cardID) {
-                    if let metric = B183BodyMetric.tile(cardID: cardID) {
-                        B183MetricTile(metric: metric, date: selectedDate) {
-                            metricDetail = B183MetricDetailRoute(metric: metric)
-                        }
-                    } else {
-                        // BUILD183 #7：睡眠、心肺适能也进通用详情页（睡眠原来的分期时间线在详情页底部的入口里）。
-                        B180BodyTile(
-                            id: cardID,
-                            date: selectedDate,
-                            onOpenSleep: { BojiHaptics.tick(); metricDetail = B183MetricDetailRoute(metric: .sleep) },
-                            onOpenCardio: { BojiHaptics.tick(); metricDetail = B183MetricDetailRoute(metric: .cardio) }
-                        )
-                    }
-                } else {
-                    customizableCard(id: cardID, section: .body) {
-                        bodyCard(for: cardID, bodySummary: bodySummary, currentDayIntake: currentDayIntake)
-                    }
-                }
-            }
-            .task(id: "\(ClubDates.key(selectedDate))-\(health.enabled)") {
-                if health.enabled {
-                    await B180BodyInsightsStore.shared.load(health: health, date: selectedDate)
-                }
+            )
+        }
+        .task(id: "\(ClubDates.key(selectedDate))-\(health.enabled)") {
+            if health.enabled {
+                await B180BodyInsightsStore.shared.load(health: health, date: selectedDate)
             }
         }
     }

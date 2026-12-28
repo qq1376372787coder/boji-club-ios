@@ -2037,7 +2037,52 @@ final class AppStore: ObservableObject {
         if persist(changedDates: frozen) { return true }; state = previous; return false
     }
 
-#if DEBUG
+    /// BOJI Q2.0：空白模板自由开练时，手表识别并经用户确认的组自动挂入当日活跃场次（同名动作自动合并追加新组）。
+    @discardableResult
+    func recordFreeformWatchSet(
+        exerciseName: String,
+        canonicalClass: String?,
+        setID: UUID,
+        weight: Double,
+        reps: Int,
+        date: Date,
+        event: BojiWatchSetEvent
+    ) -> Bool {
+        guard memberWritesAllowed else { return false }
+        let trimmed = exerciseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let muscle = canonicalClass.flatMap(BojiQ2CanonicalClass.init(rawValue:))?.muscleGroup ?? "综合"
+        return mutate(date) { day in
+            Self.isolateFromSavedSessionIfNeeded(&day, onlyWhenCardio: false)
+            WorkoutSessions.initialize(&day)
+            if day.workoutStartedAt == nil {
+                day.workoutStartedAt = event.workoutStartedAt ?? event.createdAt
+            }
+            let sid = day.activeWorkoutSessionID ?? day.workoutSessions?.first(where: { $0.cancelledAt == nil })?.id
+            var newSet = TrainingSet(id: setID, weight: max(0, weight), reps: max(1, reps), completed: true)
+            newSet.actualEntered = true
+            newSet.completedAt = event.createdAt
+            newSet.actualRestSeconds = event.restSecondsActual
+            newSet.activeWorkSeconds = event.activeSeconds.map { Int($0.rounded()) }
+            newSet.tempoSecondsPerRep = event.tempoSecondsPerRep
+            newSet.velocityLossRatio = event.velocityLossRatio
+            if let exIdx = day.exercises.firstIndex(where: {
+                ($0.workoutSessionID == sid || sid == nil)
+                && $0.displayName.caseInsensitiveCompare(trimmed) == .orderedSame
+            }) {
+                if !day.exercises[exIdx].sets.contains(where: { $0.id == setID }) {
+                    day.exercises[exIdx].sets.append(newSet)
+                }
+            } else {
+                var ex = Exercise(name: String(trimmed.prefix(100)), muscle: muscle, sets: [newSet])
+                ex.workoutSessionID = sid
+                day.exercises.append(ex)
+            }
+            WorkoutSessions.synchronize(&day)
+        }
+    }
+
+    #if DEBUG
     @discardableResult
     func addExercise(_ guide: ExerciseGuide, on date: Date) -> Bool {
         guard log(for: date).exercises.count < 30 else { message = "一天最多安排 30 个动作。"; return false }

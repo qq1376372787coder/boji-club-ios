@@ -239,6 +239,7 @@ struct B183LibraryCommit {
 
 struct ExerciseLibraryView: View {
     @EnvironmentObject private var store: AppStore
+    @ObservedObject private var q2ModelManager = BojiQ2ModelManager.shared
     let date: Date
     let added: () -> Void
     let selectionAction: ((LibraryExercise) -> Void)?
@@ -535,6 +536,12 @@ struct ExerciseLibraryView: View {
                         BojiThumbImage(urlString: imageURL, fallback: item.displayName)
                             .frame(width: 40, height: 40)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(alignment: .topLeading) {
+                                if BojiQ2ModelManager.shared.isExerciseSupported(name: item.displayName, bodyPart: item.bodyPart, isCardio: item.trainingTypeZH == "有氧") {
+                                    bojiQAutoBadge(compact: true)
+                                        .padding(2)
+                                }
+                            }
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
@@ -1142,8 +1149,24 @@ struct ExerciseLibraryView: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if favoriteIDs.contains(item.id) {
-                    Image(systemName: "star.fill").font(.caption2).foregroundStyle(.orange).padding(10)
+                let qSupported = BojiQ2ModelManager.shared.isExerciseSupported(
+                    name: item.displayName,
+                    bodyPart: item.bodyPart,
+                    isCardio: item.trainingTypeZH == "有氧"
+                )
+                let isFav = favoriteIDs.contains(item.id)
+                if qSupported || isFav {
+                    HStack(spacing: 4) {
+                        if qSupported {
+                            bojiQAutoBadge(compact: false)
+                        }
+                        if isFav {
+                            Image(systemName: "star.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .padding(8)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -1169,6 +1192,12 @@ struct ExerciseLibraryView: View {
                     .frame(width: 48, height: 48)
                     .background(Color.white)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(alignment: .topLeading) {
+                        if BojiQ2ModelManager.shared.isExerciseSupported(name: item.displayName, bodyPart: item.bodyPart, isCardio: item.trainingTypeZH == "有氧") {
+                            bojiQAutoBadge(compact: true)
+                                .padding(2)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.displayName)
                         .font(.system(size: 15, weight: .semibold))
@@ -1199,6 +1228,18 @@ struct ExerciseLibraryView: View {
         .contextMenu { cardMenu(item) } preview: { B183LibraryPreview(item: item, best: allTimeBestWeightByName[item.displayName]) }
         .accessibilityIdentifier("library-exercise-" + item.id)
         .accessibilityValue(isOn ? "已选择" : "未选择")
+    }
+
+    /// 动作库左上角 BOJI Q 自动识别标识（动态随 OTA 清单点亮，原生克制蓝底白字圆角徽标）。
+    private func bojiQAutoBadge(compact: Bool) -> some View {
+        let size: CGFloat = compact ? 15 : 20
+        return Text("Q")
+            .font(.system(size: compact ? 9.5 : 11.5, weight: .heavy, design: .rounded))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(BojiColor.timerAccent, in: RoundedRectangle(cornerRadius: compact ? 4.5 : 6, style: .continuous))
+            .shadow(color: BojiColor.timerAccent.opacity(0.28), radius: compact ? 2 : 4, y: 1)
+            .accessibilityLabel("支持 BOJI Q 手表自动识别")
     }
 
     @ViewBuilder private func cardMenu(_ item: LibraryExercise) -> some View {

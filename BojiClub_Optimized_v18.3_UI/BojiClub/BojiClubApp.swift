@@ -814,6 +814,8 @@ struct RootView: View {
             BojiSenseQualityCenter.shared.bind(owner: store.editingAccountID)
             await BojiSenseQualityCenter.shared.refreshRulesIfNeeded(account: account)
             await BojiSenseQualityCenter.shared.uploadIfNeeded(account: account)
+            await BojiQ2ModelManager.shared.refreshManifestAndSyncModel(account: account)
+            _ = await BojiQ2ModelManager.shared.uploadPendingCaptures(account: account)
             while !Task.isCancelled {
                 lastForegroundSyncUserID = userID
                 lastForegroundSyncAt = Date()

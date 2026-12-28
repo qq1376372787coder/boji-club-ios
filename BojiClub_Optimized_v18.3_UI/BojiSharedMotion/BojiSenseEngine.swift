@@ -1043,6 +1043,7 @@ struct WatchMotionDetectorOutput: Equatable, Sendable {
     var velocityLossRatio: Double? = nil
     var isNearFailure: Bool = false
     var repConsistencyScore: Double? = nil
+    var selfSimilarityScore: Double? = nil
     var usedPersonalTemplate: Bool = false
     var modelTag: String = BojiQ1ModelIdentity.shortTitle
 }
@@ -1068,8 +1069,13 @@ final class WatchSetMotionDetector {
     private var activeStartAt: TimeInterval?
     private var cooldownStartAt: TimeInterval?
     private var lastLiveReps: Int = 0
-    /// 最近完成一组的真实做组波形（不含停稳后的静止尾段，供飞轮数据采集）。
+    /// 最近完成一组的真实做组波形（不含停稳后的静止尾段，供旧版事件飞轮采集）。
     private var lastCompletedSetSamples: [BojiSenseMotionSample] = []
+    /// BOJI Q2.0：最近完成一组的完整无损 50Hz 波形（不降采样，最长 90 秒 = 4500 帧）。
+    private var lastCompletedSetLosslessSamples: [BojiSenseMotionSample] = []
+    /// BOJI Q2.0：由 Apple Watch 硬件 CMMotionActivityManager 实时注入的步行/跑步屏蔽开关。
+    var externalWalkingBlocked: Bool = false
+    private var lastWalkingBlockedAt: TimeInterval = -.infinity
     private(set) var phase: WatchMotionDetectorOutput.Phase = .idle
     private var classifier: BojiMotionFamilyClassifier
     private let repCounter: BojiRepCounter
@@ -1142,6 +1148,8 @@ final class WatchSetMotionDetector {
         cooldownStartAt = nil
         lastLiveReps = 0
         lastCompletedSetSamples.removeAll()
+        lastCompletedSetLosslessSamples.removeAll()
+        lastWalkingBlockedAt = -.infinity
         phase = .idle
         sampleCounter = 0
         cachedClassification = nil
@@ -1239,27 +1247,32 @@ final class WatchSetMotionDetector {
             return genericFallbackEnabled && periodicScore >= 0.44 && recentEnergyActive
         }()
 
-        // BOJI Q1.0 v2 严格交叉验证开组门控（物理行程底线 AND 8 类 TinyHAR 动作验证 AND 周期性）：
-        // 1. 手腕未走出当前动作所需的真实物理角度或空间位移，或触发看表/敲击硬否决 → 直接拦截；
-        // 2. 8 类 TinyHAR 判静息（< 0.18）或动作类型严重不符且周期不够强 → 拦截；
-        // 3. 物理行程达标 + 神经网络非静息 + 周期/动作匹配共同通过才进入 activeSet。
+        // 硬件步态防误报：若 Apple Watch CMMotionActivity 刚检测到走路，记录冷却时间戳（2.5 秒内禁止开组与落组）
+        if externalWalkingBlocked {
+            lastWalkingBlockedAt = sample.t
+        }
+        let walkingVetoActive = externalWalkingBlocked || (sample.t - lastWalkingBlockedAt) <= 2.5
+
+        // BOJI Q2.0 严格交叉验证开组门控（硬件非走路 AND 物理行程底线 AND 神经网络验证 AND 周期性）：
+        // 1. 正在健身房走路、手腕未走出当前动作所需的真实物理角度或空间位移、或触发看表/敲击硬否决 → 直接拦截；
+        // 2. 神经网络判静息（< 0.30）或动作类型不符 → 严格拦截（不再允许走路高周期绕过）；
+        // 3. 物理行程达标 + 神经网络确认在做组 + 周期达标共同通过才进入 activeSet。
         let candidateStart: Bool = {
-            guard lastPhysicalStrokeOK, recentEnergyActive else { return false }
+            guard !walkingVetoActive, lastPhysicalStrokeOK, recentEnergyActive else { return false }
             if lastAssessment?.isHardVetoed == true { return false }
             if let assessment = lastAssessment, assessment.usedNeuralModel {
-                if assessment.activeProbability < 0.18 { return false }
+                if assessment.activeProbability < 0.30 { return false }
                 if kinematicContext.archetype != .genericLinear,
                    !assessment.isArchetypeCompatible,
-                   assessment.compatibleClassMass < 0.14,
-                   periodicScore < 0.72 {
+                   assessment.compatibleClassMass < 0.18 {
                     return false
                 }
-                return (periodicScore >= 0.42 && assessment.activeProbability >= 0.30)
-                    || (assessment.activeProbability >= 0.68 && assessment.isArchetypeCompatible && periodicScore >= 0.28)
-                    || (periodicScore >= 0.62 && assessment.activeProbability >= 0.22)
+                return (periodicScore >= 0.48 && assessment.activeProbability >= 0.44)
+                    || (assessment.activeProbability >= 0.72 && assessment.isArchetypeCompatible && periodicScore >= 0.34)
+                    || (periodicScore >= 0.66 && assessment.activeProbability >= 0.36 && assessment.isArchetypeCompatible)
             }
-            if let segmentP, segmentP < 0.18 { return false }
-            return familyActive && periodicScore >= 0.42 && recentEnergyActive
+            if let segmentP, segmentP < 0.30 { return false }
+            return familyActive && periodicScore >= 0.46 && recentEnergyActive
         }()
 
         switch phase {
@@ -1315,14 +1328,27 @@ final class WatchSetMotionDetector {
                     ? ringBuffer.filter { $0.t >= sliceStart && $0.t <= cStart }
                     : []
                 let repResult = activeSamples.isEmpty ? BojiRepCountResult.zero : repCounter.countReps(samples: activeSamples, sampleRateHz: sampleRateHz, anchorEnd: true)
-                let validRepCompleted = repResult.reps >= 2 && repResult.confidence >= 0.48
-                let sustainedValidSet = activeDur >= minActiveSeconds && repResult.reps >= 2 && repResult.confidence >= 0.42
+                // BOJI Q2.0 事后双闸门：走路步态谱否决 + 组内相邻周期波形自相似度校验（彻底拦下喝水/玩手机/调插销/晃手误报）
+                let physicsWalking = walkingVetoActive
+                    || BojiQ2AntiFalsePositiveGate.isLikelyWalkingMotion(samples: activeSamples, sampleRateHz: sampleRateHz)
+                let selfSim = repResult.reps >= 2
+                    ? BojiQ2AntiFalsePositiveGate.cycleSelfSimilarity(
+                        samples: activeSamples,
+                        repTimestamps: repResult.repTimestamps,
+                        archetype: kinematicContext.archetype,
+                        sampleRateHz: sampleRateHz
+                    )
+                    : 0.0
+                let selfSimOK = selfSim >= 0.54 || (repResult.reps >= 4 && repResult.consistencyScore >= 0.72 && selfSim >= 0.46)
+                let validRepCompleted = !physicsWalking && selfSimOK && repResult.reps >= 2 && repResult.confidence >= 0.52
+                let sustainedValidSet = !physicsWalking && selfSimOK && activeDur >= minActiveSeconds && repResult.reps >= 2 && repResult.confidence >= 0.46
                 if validRepCompleted || sustainedValidSet {
                     phase = .setCompleted
                     let predicted: BojiMotionFamily = {
                         if classification.family != .nonExerciseRest { return classification.family }
                         return genericFallbackEnabled ? expectedFamily : .nonExerciseRest
                     }()
+                    lastCompletedSetLosslessSamples = Array(activeSamples.suffix(Int(sampleRateHz * 90)))
                     lastCompletedSetSamples = Self.downsample(activeSamples, maxCount: 300)
 
                     motionStartAt = nil
@@ -1343,8 +1369,9 @@ final class WatchSetMotionDetector {
                         velocityLossRatio: repResult.velocityLossRatio,
                         isNearFailure: repResult.isNearFailure,
                         repConsistencyScore: repResult.consistencyScore,
+                        selfSimilarityScore: selfSim,
                         usedPersonalTemplate: repResult.usedPersonalTemplate,
-                        modelTag: BojiQ1ModelIdentity.shortTitle
+                        modelTag: BojiQ2CoreModelRunner.shared.isQ2NeuralActive ? "BOJI Q2.0" : BojiQ1ModelIdentity.shortTitle
                     )
                 } else {
                     // 未达到至少 2 次完整有效生物力学动作 → 当作干扰丢弃，不产生误报记录
@@ -1381,12 +1408,27 @@ final class WatchSetMotionDetector {
         return out
     }
 
-    /// 导出最近完成一组的真实动作波形（不含停稳后的静止尾段），供飞轮采集。
+    /// 导出最近完成一组的真实动作波形（不含停稳后的静止尾段），供旧版事件飞轮采集。
     func snapshotLastCompletedSet(maxSamples: Int = 300) -> [BojiSenseMotionSample] {
         if !lastCompletedSetSamples.isEmpty {
             return Self.downsample(lastCompletedSetSamples, maxCount: maxSamples)
         }
         return snapshotRecentWindow(maxSamples: maxSamples)
+    }
+
+    /// BOJI Q2.0：导出最近完成一组的完整无损 50Hz 原始波形（不降采样，供 Int16+zlib 无损压缩上传）。
+    func snapshotLosslessCompletedSet() -> [BojiSenseMotionSample] {
+        if !lastCompletedSetLosslessSamples.isEmpty {
+            return lastCompletedSetLosslessSamples
+        }
+        return snapshotRollingWindow(seconds: 35.0)
+    }
+
+    /// BOJI Q2.0：回溯导出最近 N 秒完整 50Hz 环形缓冲波形（用于用户手动完成本组时的漏检正样本回溯抓取）。
+    func snapshotRollingWindow(seconds: TimeInterval = 35.0) -> [BojiSenseMotionSample] {
+        guard let lastT = ringBuffer.last?.t else { return [] }
+        let cutoff = lastT - max(2.0, seconds)
+        return ringBuffer.filter { $0.t >= cutoff }
     }
 
     private func isRecentEnergyActive(seconds: TimeInterval) -> Bool {
