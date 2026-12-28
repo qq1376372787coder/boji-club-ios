@@ -30,6 +30,8 @@ on:
           - macos-15
           - macos-26
           - macos-latest
+          - macos-26-intel
+          - macos-15-intel
         default: macos-15
       xcode:
         description: Xcode 版本目录（留空 = 用镜像默认，如 16.4）
