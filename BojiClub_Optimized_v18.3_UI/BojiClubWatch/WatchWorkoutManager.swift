@@ -11,14 +11,14 @@ import UserNotifications
 final class WatchWorkoutManager: NSObject, ObservableObject {
     struct PendingSetConfirmation: Identifiable {
         let id = UUID()
-        let exercise: BojiWatchExerciseItem
+        var exercise: BojiWatchExerciseItem
         /// 这一组在手机上对应的 setID，必须在识别当时锁定。
         /// 之前每次确认时才去取「第一个未完成组」，连续两组会自动指向同一个 setID，
         /// 第二组被手机当成重复事件丢掉——自动记组最大的那个坑。
         let setID: UUID
         var reps: Int
         var weight: Double
-        let family: BojiMotionFamily
+        var family: BojiMotionFamily
         let confidence: Double
         let imuWindow: [BojiSenseMotionSample]
         var usedDetectedReps: Bool = false

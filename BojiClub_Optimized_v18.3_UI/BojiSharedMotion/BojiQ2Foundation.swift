@@ -392,7 +392,7 @@ enum BojiQ2AnatomicalNormalizer {
         var lgvx = gravX * cSign
         let lgvy = gravY * cSign
         let lgvz = gravZ
-        var lrx = gx * cSign
+        let lrx = gx * cSign
         let lry = gy * cSign
         let lrz = gz
 
@@ -406,7 +406,6 @@ enum BojiQ2AnatomicalNormalizer {
         if isRightWrist {
             lux = -lux
             lgvx = -lgvx
-            lrx = lrx
             return (
                 u: (lux, luy, luz),
                 g: (lgvx, ngy, ngz),
@@ -1020,10 +1019,18 @@ final class BojiQ2CoreModelRunner {
                 let actual = Self.sha256Hex(of: data)
                 guard actual == expectedHash else { return false }
             }
+            // watchOS 运行时不支持编译 .mlmodel（MLModel.compileModel 仅 iOS/macOS 可用），
+            // 那里只能接收已经是 .mlmodelc 的包，所以编译与落位方式按平台分开。
+            #if os(iOS) || os(macOS)
             let compiledTemp = try MLModel.compileModel(at: rawModelURL)
+            #else
+            let compiledTemp = rawModelURL
+            #endif
             let loaded = try MLModel(contentsOf: compiledTemp)
             guard Self.interfaceMatchesQ2(loaded) else {
+                #if os(iOS) || os(macOS)
                 try? FileManager.default.removeItem(at: compiledTemp)
+                #endif
                 return false
             }
             let fm = FileManager.default
@@ -1032,7 +1039,11 @@ final class BojiQ2CoreModelRunner {
             if fm.fileExists(atPath: dest.path) {
                 try fm.removeItem(at: dest)
             }
+            #if os(iOS) || os(macOS)
             try fm.moveItem(at: compiledTemp, to: dest)
+            #else
+            try fm.copyItem(at: compiledTemp, to: dest)
+            #endif
             let manifestData = try JSONEncoder().encode(manifest)
             try manifestData.write(to: Self.activeManifestURL, options: [.atomic])
             reloadInstalledModel()
@@ -1268,7 +1279,8 @@ final class BojiQ2CoreModelRunner {
         let memScores = prototypeMemory.similarityScores(for: physEmb)
 
         // 把 8 类 Q1 原型概率 + 重力朝向粗分映射到 28 类标准原型，再叠加场次先验与个人记忆
-        let gMean = BojiMotionFamilyClassifier.meanGravity(samples: samples) ?? (0, -1, 0)
+        let gMeanRaw = BojiMotionFamilyClassifier.meanGravity(samples: samples) ?? [0.0, -1.0, 0.0]
+        let gMean = gMeanRaw.count >= 3 ? (gMeanRaw[0], gMeanRaw[1], gMeanRaw[2]) : (0.0, -1.0, 0.0)
         var scores: [BojiQ2CanonicalClass: Double] = [:]
         for cls in BojiQ2Taxonomy.positiveClasses {
             let archIdx = cls.kinematicArchetype.neuralClassIndex ?? 1
@@ -1309,7 +1321,8 @@ final class BojiQ2CoreModelRunner {
     static func extractPhysicsSignature(samples: [BojiSenseMotionSample]) -> [Float] {
         guard !samples.isEmpty else { return [] }
         let n = Double(samples.count)
-        let gMean = BojiMotionFamilyClassifier.meanGravity(samples: samples) ?? (0, -1, 0)
+        let gMeanRaw = BojiMotionFamilyClassifier.meanGravity(samples: samples) ?? [0.0, -1.0, 0.0]
+        let gMean = gMeanRaw.count >= 3 ? (gMeanRaw[0], gMeanRaw[1], gMeanRaw[2]) : (0.0, -1.0, 0.0)
         let uxRMS = sqrt(samples.reduce(0.0) { $0 + pow($1.linearAccelVector.0, 2) } / n)
         let uyRMS = sqrt(samples.reduce(0.0) { $0 + pow($1.linearAccelVector.1, 2) } / n)
         let uzRMS = sqrt(samples.reduce(0.0) { $0 + pow($1.linearAccelVector.2, 2) } / n)
