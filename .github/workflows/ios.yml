@@ -43,7 +43,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
+  # 每个 run 独立成组：同组并发会让「新 run 取消仍在 pending 的旧 run」，
+  # macOS runner 紧张时会把排队队伍排散。独立成组后可多镜像同时排队。
+  group: ios-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
