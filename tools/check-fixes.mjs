@@ -56,7 +56,9 @@ const CHECKS = [
   ['BojiSharedMotion/BojiQ2Foundation.swift', /let lrx = gx \* cSign/, 'BojiQ2Foundation: 自赋值 lrx = lrx'],
   ['BojiSharedMotion/BojiQ2Foundation.swift', /#if os\(iOS\) \|\| os\(macOS\)[\s\S]{0,240}MLModel\.compileModel\(at: rawModelURL\)/, 'BojiQ2Foundation: watchOS 不可用 compileModel'],
   ['BojiSharedMotion/BojiQ2Foundation.swift', /let gMean = gMeanRaw\.count >= 3/, 'BojiQ2Foundation: meanGravity 返回 [Double]?'],
-  ['BojiClubWatch/WatchWorkoutManager.swift', /var exercise: BojiWatchExerciseItem[\s\S]{0,600}var family: BojiMotionFamily/, 'WatchWorkoutManager: exercise/family 改为 var']
+  ['BojiClubWatch/WatchWorkoutManager.swift', /var exercise: BojiWatchExerciseItem[\s\S]{0,600}var family: BojiMotionFamily/, 'WatchWorkoutManager: exercise/family 改为 var'],
+  ['BojiClub/BojiMinimalUI220.swift', /guard let m = dayHealth\?\.steps else/, 'BojiMinimalUI220: 扁平可选链 ?.value.map'],
+  ['BojiClub/BojiStudioV3.swift', /todayHealth\?\.steps\.flatMap \{ m in m\.value/, 'BojiStudioV3: 扁平可选链 ?.value.flatMap']
 ];
 console.log('=== 修复点状态 ===');
 const missing = [];
