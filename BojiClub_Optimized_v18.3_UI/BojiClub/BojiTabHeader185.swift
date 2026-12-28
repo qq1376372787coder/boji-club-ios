@@ -106,6 +106,7 @@ struct BojiTabHeader<Trailing: View>: View {
     let title: String
     var scrolled: Bool = false
     var canvasColor: Color = Color.appBackground
+    var fadeOnlyWhenScrolled: Bool = false
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
@@ -124,6 +125,8 @@ struct BojiTabHeader<Trailing: View>: View {
         .background {
             BojiProgressiveTopFade(canvasColor: canvasColor)
                 .padding(.bottom, -10)
+                .opacity(fadeOnlyWhenScrolled ? (scrolled ? 1 : 0) : 1)
+                .animation(.easeOut(duration: 0.22), value: scrolled)
         }
     }
 }

@@ -54,11 +54,11 @@
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>开启饮水写入后，将手动登记的饮水量和时间同步至 Apple 健康。在你开启训练写入后，把已保存训练的类型、开始和结束时间、距离写入 Apple 健康；没有手表等设备实测时，写入按体重和训练时长估算的活动能量并标注为估算。在你开启“手动记录写入”后，把你手动记录的体重、体脂率和腰围写入 Apple 健康。不会写入心率或组次。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>在户外跑步期间记录 GPS 运动轨迹、实时距离、配速与海拔爬升，用于生成跑步实况与路线回顾；定位仅在你主动开始户外跑步时采集。</string>
+	<string>在户外跑步期间记录 GPS 运动轨迹、实时距离、配速与海拔爬升；在你授权定位后，也用于在训练页展示当地实时温度与湿度参考。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>把你说的餐食转成文字，方便补记饮食；录音不保存、不上传。</string>
 	<key>NSMotionUsageDescription</key>
-	<string>读取 AirPods 头部姿态与运动传感数据，用于在跑步时提醒低头与跑姿疲劳、支持点头快捷确认；并在你开启本地动作飞轮后保存 50Hz 纯运动波形用于动作识别改进，所有姿态识别均在本地完成。</string>
+	<string>读取 AirPods 头部姿态与运动传感数据，用于在跑步时提醒低头与跑姿疲劳；并在你开启本地动作飞轮后保存 50Hz 纯运动波形用于动作识别改进，所有姿态识别均在本地完成。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>把你生成的训练海报和分享卡片保存到相册。</string>
 	<key>NSPhotoLibraryUsageDescription</key>

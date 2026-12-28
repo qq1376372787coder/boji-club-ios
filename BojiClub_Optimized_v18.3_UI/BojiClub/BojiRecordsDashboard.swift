@@ -484,10 +484,17 @@ struct BojiObservedTabHeader<Trailing: View>: View {
     let title: String
     @ObservedObject var scrollState: BojiHeaderScrollState
     var canvasColor: Color = Color.appBackground
+    var fadeOnlyWhenScrolled: Bool = false
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
-        BojiTabHeader(title: title, scrolled: scrollState.scrolled, canvasColor: canvasColor, trailing: trailing)
+        BojiTabHeader(
+            title: title,
+            scrolled: scrollState.scrolled,
+            canvasColor: canvasColor,
+            fadeOnlyWhenScrolled: fadeOnlyWhenScrolled,
+            trailing: trailing
+        )
     }
 }
 
