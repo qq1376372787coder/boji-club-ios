@@ -142,25 +142,52 @@ struct BojiControlGlass<S: Shape>: ViewModifier {
     }
 }
 
-/// 一张内容卡（可带标题行）。
+/// BUILD221：记录页与训练主画布的无框全幅编辑环境开关（默认 false，不影响设置页与二级卡片页）。
+private struct BojiEditorialSurfaceKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var bojiEditorialSurface: Bool {
+        get { self[BojiEditorialSurfaceKey.self] }
+        set { self[BojiEditorialSurfaceKey.self] = newValue }
+    }
+}
+
+/// 一张内容卡（可带标题行；在全幅编辑画布下自动脱去圆角白盒外壳，直接铺展在纯画布上）。
 struct BojiCard<Content: View>: View {
     var title: String? = nil
     var padding: CGFloat = BojiDS3.Space.card
     @ViewBuilder var content: () -> Content
+    @Environment(\.bojiEditorialSurface) private var editorialSurface
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let title {
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(BojiColor.textPrimary)
+        if editorialSurface {
+            VStack(alignment: .leading, spacing: 14) {
+                if let title {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(BojiColor.textPrimary)
+                }
+                content()
             }
-            content()
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .environment(\.clubCardContentInset, 0)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                if let title {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(BojiColor.textPrimary)
+                }
+                content()
+            }
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .bojiDS3Card()
+            .environment(\.clubCardContentInset, padding)
         }
-        .padding(padding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .bojiDS3Card()
-        .environment(\.clubCardContentInset, padding)
     }
 }
 

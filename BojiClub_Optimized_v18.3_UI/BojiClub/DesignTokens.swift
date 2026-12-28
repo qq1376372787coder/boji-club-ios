@@ -38,6 +38,9 @@ enum BojiColor {
     /// 使用 Apple 原生系统分组背景灰与卡片层次（与 iOS 设置页 100% 一致，自动适配深浅色模式）
     /// 页面级灰色背景统一走 `Color.appBackground`：浅色 #F5F5F6，深色与改版前完全一致。
     static let pageBackground = Color.appBackground
+    /// BUILD221：苹果原生全宽铺开式画布底色（浅色纯白 #FFFFFF / 深色 OLED 纯黑 #000000）。
+    static let editorialCanvas = Color(uiColor: .systemBackground)
+    static let editorialHairline = adaptive(UIColor.black.withAlphaComponent(0.075), UIColor.white.withAlphaComponent(0.13))
     static let cardSurface = Color(uiColor: .secondarySystemGroupedBackground)
     static let inputSurface = Color(uiColor: .tertiarySystemGroupedBackground)
     static let subtleSurface = Color(uiColor: .tertiarySystemGroupedBackground)

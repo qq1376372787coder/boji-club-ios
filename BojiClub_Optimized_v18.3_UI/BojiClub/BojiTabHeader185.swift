@@ -4,6 +4,7 @@ import SwiftUI
 
 /// 顶部渐隐雾化毛玻璃衬托：内容滚过顶栏后柔和虚化透出，底部自然羽化透明，无生硬 0.5pt 横线。
 struct BojiProgressiveTopFade: View {
+    var canvasColor: Color = Color.appBackground
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -24,10 +25,10 @@ struct BojiProgressiveTopFade: View {
                 )
             LinearGradient(
                 stops: [
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.84 : 0.82), location: 0.0),
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.56 : 0.52), location: 0.52),
-                    .init(color: Color.appBackground.opacity(colorScheme == .dark ? 0.18 : 0.14), location: 0.82),
-                    .init(color: Color.appBackground.opacity(0.0), location: 1.0)
+                    .init(color: canvasColor.opacity(colorScheme == .dark ? 0.84 : 0.86), location: 0.0),
+                    .init(color: canvasColor.opacity(colorScheme == .dark ? 0.56 : 0.56), location: 0.52),
+                    .init(color: canvasColor.opacity(colorScheme == .dark ? 0.18 : 0.14), location: 0.82),
+                    .init(color: canvasColor.opacity(0.0), location: 1.0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -104,6 +105,7 @@ struct BojiTabHeader<Trailing: View>: View {
 
     let title: String
     var scrolled: Bool = false
+    var canvasColor: Color = Color.appBackground
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
@@ -120,7 +122,7 @@ struct BojiTabHeader<Trailing: View>: View {
         .padding(.bottom, 18)
         .frame(maxWidth: .infinity)
         .background {
-            BojiProgressiveTopFade()
+            BojiProgressiveTopFade(canvasColor: canvasColor)
                 .padding(.bottom, -10)
         }
     }

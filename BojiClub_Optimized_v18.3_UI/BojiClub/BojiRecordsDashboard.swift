@@ -483,10 +483,11 @@ final class BojiHeaderScrollBox {
 struct BojiObservedTabHeader<Trailing: View>: View {
     let title: String
     @ObservedObject var scrollState: BojiHeaderScrollState
+    var canvasColor: Color = Color.appBackground
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
-        BojiTabHeader(title: title, scrolled: scrollState.scrolled, trailing: trailing)
+        BojiTabHeader(title: title, scrolled: scrollState.scrolled, canvasColor: canvasColor, trailing: trailing)
     }
 }
 
@@ -1001,7 +1002,7 @@ struct BojiRecordsDashboard: View {
                                     if shouldBuild(slot) {
                                         dashboardPage(slot.page, slot: slot)
                                     } else {
-                                        Color.appBackground
+                                        BojiColor.editorialCanvas
                                     }
                                 }
                                 .allowsHitTesting(!slot.isGhost)
@@ -1059,13 +1060,13 @@ struct BojiRecordsDashboard: View {
             }
 
             pinnedTopHeader
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 20)
                 .padding(.top, 10)
                 .padding(.bottom, 16)
                 .bojiDuoReadableWidth(820)
                 .frame(maxWidth: .infinity)
                 .background {
-                    BojiProgressiveTopFade()
+                    BojiProgressiveTopFade(canvasColor: BojiColor.editorialCanvas)
                         .padding(.bottom, -10)
                 }
                 // 时间面板浮在卡片上面（不推动下面的内容），头部要画在分页之上。
@@ -1143,7 +1144,8 @@ struct BojiRecordsDashboard: View {
             warmSlot = .real(value)
             withAnimation(.smooth(duration: 0.35)) { pagedSlot = .real(value) }
         }
-        .background(Color.appBackground.ignoresSafeArea())
+        .background(BojiColor.editorialCanvas.ignoresSafeArea())
+        .environment(\.bojiEditorialSurface, true)
         .navigationTitle("记录")
         .navigationBarTitleDisplayMode(.inline)
         .bojiOnChange(of: category) { _, newValue in
@@ -1521,7 +1523,7 @@ struct BojiRecordsDashboard: View {
                     }
                 }
                 .bojiDuoReadableWidth(820)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 20)
                 .padding(.bottom, item == "饮食" && BojiRedesign194.enabled ? 96 : 36)
             }
             .modifier(BojiScrollDirectionReader195(enabled: item == "饮食" && isCurrentReal) { down in
@@ -1850,22 +1852,25 @@ struct BojiRecordsDashboard: View {
         }
     }
 
-    // MARK: - 1. 训练看板（BUILD220：聚焦为 3 张黄金卡）
+    // MARK: - 1. 训练看板（BUILD221：纯白/纯黑画布全宽铺开式 3 大黄金章节）
 
     @ViewBuilder
     private var trainingDashboard: some View {
         let range = activeRange
         let summary = cachedTrainingSummary ?? BojiTrainingPeriodSummary.compute(state: store.state, range: range)
         let heatmapHasData = BojiTrainingHeatmap14WCard219.hasAnySession(store: store, anchorDate: selectedDate)
-        VStack(alignment: .leading, spacing: 12) {
-            // 黄金卡 1：训练总览与当日记录（含趋势、力量场次、跑步与外部健康运动，点击「明细」看耗能分布与全量报表）
+        VStack(alignment: .leading, spacing: 0) {
+            // 章节 1：Hero 训练总览与当日记录（全幅趋势柱图 + 当日场次/跑步/健康运动）
             b180OverviewTrendCard(range: range, summary: summary)
 
-            // 黄金卡 2：肌群分布与 14 周坚持热力（整合高审美图形视图）
+            BojiEditorialDivider220(verticalPadding: 18)
+
+            // 章节 2：肌群热力与 14 周坚持矩阵墙（全幅铺开）
             trainingMuscleAndHeatmapCard(range: range, summary: summary, heatmapHasData: heatmapHasData)
 
-            // 黄金卡 3：动作进步（PR 与重量趋势）
+            // 章节 3：动作进步（Apple 股票风极简无框清单）
             if !trainingInsightsCollapsed {
+                BojiEditorialDivider220(verticalPadding: 18)
                 trainingExercisesCard(range: range, summary: summary)
             }
         }
@@ -1914,7 +1919,7 @@ struct BojiRecordsDashboard: View {
                                     tint: chartAccent,
                                     showsBack: true
                                 )
-                                .frame(maxHeight: 168)
+                                .frame(maxHeight: 196)
 
                                 let maxSets = muscleSummary.muscles.map(\.sets).max() ?? 1
                                 let totalSets = max(1, muscleSummary.muscles.reduce(0) { $0 + $1.sets })
@@ -2162,7 +2167,7 @@ struct BojiRecordsDashboard: View {
                         ),
                         unit: trainingTrendMetric.unit,
                         accent: chartAccent,
-                        height: 88
+                        height: 124
                     )
                     // 切换指标时柱子从底部重新长出来。
                     .modifier(B180GrowFromBottom())
@@ -2903,11 +2908,11 @@ struct BojiRecordsDashboard: View {
         let range = activeRange
         let dietSummary = cachedDietSummary ?? BojiDietPeriodSummary.compute(state: store.state, range: range)
 
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             if !BojiRedesign194.enabled { dietQuickRecordBar }
 
             if !pendingBatches.isEmpty {
-                BojiGlassCard {
+                VStack(alignment: .leading, spacing: 8) {
                     Text("识别完成，待确认保存").font(.subheadline.weight(.semibold))
                     ForEach(pendingBatches) { job in
                         Button { pendingBatch = job } label: {
@@ -2919,45 +2924,38 @@ struct BojiRecordsDashboard: View {
                                 Image(systemName: "chevron.right").font(.caption)
                             }
                             .foregroundStyle(BojiColor.textPrimary)
-                            .padding(10)
-                            .background(BojiColor.inputSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(12)
+                            .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.bojiTap)
                     }
                 }
+                .padding(.bottom, 16)
             }
 
-            // 黄金卡 1：今日热量与三大营养素（单卡合一，周 / 月视图同样保持单卡无套娃边框）
+            // 章节 1：Hero 热量与三大营养素（全幅无框铺开）
             if dietMergeActive {
                 dietMergedNutritionCard(dietSummary: dietSummary)
             } else {
                 dietPeriodUnifiedNutritionCard(dietSummary: dietSummary)
             }
 
-            // 黄金卡 2：今日饮水（开启饮食计划时双半宽并排，未开启时整宽极简补水条不占空卡）
+            // 章节 2：全幅通透饮水与饮食节奏带（无笨重方卡）
             if let owner = store.editingAccountID {
+                BojiEditorialDivider220(verticalPadding: 18)
                 let schedule = cachedDietSchedule ?? DietSchedule218(store.state.days)
                 if timeScope == .day {
-                    let plan = schedule.plan(selectedDate)
-                    let hasDietPlan = schedule.slot(selectedDate) != nil || plan.paused
-                    if hasDietPlan {
-                        HStack(spacing: 10) {
-                            DietWaterCard218(date: selectedDate, owner: owner, schedule: schedule)
-                                .id("water-\(owner)-\(ClubDates.key(selectedDate))")
-                            DietPlanCard218(date: selectedDate, owner: owner, schedule: schedule)
-                                .id("plan-\(owner)-\(ClubDates.key(selectedDate))")
-                        }
-                    } else {
-                        BojiCompactWaterCard220(date: selectedDate, owner: owner, schedule: schedule)
-                            .id("water-compact-\(owner)-\(ClubDates.key(selectedDate))")
-                    }
+                    BojiCompactWaterCard220(date: selectedDate, owner: owner, schedule: schedule)
+                        .id("water-editorial-\(owner)-\(ClubDates.key(selectedDate))")
                 } else {
                     DietTrendCard218(date: selectedDate, owner: owner, range: range, schedule: schedule)
                         .id("trend-\(owner)-\(ClubDates.key(selectedDate))-\(timeScope.rawValue)")
                 }
             }
 
-            // 黄金卡 3：今日餐食时间轴（时间轴 / 手账切换 + 手账本）
+            BojiEditorialDivider220(verticalPadding: 18)
+
+            // 章节 3：今日餐食时间轴（Apple 日记风无框铺开）
             dietCard(for: "diet_timeline", dietSummary: dietSummary)
         }
     }
@@ -2975,32 +2973,29 @@ struct BojiRecordsDashboard: View {
     /// v18：只有日视图 + 新版饮食卡时合并「营养素」「热量」。
     private var dietMergeActive: Bool { timeScope == .day && BojiRedesign194.enabled }
 
-    /// v18：「今日营养」= 热量（上）+ 三大营养素（下），一张卡、一条分隔线。
+    /// BUILD221：全幅铺开式「今日营养」= 热量（上）+ 三大营养素（下），无圆角白盒外壳。
     private func dietMergedNutritionCard(dietSummary: BojiDietPeriodSummary) -> some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 10) {
             BojiEnergyCard197(target: target, date: selectedDate, action: { activeNutrientDetail = .calories }, onGoal: {
                 EnvelopePresenter.shared.requireAccess(.logMeal, hasAccess: membership.hasMemberAccess) {
                     dietFocus = .calories
                 }
             }, embedded: true)
             Rectangle()
-                .fill(BojiColor.listDivider)
-                .frame(height: ListMetrics.hairline)
-                .padding(.horizontal, 18)
+                .fill(BojiColor.editorialHairline)
+                .frame(height: 0.5)
             dietPlateCard(dietSummary: dietSummary, embedded: true)
         }
-        .bojiDS3Card()
-        .clipShape(RoundedRectangle(cornerRadius: BojiDS3.Radius.card, style: .continuous))
     }
 
-    /// 周 / 月 / 自定义周期统一营养卡：上方日均热量条（无多余嵌套卡片框）+ 下方三大营养素盘。
+    /// 周 / 月 / 自定义周期全幅铺开营养区：上方日均热量条 + 下方三大营养素盘（无圆角盒子）。
     private func dietPeriodUnifiedNutritionCard(dietSummary: BojiDietPeriodSummary) -> some View {
         let actual = Int(Double(dietSummary.avgCalories).rounded())
         let goal = max(1, Int(target.targetCaloriesMid.rounded()))
         let ratio = min(1.0, max(0.0, Double(actual) / Double(goal)))
         let energy = target.energyStatus(intake: Double(actual), dayIsOver: true)
 
-        return VStack(spacing: 0) {
+        return VStack(spacing: 12) {
             Button {
                 BojiHaptics.selection()
                 activeNutrientDetail = .calories
@@ -3018,7 +3013,7 @@ struct BojiRecordsDashboard: View {
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(actual > 0 ? actual.formatted(.number.grouping(.automatic)) : "0")
-                            .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
+                            .font(.system(size: 42, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(actual <= 0 ? BojiColor.zeroValueInk : BojiColor.textPrimary)
                         Text("/ \(goal.formatted(.number.grouping(.automatic))) kcal")
                             .font(.subheadline.weight(.medium).monospacedDigit())
@@ -3031,7 +3026,7 @@ struct BojiRecordsDashboard: View {
                     }
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(BojiColor.inputSurface)
+                            Capsule().fill(BojiColor.subtleSurface)
                             if ratio > 0 {
                                 Capsule()
                                     .fill(Color.orange)
@@ -3041,20 +3036,17 @@ struct BojiRecordsDashboard: View {
                     }
                     .frame(height: 6)
                 }
-                .padding(18)
+                .padding(.vertical, 6)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
             Rectangle()
-                .fill(BojiColor.listDivider)
-                .frame(height: ListMetrics.hairline)
-                .padding(.horizontal, 18)
+                .fill(BojiColor.editorialHairline)
+                .frame(height: 0.5)
 
             dietPlateCard(dietSummary: dietSummary, embedded: true)
         }
-        .bojiDS3Card()
-        .clipShape(RoundedRectangle(cornerRadius: BojiDS3.Radius.card, style: .continuous))
     }
 
     private func dietPlateCard(dietSummary: BojiDietPeriodSummary, embedded: Bool) -> some View {
@@ -3259,12 +3251,9 @@ struct BojiRecordsDashboard: View {
                             .foregroundStyle(BojiColor.textPrimary)
                             .padding(.horizontal, 12)
                             .frame(height: 34)
-                            .background(BojiColor.cardSurface, in: Capsule())
-                            .overlay(
-                                Capsule().strokeBorder(BojiColor.borderHairline, lineWidth: 0.5)
-                            )
+                            .bojiControlGlass(in: Capsule(), interactive: true)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.bojiTap)
                         .accessibilityLabel("翻看这一周 / 这个月的手账本")
                     }
                     .padding(.horizontal, 2)
@@ -3940,21 +3929,25 @@ struct BojiRecordsDashboard: View {
         }
     }
 
-    // MARK: - 3. 身体看板（BUILD220：从 11+ 张大幅聚焦为 3 张黄金卡，全部 12+ 项健康细项收拢至二级页）
+    // MARK: - 3. 身体看板（BUILD221：纯白/纯黑画布全宽铺开式 3 大黄金章节）
 
     @ViewBuilder
     private var bodyDashboard: some View {
         let range = activeRange
         let bodySummary = cachedBodySummary ?? BojiBodyPeriodSummary.compute(state: store.state, healthDays: health.days, range: range)
         let currentDayIntake = timeScope == .day ? Int(dayLog.calories.rounded()) : (cachedDietSummary?.avgCalories ?? 0)
-        VStack(alignment: .leading, spacing: 12) {
-            // 黄金卡 1：体重与体成分
+        VStack(alignment: .leading, spacing: 0) {
+            // 章节 1：Hero 体重与体成分（全幅折线图 + 46pt 大数字）
             bodyWeightCurveCard(bodySummary: bodySummary)
 
-            // 黄金卡 2：能量账本（摄入 vs 消耗平衡）
+            BojiEditorialDivider220(verticalPadding: 18)
+
+            // 章节 2：能量账本（全幅摄入 vs 消耗平衡带）
             vitalsAndEnergyCard(bodySummary: bodySummary, currentDayIntake: currentDayIntake)
 
-            // 黄金卡 3：身体恢复与健康精要（4 格核心健康信号 + 「全部健康指标 >」二级页入口）
+            BojiEditorialDivider220(verticalPadding: 18)
+
+            // 章节 3：身体恢复与苹果健康风无框指标列表 + 「全部健康指标 >」
             BojiBodyRecoverySummaryCard220(
                 date: selectedDate,
                 onSelectMetric: { metric in
@@ -4212,7 +4205,7 @@ struct BojiRecordsDashboard: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             HStack(alignment: .firstTextBaseline, spacing: 3) {
                                 Text(latest.map { String(format: "%.1f", $0) } ?? "—")
-                                    .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
+                                    .font(.system(size: 46, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(latest == nil ? BojiColor.zeroValueInk : BojiColor.textPrimary)
                                     .contentTransition(.numericText())
                                 Text("kg")
@@ -4876,7 +4869,7 @@ struct BojiRecordsDashboard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(burned > 0 ? "\(burned)" : "—")
-                            .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
+                            .font(.system(size: 44, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(burned > 0 ? BojiColor.textPrimary : BojiColor.zeroValueInk)
                             .contentTransition(.numericText())
                         Text(isTodayDayScope ? "kcal 预计全天消耗" : (timeScope == .day ? "kcal 总消耗" : "kcal 日均消耗"))

@@ -171,9 +171,14 @@ struct BojiDietCardShell198<Content: View>: View {
     var embedded: Bool
     var padding: CGFloat
     @ViewBuilder var content: () -> Content
+    @Environment(\.bojiEditorialSurface) private var editorialSurface
 
     var body: some View {
-        if embedded {
+        if editorialSurface {
+            VStack(alignment: .leading, spacing: 12) { content() }
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if embedded {
             VStack(alignment: .leading, spacing: 12) { content() }
                 .padding(padding)
                 .frame(maxWidth: .infinity, alignment: .leading)

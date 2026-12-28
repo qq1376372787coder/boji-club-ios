@@ -714,7 +714,7 @@ struct BojiStudioHome: View {
         case 14..<18: hello = "下午好"
         default: hello = "晚上好"
         }
-        return "\(hello)，\(greetingName)"
+        return "\(hello) \(greetingName)"
     }
 
     private var dateLine: String {
@@ -1350,9 +1350,9 @@ struct BojiStudioHome: View {
     /// BUILD187 #1：占位卡里选好的照片（还没写入），带进全屏编辑页。
     @State private var canvasDraftImage: UIImage?
     @State private var canvasEditorGuide = BojiCanvasLayoutGuide()
-    /// BUILD220：底部三联原生滑出面板状态与半屏抽屉路由。
+    /// BUILD221：底部三联原地跟手形变液态玻璃面板物理驱动（刻意用 @State，避免 120Hz 拖拽重算首页舞台）。
     @State private var selectedHomePanel: BojiHomePanelKind = .training
-    @State private var activeHomeDrawer: BojiHomePanelKind? = nil
+    @State private var deckPhysics = BojiHomeDeckPhysics220()
     /// BUILD182 #3：「我的画面」自动可读性——按照片顶部亮度切换顶栏文字的深浅。
     @ObservedObject private var canvasStore = BojiCanvasStore.shared
 
@@ -1394,12 +1394,17 @@ struct BojiStudioHome: View {
 
                     homeSceneTitle(compact: compact)
 
-                    homeQuickDeck(compact: compact, dockMaxWidth: dockMaxWidth)
+                    Color.clear
+                        .frame(height: compact ? 116 : 122)
+                        .allowsHitTesting(false)
                 }
                 .frame(width: fullWidth, height: safeGeo.size.height, alignment: .top)
 
                 homeForegroundLayers(fullWidth: fullWidth, topSafe: topSafe, stageOriginY: stageOriginY, stageHeight: stageHeight,
                                      screenHeight: safeGeo.size.height + safeGeo.safeAreaInsets.top + safeGeo.safeAreaInsets.bottom)
+
+                homeMorphDeck(compact: compact, dockMaxWidth: dockMaxWidth, viewportHeight: safeGeo.size.height)
+                    .frame(width: fullWidth, height: safeGeo.size.height, alignment: .bottom)
             }
             .frame(width: fullWidth, height: safeGeo.size.height, alignment: .top)
         }
@@ -1495,12 +1500,18 @@ struct BojiStudioHome: View {
         return "可随时自由开练或选训练包"
     }
 
-    private func homeQuickDeck(compact: Bool, dockMaxWidth: CGFloat) -> some View {
+    private func homeMorphDeck(compact: Bool, dockMaxWidth: CGFloat, viewportHeight: CGFloat) -> some View {
         let sleepHours: Double? = (todayHealth?.nightSleep ?? todayHealth?.sleep)?.value
         let stepsCount: Int? = todayHealth?.steps.flatMap { m in m.value > 0 ? Int(m.value.rounded()) : nil }
-        return BojiHomeQuickDeck220(
+        let activeKcal: Int? = store.dayActiveEnergy(on: Date(), health: todayHealth).totalKcal.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
+        return BojiHomeMorphDeckHost220(
             selectedPanel: $selectedHomePanel,
+            physics: deckPhysics,
+            screenHeight: viewportHeight,
+            maxWidth: dockMaxWidth,
+            compact: compact,
             activeWorkout: activeWorkout,
+            exercises: trainingLog.exercises,
             isTodayCompleted: isTodayCompleted,
             trainingTitle: homeDeckTrainingTitle,
             trainingMeta: homeDeckTrainingMeta,
@@ -1514,19 +1525,23 @@ struct BojiStudioHome: View {
             weightKG: weightKilograms,
             sleepHours: sleepHours,
             stepsCount: stepsCount,
+            activeKcal: activeKcal,
             latestAIInsight: latestAIInsight,
             onStartTraining: onStart,
+            onOpenPlanPacks: { showPlanPacks = true },
+            onOpenCardio: { showCardioChoices = true },
             onOpenTrainingTab: onOpenTraining,
             onQuickMeal: onQuickMeal,
+            onOpenDietTab: onOpenRecords,
             onOpenTodayReport: onOpenTodayReport,
             onOpenLastWeekly: onOpenLastWeekly,
-            onOpenDrawer: { kind in activeHomeDrawer = kind }
+            onOpenReports: onOpenReports,
+            onOpenLab: onDaily,
+            onOpenBodyEntry: onOpenBody,
+            onOpenBodyRecords: onOpenBodyRecords,
+            onOpenSense: onOpenSense,
+            onDockTopChanged: { value in dockTopChanged(value) }
         )
-        .frame(maxWidth: dockMaxWidth)
-        .padding(.bottom, compact ? 10 : 14)
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { value in
-            dockTopChanged(value)
-        }
     }
 
     private func dockTopChanged(_ value: CGFloat) {
@@ -1560,6 +1575,9 @@ struct BojiStudioHome: View {
             }
             .task(id: isHomeActive) { await runCoachIfNeeded() }
             .bojiOnChange(of: isHomeActive) { _, active in
+                if !active && deckPhysics.isExpanded {
+                    deckPhysics.collapse(reduceMotion: true)
+                }
                 if active { applyPendingHeroGeometry() }
             }
             // 健康数据只在 .task(id:) 里刷新一次。
@@ -1651,45 +1669,6 @@ struct BojiStudioHome: View {
 
     private func homeSheets<Content: View>(_ content: Content) -> some View {
         content
-            .sheet(item: $activeHomeDrawer) { kind in
-                Group {
-                    switch kind {
-                    case .training:
-                        BojiHomeTrainingDrawer220(
-                            activeWorkout: activeWorkout,
-                            exercises: trainingLog.exercises,
-                            isTodayCompleted: isTodayCompleted,
-                            onStart: onStart,
-                            onOpenPlanPacks: { showPlanPacks = true },
-                            onOpenCardio: { showCardioChoices = true },
-                            onOpenTrainingTab: onOpenTraining
-                        )
-                    case .diet:
-                        BojiHomeDietDrawer220(
-                            ledger: todayEnergyLedger,
-                            nutritionTarget: nutritionTarget,
-                            onQuickMeal: onQuickMeal,
-                            onOpenDietTab: onOpenRecords
-                        )
-                    case .brief:
-                        BojiHomeBriefDrawer220(
-                            weightKG: weightKilograms,
-                            sleepHours: (todayHealth?.nightSleep ?? todayHealth?.sleep)?.value,
-                            stepsCount: todayHealth?.steps.flatMap { m in m.value > 0 ? Int(m.value.rounded()) : nil },
-                            activeKcal: store.dayActiveEnergy(on: Date(), health: todayHealth).totalKcal.flatMap { $0 > 0 ? Int($0.rounded()) : nil },
-                            onOpenTodayReport: onOpenTodayReport,
-                            onOpenLastWeekly: onOpenLastWeekly,
-                            onOpenReports: onOpenReports,
-                            onOpenLab: onDaily,
-                            onOpenBodyEntry: onOpenBody,
-                            onOpenBodyRecords: onOpenBodyRecords,
-                            onOpenSense: onOpenSense
-                        )
-                    }
-                }
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            }
             .sheet(isPresented: $showStageGallery) {
                 BojiStageGallerySheet(palette: theme) { mode in
                     stageRaw = mode.rawValue
@@ -1754,7 +1733,7 @@ struct BojiStudioHome: View {
     ) -> some View {
         // 首页自己弹出的 sheet 也属于「不在前台可视」，
         // 原来只判断账户页与设置页，弹层打开时 hero 仍在 30fps 渲染模糊与 3D 旋转。
-        let anyOverlayPresented = activeHomeDrawer != nil || showPlanPacks || showCardioChoices || showRunLaunch || showCompanion || showCanvasEditor || showStageGallery
+        let anyOverlayPresented = showPlanPacks || showCardioChoices || showRunLaunch || showCompanion || showCanvasEditor || showStageGallery
         // BUILD181 #1：舞台可用区域 = 顶栏下沿到标题上沿之间（还没量到时按新版三联轻面板比例估一个）。
         let shown = visibleStage ?? stageMode
         let geometry = stageGeometry(topSafe: topSafe, stageOriginY: stageOriginY, stageHeight: stageHeight)
@@ -2005,51 +1984,37 @@ struct BojiStudioHome: View {
         }
     }
 
-    // BUILD220：极致精简顶栏，移除右上角与底栏重复的「看数据」和「头像」，把画面空间彻底还给舞台。
+    // BUILD221：右上角极简身份标（问候与姓名 + 精致小圆头像，去掉日期与第 xx 天胶囊，左上彻底留白给舞台）。
     private var headerBar: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(greeting)
-                    .font(.system(size: 18, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-                HStack(spacing: 6) {
-                    Text(dateLine)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+        HStack(alignment: .center, spacing: 8) {
+            Spacer(minLength: 16)
+            Button(action: onOpenMe) {
+                HStack(spacing: 7) {
+                    Text(greeting)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.84))
                         .lineLimit(1)
-                    Button {
-                        showCompanion = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: theme.badgeSymbol)
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(theme.accent)
-                            Text("第 \(companionDays) 天")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(theme.accent.opacity(0.16), in: Capsule())
-                    }
-                    .buttonStyle(.bojiTap)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityLabel("陪伴第 \(companionDays) 天")
+                        .minimumScaleFactor(0.85)
+                    ClubAvatarView(profile: profile, size: 26, ringOpacity: 0.14, ringWidth: 0.5)
                 }
-                if let festival = themeManager.festival() {
-                    Text(festival.greeting)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.bojiTap)
+            .contextMenu {
+                Button {
+                    showCompanion = true
+                } label: {
+                    Label("陪伴第 \(companionDays) 天", systemImage: theme.badgeSymbol)
+                }
+                Button(action: onOpenMe) {
+                    Label("打开我的主页", systemImage: "person")
                 }
             }
-            .layoutPriority(1)
-            Spacer(minLength: 6)
+            .accessibilityLabel("\(greeting)，点击前往我的")
         }
         .padding(.horizontal, 18)
-        .padding(.top, 4)
+        .padding(.top, 2)
     }
 
     private func stat(_ value: String, _ title: String) -> some View {
