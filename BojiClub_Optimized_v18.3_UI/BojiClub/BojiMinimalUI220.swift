@@ -1505,10 +1505,15 @@ struct BojiBodyRecoverySummaryCard220: View {
         }()
 
         let rhrReading = B183MetricTile.reading(.rhr, date: date, insights: insights, health: health)
-        let rhrVal = rhrReading.map { "\($0.value) bpm" }
-            ?? healthDay?.restingHeartRate?.value.map { "\(Int($0.rounded())) bpm" }
-            ?? healthDay?.steps?.value.map { "\(Int($0.rounded()).formatted(.number.grouping(.automatic))) 步" }
-            ?? "—"
+        // Swift 6.2 下扁平可选链 a?.metric?.value 会解包成非可选 Double，
+        // 后面再 .map 会报 "value of type 'Double' has no member 'map'"，
+        // 这里改成先把指标对象取出来，再读它的 .value。
+        let rhrVal: String = {
+            if let r = rhrReading { return "\(r.value) bpm" }
+            if let m = healthDay?.restingHeartRate { return "\(Int(m.value.rounded())) bpm" }
+            if let m = healthDay?.steps { return "\(Int(m.value.rounded()).formatted(.number.grouping(.automatic))) 步" }
+            return "—"
+        }()
         let showingStepsFallback = rhrReading == nil && healthDay?.restingHeartRate?.value == nil && (healthDay?.steps?.value ?? 0) > 0
 
         let hrvReading = B183MetricTile.reading(.hrv, date: date, insights: insights, health: health)
@@ -1744,9 +1749,18 @@ struct BojiAllHealthMetricsPage220: View {
 
     private var dailyMovementHighlightsCard: some View {
         let dayHealth = health.summary(for: date) ?? store.log(for: date).health
-        let stepsStr = dayHealth?.steps?.value.map { "\(Int($0.rounded()).formatted(.number.grouping(.automatic))) 步" } ?? "—"
-        let distStr = dayHealth?.distanceKM?.value.map { String(format: "%.2f 公里", $0) } ?? "—"
-        let flightsStr = dayHealth?.flightsClimbed?.value.map { "\(Int($0.rounded())) 层" } ?? "—"
+        let stepsStr: String = {
+            guard let m = dayHealth?.steps else { return "—" }
+            return "\(Int(m.value.rounded()).formatted(.number.grouping(.automatic))) 步"
+        }()
+        let distStr: String = {
+            guard let m = dayHealth?.distanceKM else { return "—" }
+            return String(format: "%.2f 公里", m.value)
+        }()
+        let flightsStr: String = {
+            guard let m = dayHealth?.flightsClimbed else { return "—" }
+            return "\(Int(m.value.rounded())) 层"
+        }()
 
         return BojiCard {
             VStack(alignment: .leading, spacing: 0) {

@@ -1497,7 +1497,7 @@ struct BojiStudioHome: View {
 
     private func homeQuickDeck(compact: Bool, dockMaxWidth: CGFloat) -> some View {
         let sleepHours: Double? = (todayHealth?.nightSleep ?? todayHealth?.sleep)?.value
-        let stepsCount: Int? = todayHealth?.steps?.value.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
+        let stepsCount: Int? = todayHealth?.steps.flatMap { m in m.value > 0 ? Int(m.value.rounded()) : nil }
         return BojiHomeQuickDeck220(
             selectedPanel: $selectedHomePanel,
             activeWorkout: activeWorkout,
@@ -1675,7 +1675,7 @@ struct BojiStudioHome: View {
                         BojiHomeBriefDrawer220(
                             weightKG: weightKilograms,
                             sleepHours: (todayHealth?.nightSleep ?? todayHealth?.sleep)?.value,
-                            stepsCount: todayHealth?.steps?.value.flatMap { $0 > 0 ? Int($0.rounded()) : nil },
+                            stepsCount: todayHealth?.steps.flatMap { m in m.value > 0 ? Int(m.value.rounded()) : nil },
                             activeKcal: store.dayActiveEnergy(on: Date(), health: todayHealth).totalKcal.flatMap { $0 > 0 ? Int($0.rounded()) : nil },
                             onOpenTodayReport: onOpenTodayReport,
                             onOpenLastWeekly: onOpenLastWeekly,
