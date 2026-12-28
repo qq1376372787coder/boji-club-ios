@@ -1368,7 +1368,7 @@ struct BojiTrainingWeatherSnapshot222: Codable, Equatable, Sendable {
 }
 
 /// 顶部天象动态场景分类（Apple Weather 克制高级微动效）。
-enum BojiTrainingSkyKind222: Equatable, Sendable {
+enum BojiTrainingSkyKind222: Hashable, Equatable, Sendable {
     case clearDay(hot: Bool)
     case sunriseSunset
     case partlyCloudy(isDay: Bool)
