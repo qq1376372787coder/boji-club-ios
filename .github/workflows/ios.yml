@@ -141,6 +141,9 @@ jobs:
         run: |
           set -euo pipefail
           source build/metadata.env
+          # 包体变大（音频资源等）后 ASC 处理时间会超过 15 分钟，
+          # 等更久，避免构建其实已上传成功却误报这一步失败。
+          export WAIT_SECONDS=2700
           bash scripts/testflight.sh "$MARKETING_VERSION" "$BUILD_NUMBER" "$BETA_GROUP"
 
       - name: 上传产物
