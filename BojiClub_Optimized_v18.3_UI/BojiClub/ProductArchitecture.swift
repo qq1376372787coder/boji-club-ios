@@ -80,8 +80,8 @@ struct ClubPlanHub: View {
     @State private var openWorkoutAfterPrep = false
     @State private var editingPack: ManualPlanTemplate?
     @State private var showCreatePack = false
-    /// 独立隔离的页头滚动状态：避免滑过 8pt 时触发整个 ClubPlanHub 重新求值掉帧。
-    @State private var headerScrollBox = BojiHeaderScrollBox()
+    /// BUILD223 4A：控制整月日历与单周折叠状态（点击「展开全部动作」自动折为单周，腾出空间原地展开清单）。
+    @State private var showingMonthCalendar: Bool = true
     /// BUILD214：往期补记页、调整动作和组数页、往后推页（都由本页托管，卡片在懒加载容器里挂不住 push）。
     @State private var backfillRoute: BojiBackfillRoute?
     @State private var adjustDayRoute: PlanMoveRoute?
@@ -131,110 +131,86 @@ struct ClubPlanHub: View {
         return cycles.first { $0.dates.contains(today) && $0.end >= today }
             ?? cycles.filter { $0.start > today }.min { $0.start < $1.start }
     }
-    private var cycleTitle: String? {
-        guard let currentCycle else { return nil }
-        return currentCycle.dates.contains(ClubDates.key(Date())) ? "当前计划" : "即将开始"
-    }
-    private var cycleDetail: String? {
-        guard let cycle = currentCycle else { return nil }
-        return "\(compactCycleLabel(cycle))，\(cycle.plannedDates.count) 个训练日"
-    }
 
-    /// 右上角「+」菜单：自由开练 / 常用训练包 / 我的周期计划 / AI 生成计划 / 编排周计划。
-    @ViewBuilder
-    private func createMenu(iconStyle: Bool) -> some View {
-        Menu {
-            if ClubDates.calendar.isDateInToday(selectedDate) && hasActiveOrUnconfirmedWorkoutToday {
-                Button {
-                    BojiHaptics.selection()
-                    openAfterPreview()
-                } label: {
-                    Label("继续当前训练", systemImage: "play.fill")
-                }
-
-                Divider()
-            }
-
+    /// 顶栏右上角三枚原生液态玻璃紧凑胶囊：动作库 / 计划 / 训练包（彻底去除原三个点按钮）。
+    private var topRightGlassPills: some View {
+        HStack(spacing: 6) {
             Button {
-                BojiHaptics.selection()
-                EnvelopePresenter.shared.requireAccess(.editPlan, hasAccess: membership.hasMemberAccess) {
-                    showCreationSheet = true
-                }
+                BojiHaptics.tick()
+                if resumePastIfNeeded() { return }
+                if ClubDates.calendar.isDateInToday(selectedDate), let overnightResume { overnightResume(); return }
+                searchDate = selectedDate
+                searchSeed = []
+                showLibrary = true
             } label: {
-                Label("自由开练", systemImage: "bolt.fill")
+                Text("动作库")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .bojiControlGlass(in: Capsule(), interactive: true)
             }
+            .buttonStyle(.bojiTap)
+            .accessibilityIdentifier("plan-open-library")
+            .accessibilityLabel("打开动作库")
 
             Button {
-                BojiHaptics.selection()
-                showPlanPacks = true
-            } label: {
-                Label("常用训练包", systemImage: "square.stack.3d.up")
-            }
-
-            Divider()
-
-            Button {
-                BojiHaptics.selection()
+                BojiHaptics.tick()
                 planRoute = PlanListRoute(cycleStart: currentCycle?.start)
             } label: {
-                Label(cycleTitle ?? "我的周期计划", systemImage: "calendar.badge.clock")
+                Text("计划")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .bojiControlGlass(in: Capsule(), interactive: true)
             }
+            .buttonStyle(.bojiTap)
+            .accessibilityIdentifier("training-header-plans")
+            .accessibilityLabel("打开我的计划")
 
             Button {
-                BojiHaptics.selection()
-                EnvelopePresenter.shared.requireAccess(.generatePlan, hasAccess: membership.hasMemberAccess) {
-                    showGenerator = true
-                }
+                BojiHaptics.tick()
+                showPlanPacks = true
             } label: {
-                Label("AI 生成训练计划", systemImage: "sparkles")
+                Text("训练包")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .bojiControlGlass(in: Capsule(), interactive: true)
             }
-
-            Button {
-                BojiHaptics.selection()
-                EnvelopePresenter.shared.requireAccess(.editPlan, hasAccess: membership.hasMemberAccess) {
-                    showManualPlan = true
-                }
-            } label: {
-                Label("编排周计划", systemImage: "calendar.badge.plus")
-            }
-        } label: {
-            if iconStyle {
-                BojiTabHeaderIcon(symbol: "ellipsis")
-            } else {
-                Label("更多训练与计划选项", systemImage: "ellipsis")
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 17, weight: .semibold))
-            }
+            .buttonStyle(.bojiTap)
+            .accessibilityIdentifier("training-header-packs")
+            .accessibilityLabel("打开常用训练包")
         }
-        .accessibilityLabel("更多训练与计划选项")
-        .accessibilityIdentifier("training-create-menu")
+        .clubGlassGroup(spacing: 6)
     }
 
-    /// 顶栏原生液态玻璃胶囊按钮「动作库」（直达全部动作库与 Q 自动识别标记）。
-    private var librarySearchButton: some View {
-        Button {
-            BojiHaptics.tick()
-            if resumePastIfNeeded() { return }
-            if ClubDates.calendar.isDateInToday(selectedDate), let overnightResume { overnightResume(); return }
-            searchDate = selectedDate
-            searchSeed = []
-            showLibrary = true
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "dumbbell")
-                    .font(.system(size: 12.5, weight: .semibold))
-                Text("动作库")
-                    .font(.system(size: 13.5, weight: .semibold))
-            }
-            .foregroundStyle(BojiColor.textPrimary)
-            .padding(.horizontal, 13)
-            .frame(height: 36)
-            .bojiLiquidGlass(in: Capsule(), interactive: true)
-            .contentShape(Capsule())
+    private func openSelectedDaySummary() {
+        let dayLog = store.log(for: selectedDate)
+        let sessions = ClubWorkoutSummaryRules.available(state: store.state, date: selectedDate)
+        if sessions.count > 1 {
+            daySessionsRoute = ClubDaySessionRoute(date: selectedDate)
+        } else if let sessionID = sessions.last
+                    ?? dayLog.activeWorkoutSessionID
+                    ?? dayLog.workoutSessions?.last(where: { $0.cancelledAt == nil })?.id {
+            summarySessionRoute = PlanListSummaryRoute(date: selectedDate, sessionID: sessionID)
+        } else {
+            openWorkout()
         }
-        .buttonStyle(.bojiTap)
-        .accessibilityIdentifier("plan-open-library")
-        .accessibilityLabel("打开动作库")
+    }
+
+    private func startExtraWorkoutOnSelectedDate() {
+        EnvelopePresenter.shared.requireAccess(.addWorkout, hasAccess: membership.hasMemberAccess) {
+            if store.addWorkoutSession(on: selectedDate, copyPlan: false) {
+                pendingExtraSessionID = store.log(for: selectedDate).activeWorkoutSessionID
+                showCreationSheet = true
+            }
+        }
     }
 
     private var isAtmosphereLive: Bool {
@@ -259,32 +235,41 @@ struct ClubPlanHub: View {
     }
 
     var body: some View {
-        // BUILD222：顶部实时天气氛围微光与动效 + 全开 31 天微浮雕圆环日历 + 当日动作清单 + 底部悬浮 4 键液态玻璃栏。
+        // BUILD223：固定单屏布局（彻底禁外层上下滑动）+ Apple Weather 级高辨识天幕 + 顶部三胶囊 + 紧致徽章日历 + 4A 折叠清单 + 右下紧致双键。
         ZStack(alignment: .top) {
-        BojiTrainingTopAtmosphere222(isActive: isAtmosphereLive)
-            .zIndex(0)
+            BojiTrainingTopAtmosphere222(isActive: isAtmosphereLive)
+                .zIndex(0)
 
-        ScrollView(showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 0) {
                 if embeddedInShell {
-                    Color.clear.frame(height: BojiTabHeader<EmptyView>.contentTopInset - 22).accessibilityHidden(true)
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("训练")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 8)
+                        topRightGlassPills
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
                 }
-                if !embeddedInShell {
-                    BojiPageHeader(
-                        eyebrow: "",
-                        title: cycleTitle ?? "训练计划",
-                        subtitle: cycleDetail ?? "自定义每周训练安排"
-                    )
-                    .padding(.horizontal, 20)
+
+                HStack {
+                    Spacer(minLength: 0)
+                    BojiTrainingWeatherWhisper222()
                 }
+                .padding(.horizontal, 20)
+
                 if let pendingJob = latestPendingPlanJob {
                     pendingPlanJobBanner(pendingJob)
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 6)
                 }
 
-                // 图 1 灵魂：默认完整 31 天微浮雕圆环日历（支持横滑翻月与轻点月份折叠周历）
                 BojiTrainingMedallionCalendar222(
                     selectedDate: $selectedDate,
+                    showingMonth: $showingMonthCalendar,
                     onQuickAdvanceToToday: { target in
                         advanceRoute = PlanAdvanceRoute(date: Date(), source: target)
                     },
@@ -301,17 +286,25 @@ struct ClubPlanHub: View {
                         } else {
                             adjustDayRoute = PlanMoveRoute(date: target)
                         }
-                    }
+                    },
+                    onQuickBackfill: { newSession in
+                        backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: newSession)
+                    },
+                    onQuickCardio: { showCardioChoices = true },
+                    onAddExtraWorkout: ClubDates.key(selectedDate) < ClubDates.key(Date()) ? nil : {
+                        startExtraWorkoutOnSelectedDate()
+                    },
+                    resumeOvernight: overnightResume
                 )
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 18)
                 .id("training-calendar")
 
-                BojiEditorialDivider220(verticalPadding: 2)
-                    .padding(.horizontal, 20)
+                BojiEditorialDivider220(verticalPadding: 8)
+                    .padding(.horizontal, 18)
 
-                // 下半区：直接展示选中日期的动作、计划或休息日（替代原图最近记录）
                 BojiTrainingDayContent222(
                     date: selectedDate,
+                    isCalendarMonthExpanded: $showingMonthCalendar,
                     openWorkout: openWorkout,
                     onAdjustDay: {
                         if ClubDates.key(selectedDate) < ClubDates.key(Date()) {
@@ -320,114 +313,46 @@ struct ClubPlanHub: View {
                             adjustDayRoute = PlanMoveRoute(date: selectedDate)
                         }
                     },
-                    onOpenSummary: {
-                        let dayLog = store.log(for: selectedDate)
-                        let sessions = ClubWorkoutSummaryRules.available(state: store.state, date: selectedDate)
-                        if sessions.count > 1 {
-                            daySessionsRoute = ClubDaySessionRoute(date: selectedDate)
-                        } else if let sessionID = sessions.last
-                                    ?? dayLog.activeWorkoutSessionID
-                                    ?? dayLog.workoutSessions?.last(where: { $0.cancelledAt == nil })?.id {
-                            summarySessionRoute = PlanListSummaryRoute(date: selectedDate, sessionID: sessionID)
-                        } else {
-                            openWorkout()
-                        }
-                    },
-                    onMove: { moveRoute = PlanMoveRoute(date: selectedDate) },
-                    onRest: { restDate = selectedDate; showRestConfirm = true },
-                    onAdvanceToToday: {
-                        advanceRoute = PlanAdvanceRoute(date: Date(), source: selectedDate)
-                    },
+                    onOpenSummary: { openSelectedDaySummary() },
                     onBackfill: { newSession in
                         backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: newSession)
-                    },
-                    onOpenCardio: { showCardioChoices = true },
-                    onAddExtraWorkout: ClubDates.key(selectedDate) < ClubDates.key(Date()) ? nil : {
-                        EnvelopePresenter.shared.requireAccess(.addWorkout, hasAccess: membership.hasMemberAccess) {
-                            if store.addWorkoutSession(on: selectedDate, copyPlan: false) {
-                                pendingExtraSessionID = store.log(for: selectedDate).activeWorkoutSessionID
-                                showCreationSheet = true
-                            }
-                        }
                     },
                     resumeOvernight: overnightResume,
                     selectDate: { selectedDate = $0 }
                 )
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 18)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .id("training-day-card")
-            }
-            // BUILD188 #8：iOS 17 量滚动位置用的探针（iOS 18 直接读滚动偏移），不占高度。
-            .overlay(alignment: .top) { BojiScrollProbe() }
-            .padding(.bottom, 24)
-            .frame(maxWidth: ClubUI.contentWidth)
-            .frame(maxWidth: .infinity)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            BojiTrainingFloatingDock222(
-                date: selectedDate,
-                openWorkout: openWorkout,
-                openPlanCreation: {
-                    EnvelopePresenter.shared.requireAccess(.editPlan, hasAccess: membership.hasMemberAccess) {
-                        showCreationSheet = true
-                    }
-                },
-                onOpenMyPlans: {
-                    planRoute = PlanListRoute(cycleStart: currentCycle?.start)
-                },
-                onOpenPacks: {
-                    showPlanPacks = true
-                },
-                onOpenSummary: {
-                    let dayLog = store.log(for: selectedDate)
-                    let sessions = ClubWorkoutSummaryRules.available(state: store.state, date: selectedDate)
-                    if sessions.count > 1 {
-                        daySessionsRoute = ClubDaySessionRoute(date: selectedDate)
-                    } else if let sessionID = sessions.last
-                                ?? dayLog.activeWorkoutSessionID
-                                ?? dayLog.workoutSessions?.last(where: { $0.cancelledAt == nil })?.id {
-                        summarySessionRoute = PlanListSummaryRoute(date: selectedDate, sessionID: sessionID)
-                    } else {
-                        openWorkout()
-                    }
-                },
-                onAddExtraWorkout: ClubDates.key(selectedDate) < ClubDates.key(Date()) ? nil : {
-                    EnvelopePresenter.shared.requireAccess(.addWorkout, hasAccess: membership.hasMemberAccess) {
-                        if store.addWorkoutSession(on: selectedDate, copyPlan: false) {
-                            pendingExtraSessionID = store.log(for: selectedDate).activeWorkoutSessionID
+
+                BojiTrainingFloatingDock222(
+                    date: selectedDate,
+                    openWorkout: openWorkout,
+                    openPlanCreation: {
+                        EnvelopePresenter.shared.requireAccess(.editPlan, hasAccess: membership.hasMemberAccess) {
                             showCreationSheet = true
                         }
-                    }
-                },
-                onBackfill: { newSession in
-                    backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: newSession)
-                },
-                onAdjustDay: {
-                    if ClubDates.key(selectedDate) < ClubDates.key(Date()) {
-                        backfillRoute = BojiBackfillRoute(date: selectedDate)
-                    } else {
-                        adjustDayRoute = PlanMoveRoute(date: selectedDate)
-                    }
-                },
-                resumeOvernight: overnightResume
-            )
-        }
-        .zIndex(1)
-        .modifier(BojiScrolledPastHeaderState(threshold: 8, state: headerScrollBox.state))
-        if embeddedInShell {
-            BojiObservedTabHeader(
-                title: "训练",
-                scrollState: headerScrollBox.state,
-                canvasColor: BojiColor.editorialCanvas,
-                fadeOnlyWhenScrolled: true
-            ) {
-                HStack(spacing: 8) {
-                    librarySearchButton
-                    createMenu(iconStyle: true)
-                }
-                .clubGlassGroup(spacing: 8)
+                    },
+                    onOpenSummary: { openSelectedDaySummary() },
+                    onAddExtraWorkout: ClubDates.key(selectedDate) < ClubDates.key(Date()) ? nil : {
+                        startExtraWorkoutOnSelectedDate()
+                    },
+                    onBackfill: { newSession in
+                        backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: newSession)
+                    },
+                    onAdjustDay: {
+                        if ClubDates.key(selectedDate) < ClubDates.key(Date()) {
+                            backfillRoute = BojiBackfillRoute(date: selectedDate)
+                        } else {
+                            adjustDayRoute = PlanMoveRoute(date: selectedDate)
+                        }
+                    },
+                    onOpenCardio: { showCardioChoices = true },
+                    resumeOvernight: overnightResume
+                )
             }
-            .zIndex(2)
-        }
+            .frame(maxWidth: ClubUI.contentWidth, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .zIndex(1)
         }
         .background(BojiColor.editorialCanvas.ignoresSafeArea())
         .environment(\.bojiEditorialSurface, true)
@@ -436,7 +361,7 @@ struct ClubPlanHub: View {
         .toolbar(embeddedInShell ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if !embeddedInShell { createMenu(iconStyle: false) }
+                if !embeddedInShell { topRightGlassPills }
             }
         }
         .onAppear {
@@ -722,23 +647,6 @@ struct ClubPlanHub: View {
             }
         }
         .transition(.opacity.combined(with: .move(edge: .top)))
-    }
-
-    private func compactCycleLabel(_ cycle: TrainingCycle) -> String {
-        guard let start = ClubDates.date(fromKey: cycle.start),
-              let end = ClubDates.date(fromKey: cycle.end) else { return cycle.label }
-        let calendar = ClubDates.calendar
-        let startYear = calendar.component(.year, from: start)
-        let endYear = calendar.component(.year, from: end)
-        let startMonth = calendar.component(.month, from: start)
-        let endMonth = calendar.component(.month, from: end)
-        if startYear != endYear {
-            return "\(ClubDates.label(start, format: "yyyy年M月d日"))—\(ClubDates.label(end, format: "yyyy年M月d日"))"
-        }
-        if startMonth == endMonth {
-            return "\(ClubDates.label(start, format: "M月d日"))—\(ClubDates.label(end, format: "d日"))"
-        }
-        return "\(ClubDates.label(start, format: "M月d日"))—\(ClubDates.label(end, format: "M月d日"))"
     }
 
     // MARK: - BUILD197-v9：同一行双液态玻璃入口——左「动作库搜索框」+ 右「我的计划」醒目胶囊（不叠罗汉、一眼可见）

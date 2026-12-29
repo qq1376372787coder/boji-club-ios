@@ -2,16 +2,16 @@ import SwiftUI
 import UIKit
 import CoreLocation
 
-// MARK: - BUILD222：苹果原生液态玻璃交互与编辑美学组件层
-// 1) 首页底部单张原生液态玻璃卡（收起态三栏精要 + 曜石黑开始训练 + 记一餐双键；1:1 跟手上滑展开老版本一屏全览）
-// 2) 训练页「实时天气氛围微光与动效 + 全开 31 天圆形徽章日历 + 当日动作清单 + 底部悬浮 4 键液态玻璃栏」
+// MARK: - BUILD223：苹果原生液态玻璃交互与编辑美学组件层
+// 1) 首页底部贴底单张原生液态玻璃抽屉（连 Tab 栏 + 紧致双键 + 展开止于今日饮水 + 无框四列健康带）
+// 2) 训练页「Apple Weather 级高辨识天幕微动效 + 固定单屏紧致圆环日历 + 4A 展开折周历 + 顶栏三胶囊 + 底部靠右紧致双键」
 // 3) 记录页「无框全幅铺开式」纯白 / 纯黑画布精要组件
 
 // MARK: - 独立 120Hz 物理形变控制器（纯净苹果阻尼弹簧，零多余光圈特效）
 
 @MainActor
 final class BojiHomeDeckPhysics220: ObservableObject {
-    /// 0 = 156pt 单张悬浮液态玻璃卡，1 = 77% 展开原生液态玻璃今日全览；支持橡皮筋微过冲 [-0.08 ... 1.06]
+    /// 0 = 148pt 贴底原生液态玻璃抽屉，1 = 展开至今日饮水的紧凑全览；支持橡皮筋微过冲 [-0.08 ... 1.06]
     @Published var progress: CGFloat = 0
     @Published var isExpanded: Bool = false
     @Published var isDragging: Bool = false
@@ -65,7 +65,7 @@ final class BojiHomeDeckPhysics220: ObservableObject {
         if reduceMotion {
             progress = 1
         } else {
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+            withAnimation(.spring(response: 0.40, dampingFraction: 0.85)) {
                 progress = 1
             }
         }
@@ -78,14 +78,14 @@ final class BojiHomeDeckPhysics220: ObservableObject {
         if reduceMotion {
             progress = 0
         } else {
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                 progress = 0
             }
         }
     }
 }
 
-// MARK: - 首页底部单张原生液态玻璃卡宿主（1B 极简双键 + 上滑 1:1 展开老版本今日全览）
+// MARK: - 首页底部贴底原生液态玻璃抽屉（直接连 Tab 栏 + 紧致居中双键 + 展开止于今日饮水）
 
 struct BojiHomeMorphDeckHost220: View {
     @ObservedObject var physics: BojiHomeDeckPhysics220
@@ -93,7 +93,6 @@ struct BojiHomeMorphDeckHost220: View {
     let maxWidth: CGFloat
     let compact: Bool
     let activeWorkout: ActiveWorkoutSnapshot?
-    let exercises: [Exercise]
     let isTodayCompleted: Bool
     let trainingSetsDone: Int
     let trainingSetsTotal: Int
@@ -112,25 +111,15 @@ struct BojiHomeMorphDeckHost220: View {
     let sleepHours: Double?
     let stepsCount: Int?
     let activeKcal: Int?
-    let latestAIInsight: String?
     let onStartTraining: () -> Void
-    let onOpenPlanPacks: () -> Void
-    let onOpenCardio: () -> Void
     let onOpenTrainingTab: () -> Void
     let onQuickMeal: (String) -> Void
     let onOpenDietTab: () -> Void
-    let onOpenTodayReport: () -> Void
-    let onOpenLastWeekly: () -> Void
-    let onOpenReports: () -> Void
-    let onOpenLab: () -> Void
     let onOpenBodyEntry: () -> Void
     let onOpenBodyRecords: () -> Void
-    let onOpenSense: () -> Void
     let onDockTopChanged: (CGFloat) -> Void
 
     @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var ai: AIService
-    @EnvironmentObject private var weekly: WeeklyReviewService
     @EnvironmentObject private var health: HealthDataService
     @ObservedObject private var homeTiles = BojiHomeTilesStore.shared
     @ObservedObject private var bodyInsightsStore = B180BodyInsightsStore.shared
@@ -140,20 +129,12 @@ struct BojiHomeMorphDeckHost220: View {
     @State private var verticalDragLocked: Bool = false
     @State private var showTilesEditor: Bool = false
 
-    private let collapsedHeight: CGFloat = 156
+    private let collapsedHeight: CGFloat = 148
     private var expandedHeight: CGFloat {
-        max(480, min(670, screenHeight * 0.77))
+        min(screenHeight * 0.74, 456)
     }
     private var travelDistance: CGFloat {
-        max(220, expandedHeight - collapsedHeight)
-    }
-
-    private var dailyUnread: Bool {
-        B180ClubAIStatus.dailyUnread(store: store, ai: ai)
-    }
-
-    private var weeklyUnread: Bool {
-        B180ClubAIStatus.weeklyUnread(store: store, ai: ai)
+        max(180, expandedHeight - collapsedHeight)
     }
 
     private var phaseTitle: String {
@@ -168,19 +149,29 @@ struct BojiHomeMorphDeckHost220: View {
         return "\(ClubDates.label(Date(), format: "M月d日")) \(names[max(0, min(6, weekday - 1))])"
     }
 
+    private var dockShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: 30,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: 30,
+            style: .continuous
+        )
+    }
+
     var body: some View {
         let p = max(0, min(1.06, physics.progress))
         let showingMorph = p > 0.02 || physics.isDragging || physics.isExpanded
 
         ZStack(alignment: .bottom) {
-            // 顶部柔和虚化遮罩：保留顶部舞台呼吸感，轻点任意处平滑缩回单张卡
+            // 顶部柔和虚化遮罩：保留上方大片舞台呼吸感，轻点任意处平滑缩回
             if p > 0.01 {
                 ZStack {
                     Rectangle()
                         .fill(.ultraThinMaterial)
-                        .opacity(min(0.64, Double(p) * 0.68))
+                        .opacity(min(0.56, Double(p) * 0.60))
                     Color.black
-                        .opacity(min(0.20, Double(p) * 0.22))
+                        .opacity(min(0.16, Double(p) * 0.18))
                 }
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
@@ -190,11 +181,9 @@ struct BojiHomeMorphDeckHost220: View {
                 .accessibilityLabel("收起面板")
             }
 
-            // 收起态单张卡常驻 ZStack：上滑拖动期间绝不卸载，保证 1:1 垂直拖拽手势全程不断裂
-            collapsedSingleCard
+            // 收起态贴底单卡常驻 ZStack：上滑拖动期间绝不卸载，保证 1:1 拖拽手势全程不断裂
+            collapsedGroundedDock
                 .frame(maxWidth: maxWidth)
-                .padding(.horizontal, 16)
-                .padding(.bottom, compact ? 10 : 14)
                 .opacity(showingMorph ? 0 : 1)
                 .allowsHitTesting(!physics.isExpanded)
                 .accessibilityHidden(showingMorph)
@@ -220,10 +209,10 @@ struct BojiHomeMorphDeckHost220: View {
         }
     }
 
-    // MARK: 收起态：单张原生悬浮液态玻璃卡（三栏精要 + 曜石黑开始训练 + 记一餐双键）
+    // MARK: 收起态：贴底连 Tab 栏单张原生液态玻璃抽屉（三栏精要 + 紧凑居中双键）
 
-    private var collapsedSingleCard: some View {
-        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+    private var collapsedGroundedDock: some View {
+        let shape = dockShape
         return VStack(spacing: 0) {
             Button {
                 physics.expand(reduceMotion: reduceMotion)
@@ -231,7 +220,7 @@ struct BojiHomeMorphDeckHost220: View {
                 HStack(spacing: 5) {
                     Capsule(style: .continuous)
                         .fill(BojiColor.textTertiary.opacity(0.34))
-                        .frame(width: 32, height: 3.5)
+                        .frame(width: 34, height: 3.5)
                     Image(systemName: "chevron.compact.up")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(BojiColor.textTertiary.opacity(0.68))
@@ -243,7 +232,7 @@ struct BojiHomeMorphDeckHost220: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("home-dock-toggle")
             .accessibilityLabel("展开今日详细数据")
-            .padding(.top, 4)
+            .padding(.top, 5)
 
             threeColumnSummaryRow(inExpanded: false)
                 .padding(.top, 2)
@@ -251,20 +240,25 @@ struct BojiHomeMorphDeckHost220: View {
             Spacer(minLength: 6)
 
             dockActionRow(inExpanded: false)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 18)
+                .padding(.bottom, compact ? 10 : 12)
         }
         .frame(maxWidth: .infinity)
         .frame(height: collapsedHeight)
         .background {
-            Color.clear
-                .contentShape(shape)
-                .onTapGesture {
-                    physics.expand(reduceMotion: reduceMotion)
-                }
+            ZStack {
+                Color.clear
+                    .clubFloatingGlass(in: shape)
+                Color.clear
+                    .contentShape(shape)
+                    .onTapGesture {
+                        physics.expand(reduceMotion: reduceMotion)
+                    }
+            }
+            .ignoresSafeArea(edges: .bottom)
         }
+        .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.06), radius: 14, y: -3)
         .contentShape(shape)
-        .clubFloatingGlass(in: shape)
         .simultaneousGesture(
             DragGesture(minimumDistance: 8, coordinateSpace: .global)
                 .onChanged { value in
@@ -297,34 +291,24 @@ struct BojiHomeMorphDeckHost220: View {
         .accessibilityIdentifier("home_deck_single_card")
     }
 
-    // MARK: 展开态：1:1 原地生长为原生液态玻璃今日全览（复刻老版本一屏全览精髓）
+    // MARK: 展开态：1:1 原地贴底生长，仅展示至「今日饮水」为止，简洁通透
 
     private func morphingSheet(progress p: CGFloat) -> some View {
         let clampedP = max(0, min(1, p))
         let rawHeight = collapsedHeight + (expandedHeight - collapsedHeight) * max(-0.08, p)
-        let horizontalInset = 16 * max(0, 1 - min(1, p * 1.45))
-        let topRadius = 28 + 6 * clampedP
-        let bottomRadius = 28 * max(0, 1 - min(1, p * 1.6))
-        let bottomMargin = (compact ? 10.0 : 14.0) * max(0, 1 - min(1, p * 1.6))
         let contentAlpha = max(0, min(1, (p - 0.14) / 0.48))
-        let contentLift = (1 - clampedP) * 20
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: topRadius,
-            bottomLeadingRadius: bottomRadius,
-            bottomTrailingRadius: bottomRadius,
-            topTrailingRadius: topRadius,
-            style: .continuous
-        )
+        let contentLift = (1 - clampedP) * 18
+        let shape = dockShape
 
         return ZStack(alignment: .top) {
             ZStack {
                 Color.clear
                     .clubFloatingGlass(in: shape)
                 shape
-                    .fill(BojiColor.editorialCanvas.opacity(scheme == .dark ? 0.82 * clampedP : 0.88 * clampedP))
+                    .fill(BojiColor.editorialCanvas.opacity(scheme == .dark ? 0.80 * clampedP : 0.86 * clampedP))
             }
             .clipShape(shape)
-            .ignoresSafeArea(edges: clampedP > 0.75 ? .bottom : [])
+            .ignoresSafeArea(edges: .bottom)
 
             VStack(spacing: 0) {
                 expandedHeader(contentAlpha: contentAlpha)
@@ -345,41 +329,24 @@ struct BojiHomeMorphDeckHost220: View {
                     )
 
                 if contentAlpha > 0.02 {
-                    ScrollView(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 18) {
-                            expandedHealthTilesSection
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            expandedBorderlessHealthStrip
                             Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-                            expandedNutritionSection
-                            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-                            expandedTrainingSection
-                            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-                            expandedClubAIAndDevicesSection
+                            expandedNutritionAndWaterSection
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 14)
-                        .padding(.bottom, 18)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 12)
+                        .padding(.bottom, 12)
                     }
+                    .scrollBounceBehavior(.basedOnSize)
                     .opacity(contentAlpha)
                     .offset(y: contentLift)
 
-                    // 底部吸底极简双键：与收起态完全一致，随时一键开练或记餐
                     dockActionRow(inExpanded: true)
                         .padding(.horizontal, 18)
-                        .padding(.top, 10)
-                        .padding(.bottom, 14)
-                        .background {
-                            LinearGradient(
-                                stops: [
-                                    .init(color: BojiColor.editorialCanvas.opacity(0.0), location: 0.0),
-                                    .init(color: BojiColor.editorialCanvas.opacity(0.76), location: 0.45),
-                                    .init(color: BojiColor.editorialCanvas.opacity(0.95), location: 1.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .ignoresSafeArea(edges: .bottom)
-                            .allowsHitTesting(false)
-                        }
+                        .padding(.top, 8)
+                        .padding(.bottom, compact ? 10 : 12)
                         .opacity(contentAlpha)
                 }
             }
@@ -387,22 +354,20 @@ struct BojiHomeMorphDeckHost220: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: max(collapsedHeight * 0.9, rawHeight), alignment: .top)
-        .padding(.horizontal, horizontalInset)
-        .padding(.bottom, bottomMargin)
-        .shadow(color: .black.opacity(scheme == .dark ? 0.42 : 0.14), radius: 28, y: -4)
+        .shadow(color: .black.opacity(scheme == .dark ? 0.36 : 0.10), radius: 22, y: -4)
     }
 
     private func expandedHeader(contentAlpha: CGFloat) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             Capsule(style: .continuous)
                 .fill(BojiColor.textTertiary.opacity(0.36))
-                .frame(width: 38, height: 4.5)
-                .padding(.top, 10)
+                .frame(width: 36, height: 4)
+                .padding(.top, 8)
 
             HStack(alignment: .center, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(phaseTitle)
-                        .font(.system(size: 19, weight: .bold))
+                        .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(BojiColor.textPrimary)
                     Text(todayDateLabel)
                         .font(.subheadline)
@@ -413,25 +378,25 @@ struct BojiHomeMorphDeckHost220: View {
                     physics.collapse(reduceMotion: reduceMotion)
                 } label: {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12.5, weight: .bold))
                         .foregroundStyle(BojiColor.textSecondary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 30, height: 30)
                         .bojiControlGlass(in: Circle(), interactive: true)
                 }
                 .buttonStyle(.bojiTap)
                 .accessibilityLabel("收起面板")
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 20)
             .opacity(max(0.35, contentAlpha))
 
             threeColumnSummaryRow(inExpanded: true)
-                .padding(.horizontal, 4)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
 
             Rectangle()
                 .fill(BojiColor.editorialHairline)
                 .frame(height: 0.5)
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 20)
                 .opacity(contentAlpha)
         }
     }
@@ -461,7 +426,7 @@ struct BojiHomeMorphDeckHost220: View {
 
             Rectangle()
                 .fill(BojiColor.editorialHairline)
-                .frame(width: 0.5, height: 42)
+                .frame(width: 0.5, height: 40)
                 .padding(.top, 8)
 
             summaryColumn(
@@ -484,7 +449,7 @@ struct BojiHomeMorphDeckHost220: View {
 
             Rectangle()
                 .fill(BojiColor.editorialHairline)
-                .frame(width: 0.5, height: 42)
+                .frame(width: 0.5, height: 40)
                 .padding(.top, 8)
 
             summaryColumn(
@@ -500,7 +465,7 @@ struct BojiHomeMorphDeckHost220: View {
                 Color.clear
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 8)
     }
 
     private func summaryColumn<Visual: View>(
@@ -549,7 +514,7 @@ struct BojiHomeMorphDeckHost220: View {
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: 共享模块 2：1B 极简双键操作栏（曜石黑开始训练 + 透明玻璃记一餐，长按展开更多记餐与喝水）
+    // MARK: 共享模块 2：紧致居中双液态玻璃胶囊（黑钮贴合文字长度，告别全宽大黑块）
 
     private func dockActionRow(inExpanded: Bool) -> some View {
         let isActive = activeWorkout != nil
@@ -560,87 +525,90 @@ struct BojiHomeMorphDeckHost220: View {
             ? "doc.text"
             : (hasPlannedExercises ? "play.fill" : "bolt.fill")
 
-        return HStack(spacing: 8) {
-            Button {
-                BojiHaptics.tick()
-                if inExpanded { physics.collapse(reduceMotion: reduceMotion) }
-                if isTodayCompleted && activeWorkout == nil {
-                    onOpenTrainingTab()
-                } else {
-                    onStartTraining()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if isActive {
-                        Circle()
-                            .fill(BojiColor.emerald)
-                            .frame(width: 7, height: 7)
-                    } else {
-                        Image(systemName: primaryIcon)
-                            .font(.system(size: 13.5, weight: .semibold))
-                    }
-                    Text(primaryLabel)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.86)
-                }
-                .foregroundStyle(BojiColor.invertedInk)
-                .padding(.horizontal, 16)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .bojiProminentGlass(in: Capsule(), interactive: true)
-            }
-            .buttonStyle(.bojiTap)
-            .accessibilityIdentifier("home_deck_training_cta")
-
-            Button {
-                BojiHaptics.tick()
-                triggerQuickMeal("照片", fromExpanded: inExpanded)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "camera.fill")
-                        .font(.system(size: 13.5, weight: .semibold))
-                    Text("记一餐")
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(BojiColor.textPrimary)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 16)
-                .frame(height: 44)
-                .bojiControlGlass(in: Capsule(), interactive: true)
-            }
-            .buttonStyle(.bojiTap)
-            .contextMenu {
+        return HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            HStack(spacing: 10) {
                 Button {
+                    BojiHaptics.tick()
+                    if inExpanded { physics.collapse(reduceMotion: reduceMotion) }
+                    if isTodayCompleted && activeWorkout == nil {
+                        onOpenTrainingTab()
+                    } else {
+                        onStartTraining()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isActive {
+                            Circle()
+                                .fill(BojiColor.emerald)
+                                .frame(width: 6.5, height: 6.5)
+                        } else {
+                            Image(systemName: primaryIcon)
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        Text(primaryLabel)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(BojiColor.invertedInk)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 18)
+                    .frame(height: 40)
+                    .bojiProminentGlass(in: Capsule(), interactive: true)
+                }
+                .buttonStyle(.bojiTap)
+                .accessibilityIdentifier("home_deck_training_cta")
+
+                Button {
+                    BojiHaptics.tick()
                     triggerQuickMeal("照片", fromExpanded: inExpanded)
                 } label: {
-                    Label("拍照记餐", systemImage: "camera.fill")
+                    HStack(spacing: 5) {
+                        Image(systemName: "camera.fill")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("记一餐")
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 16)
+                    .frame(height: 40)
+                    .bojiControlGlass(in: Capsule(), interactive: true)
                 }
-                Button {
-                    triggerQuickMeal("语音", fromExpanded: inExpanded)
-                } label: {
-                    Label("语音记餐", systemImage: "mic.fill")
-                }
-                Button {
-                    triggerQuickMeal("文字", fromExpanded: inExpanded)
-                } label: {
-                    Label("文字记餐", systemImage: "square.and.pencil")
-                }
-                if store.editingAccountID != nil {
-                    Divider()
+                .buttonStyle(.bojiTap)
+                .contextMenu {
                     Button {
-                        logDefaultWaterCup()
+                        triggerQuickMeal("照片", fromExpanded: inExpanded)
                     } label: {
-                        let cup = DietSchedule218(store.state.days).plan(Date()).cup
-                        Label("快捷饮水 +\(cup) ml", systemImage: "drop.fill")
+                        Label("拍照记餐", systemImage: "camera.fill")
+                    }
+                    Button {
+                        triggerQuickMeal("语音", fromExpanded: inExpanded)
+                    } label: {
+                        Label("语音记餐", systemImage: "mic.fill")
+                    }
+                    Button {
+                        triggerQuickMeal("文字", fromExpanded: inExpanded)
+                    } label: {
+                        Label("文字记餐", systemImage: "square.and.pencil")
+                    }
+                    if store.editingAccountID != nil {
+                        Divider()
+                        Button {
+                            logDefaultWaterCup()
+                        } label: {
+                            let cup = DietSchedule218(store.state.days).plan(Date()).cup
+                            Label("快捷饮水 +\(cup) ml", systemImage: "drop.fill")
+                        }
                     }
                 }
+                .accessibilityLabel("记一餐，长按切换语音或文字记餐")
+                .accessibilityIdentifier("home_quick_camera")
             }
-            .accessibilityLabel("记一餐，长按切换语音或文字记餐")
-            .accessibilityIdentifier("home_quick_camera")
+            .clubGlassGroup(spacing: 10)
+            Spacer(minLength: 0)
         }
-        .clubGlassGroup(spacing: 8)
     }
 
     private func triggerQuickMeal(_ mode: String, fromExpanded: Bool) {
@@ -667,16 +635,22 @@ struct BojiHomeMorphDeckHost220: View {
         }
     }
 
-    // MARK: 展开态模块 1：老版本自定义 4 格健康微指标条（可点、可拖曳互换、长按替换）
+    // MARK: 展开态模块 1：无框四列等宽苹果健康指标带（彻底告别 4 个玻璃方卡，保留拖拽与长按替换）
 
-    private var expandedHealthTilesSection: some View {
-        HStack(spacing: 6) {
+    private var expandedBorderlessHealthStrip: some View {
+        HStack(alignment: .center, spacing: 0) {
             ForEach(Array(homeTiles.tiles.enumerated()), id: \.element.id) { index, tile in
+                if index > 0 {
+                    Rectangle()
+                        .fill(BojiColor.editorialHairline)
+                        .frame(width: 0.5, height: 28)
+                }
+
                 Button {
                     BojiHaptics.tick()
                     handleTileTap(tile)
                 } label: {
-                    homeHealthTile(
+                    borderlessHealthColumn(
                         icon: tile.icon,
                         label: tile.title,
                         value: tileValue(for: tile),
@@ -727,12 +701,13 @@ struct BojiHomeMorphDeckHost220: View {
                 }
             }
         }
+        .padding(.vertical, 2)
         .accessibilityIdentifier("home_apple_health_strip")
     }
 
-    private func homeHealthTile(icon: String, label: String, value: String, tint: Color) -> some View {
+    private func borderlessHealthColumn(icon: String, label: String, value: String, tint: Color) -> some View {
         let isEmpty = value == "—" || value == "未连接"
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .center, spacing: 4) {
             HStack(spacing: 3) {
                 Image(systemName: icon)
                     .font(.system(size: 10, weight: .semibold))
@@ -741,18 +716,18 @@ struct BojiHomeMorphDeckHost220: View {
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(BojiColor.textSecondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.76)
             }
             Text(value)
-                .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
+                .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(isEmpty ? BojiColor.zeroValueInk : BojiColor.textPrimary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.74)
+                .minimumScaleFactor(0.72)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-        .bojiControlGlass(in: RoundedRectangle(cornerRadius: 15, style: .continuous), interactive: true)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
     }
 
     private func tileValue(for tile: BojiHomeTileKind) -> String {
@@ -811,9 +786,9 @@ struct BojiHomeMorphDeckHost220: View {
         }
     }
 
-    // MARK: 展开态模块 2：今日营养拆解 + 饮水快记 + 三模快记
+    // MARK: 展开态模块 2：今日营养拆解 + 今日饮水（止步于此，干净纯粹）
 
-    private var expandedNutritionSection: some View {
+    private var expandedNutritionAndWaterSection: some View {
         let todayLog = store.log(for: Date())
         let schedule = DietSchedule218(store.state.days)
         let plan = schedule.plan(Date())
@@ -821,7 +796,7 @@ struct BojiHomeMorphDeckHost220: View {
         let reachedWater = plan.goal > 0 && waterData.total >= plan.goal
         let waterAccent = reachedWater ? BojiColor.emerald : BojiColor.timerAccent
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("今日营养拆解")
                     .font(.subheadline.weight(.semibold))
@@ -850,6 +825,9 @@ struct BojiHomeMorphDeckHost220: View {
             }
 
             if store.editingAccountID != nil {
+                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+                    .padding(.vertical, 2)
+
                 HStack(spacing: 10) {
                     Image(systemName: "drop.fill")
                         .font(.system(size: 13.5, weight: .semibold))
@@ -873,57 +851,6 @@ struct BojiHomeMorphDeckHost220: View {
                             .bojiControlGlass(in: Capsule(), interactive: true)
                     }
                     .buttonStyle(.bojiTap)
-                }
-            }
-
-            // 吸底栏已有「📷 记一餐」，此处仅放互补的语音与文字快记，零重复按钮
-            HStack(spacing: 8) {
-                compactMealShortcut(symbol: "mic.fill", title: "语音记餐", mode: "语音")
-                compactMealShortcut(symbol: "square.and.pencil", title: "文字记餐", mode: "文字")
-            }
-            .clubGlassGroup(spacing: 8)
-
-            if !todayLog.meals.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(todayLog.meals.prefix(3).enumerated()), id: \.element.id) { idx, meal in
-                        Button {
-                            BojiHaptics.tick()
-                            physics.collapse(reduceMotion: reduceMotion)
-                            onOpenDietTab()
-                        } label: {
-                            HStack(spacing: 10) {
-                                if let fileURL = store.photoFile(for: meal) {
-                                    BojiAsyncMealThumbView(fileURL: fileURL, size: 32, cornerRadius: 8)
-                                        .frame(width: 32, height: 32)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                } else {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(Color.primary.opacity(0.06))
-                                        .frame(width: 32, height: 32)
-                                        .overlay {
-                                            Image(systemName: "fork.knife")
-                                                .font(.system(size: 11.5))
-                                                .foregroundStyle(BojiColor.textTertiary)
-                                        }
-                                }
-                                Text(meal.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(BojiColor.textPrimary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 6)
-                                Text(meal.hasNutrition ? "\(Int(meal.calories.rounded())) kcal" : "估测中")
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(meal.hasNutrition ? BojiColor.textSecondary : BojiColor.textTertiary)
-                            }
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        if idx < min(2, todayLog.meals.count - 1) {
-                            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5).padding(.leading, 42)
-                        }
-                    }
                 }
             }
         }
@@ -953,254 +880,9 @@ struct BojiHomeMorphDeckHost220: View {
                 .frame(width: 72, alignment: .trailing)
         }
     }
-
-    private func compactMealShortcut(symbol: String, title: String, mode: String) -> some View {
-        Button {
-            BojiHaptics.tick()
-            triggerQuickMeal(mode, fromExpanded: true)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: symbol)
-                    .font(.system(size: 12.5, weight: .semibold))
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(BojiColor.textPrimary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 38)
-            .bojiControlGlass(in: Capsule(), interactive: true)
-        }
-        .buttonStyle(.bojiTap)
-    }
-
-    // MARK: 展开态模块 3：今日训练动作预览 + 训练包 / 跑步快捷入口
-
-    private var expandedTrainingSection: some View {
-        let previewRows = Array(exercises.prefix(4))
-        let nextActiveIdx = exercises.firstIndex { $0.sets.contains { !$0.validCompletion } }
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("今日训练安排")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(BojiColor.textPrimary)
-                Spacer()
-                Button {
-                    BojiHaptics.tick()
-                    physics.collapse(reduceMotion: reduceMotion)
-                    onOpenTrainingTab()
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(exercises.isEmpty ? "去训练页" : "全部 \(exercises.count) 动作")
-                            .font(.caption.weight(.medium))
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9.5, weight: .bold))
-                    }
-                    .foregroundStyle(BojiColor.textSecondary)
-                }
-                .buttonStyle(.bojiTap)
-            }
-
-            if !previewRows.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(previewRows.enumerated()), id: \.element.id) { idx, ex in
-                        let done = ex.sets.filter(\.validCompletion).count
-                        let total = ex.sets.count
-                        let finished = total > 0 && done >= total
-                        let isCurrent = nextActiveIdx == idx
-                        let prevFinished = idx > 0 && {
-                            let prev = previewRows[idx - 1]
-                            return !prev.sets.isEmpty && prev.sets.allSatisfy(\.validCompletion)
-                        }()
-                        let isLastShown = idx == previewRows.count - 1 && exercises.count <= previewRows.count
-
-                        Button {
-                            BojiHaptics.tick()
-                            physics.collapse(reduceMotion: reduceMotion)
-                            onOpenTrainingTab()
-                        } label: {
-                            HStack(alignment: .center, spacing: 12) {
-                                BojiTimelineNodeRail222(
-                                    isFirst: idx == 0,
-                                    isLast: isLastShown,
-                                    isCompleted: finished,
-                                    isCurrent: isCurrent,
-                                    prevCompleted: prevFinished
-                                )
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(ex.displayName)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(BojiColor.textPrimary)
-                                        .lineLimit(1)
-                                    Text(BojiTrainingEditorialHero220.exerciseDoseLine(ex))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(BojiColor.textSecondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 6)
-                                Text(done > 0 ? "\(done)/\(total)" : "\(total) 组")
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(finished ? BojiColor.emerald : BojiColor.textSecondary)
-                            }
-                            .frame(minHeight: 46)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                morphGlassTile(symbol: "square.stack.3d.up", title: "常用训练包", subtitle: "套用模板开练") {
-                    physics.collapse(reduceMotion: reduceMotion)
-                    onOpenPlanPacks()
-                }
-                morphGlassTile(symbol: "figure.run", title: "跑步与有氧", subtitle: "户外跑与器械") {
-                    physics.collapse(reduceMotion: reduceMotion)
-                    onOpenCardio()
-                }
-            }
-            .clubGlassGroup(spacing: 8)
-        }
-    }
-
-    // MARK: 展开态模块 4：Club AI 简报入口 + 穿戴设备连接状态
-
-    private var expandedClubAIAndDevicesSection: some View {
-        let hasUnread = dailyUnread || weeklyUnread
-        let pendingCount = B180ClubAIStatus.pendingProposals(store: store, ai: ai, weekly: weekly)
-        let aiSubtitle: String = {
-            if dailyUnread { return "今日日报已生成，点击阅读" }
-            if weeklyUnread { return "上周周报已就绪，点击查看" }
-            if let insight = latestAIInsight, !insight.isEmpty { return insight }
-            return "日报 周报与智能识别分析"
-        }()
-
-        return VStack(spacing: 0) {
-            Button {
-                BojiHaptics.tick()
-                physics.collapse(reduceMotion: reduceMotion)
-                if dailyUnread {
-                    onOpenTodayReport()
-                } else if weeklyUnread {
-                    onOpenLastWeekly()
-                } else {
-                    onOpenLab()
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(BojiColor.textPrimary)
-                            .frame(width: 28, height: 28)
-                        if hasUnread || pendingCount > 0 {
-                            Circle()
-                                .fill(Color.red)
-                                .frame(width: 7, height: 7)
-                                .offset(x: 1, y: -1)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Club AI 实验室")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(BojiColor.textPrimary)
-                        Text(aiSubtitle)
-                            .font(.caption)
-                            .foregroundStyle(BojiColor.textSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(BojiColor.textTertiary)
-                }
-                .frame(minHeight: 50)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.bojiTap)
-            .accessibilityIdentifier("home_observation_hub")
-
-            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-
-            Button {
-                BojiHaptics.tick()
-                physics.collapse(reduceMotion: reduceMotion)
-                onOpenSense()
-            } label: {
-                HStack(spacing: 12) {
-                    BojiMinimalDeviceStatusDots220()
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(BojiColor.textTertiary)
-                }
-                .font(.caption)
-                .frame(height: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.bojiTap)
-            .accessibilityLabel("设备状态，点击进入智能识别")
-
-            Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
-
-            Button {
-                BojiHaptics.tick()
-                physics.collapse(reduceMotion: reduceMotion)
-                onOpenReports()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(BojiColor.textSecondary)
-                    Text("全部历史报告")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(BojiColor.textPrimary)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(BojiColor.textTertiary)
-                }
-                .frame(height: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.bojiTap)
-        }
-    }
-
-    private func morphGlassTile(symbol: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
-        Button {
-            BojiHaptics.tick()
-            action()
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: symbol)
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(BojiColor.textPrimary)
-                    .frame(width: 22)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(BojiColor.textPrimary)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(BojiColor.textSecondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity)
-            .frame(height: 50)
-            .bojiControlGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
-        }
-        .buttonStyle(.bojiTap)
-    }
 }
 
-/// 极简纵向节拍时间轴节点轨道（方案 C 核心，首页展开态与训练页共用统一美学语法）。
+/// 极简纵向节拍时间轴节点轨道（训练页列表使用）。
 struct BojiTimelineNodeRail222: View {
     let isFirst: Bool
     let isLast: Bool
@@ -1219,37 +901,37 @@ struct BojiTimelineNodeRail222: View {
                 if isCompleted {
                     Circle()
                         .fill(BojiColor.emerald)
-                        .frame(width: 13, height: 13)
+                        .frame(width: 12, height: 12)
                     Image(systemName: "checkmark")
-                        .font(.system(size: 7.5, weight: .bold))
+                        .font(.system(size: 7, weight: .bold))
                         .foregroundStyle(Color.white)
                 } else if isCurrent {
                     Circle()
                         .fill(BojiColor.editorialCanvas)
-                        .frame(width: 13, height: 13)
+                        .frame(width: 12, height: 12)
                     Circle()
                         .strokeBorder(BojiColor.timerAccent, lineWidth: 2)
-                        .frame(width: 13, height: 13)
+                        .frame(width: 12, height: 12)
                     Circle()
                         .fill(BojiColor.timerAccent)
-                        .frame(width: 5, height: 5)
+                        .frame(width: 4.5, height: 4.5)
                 } else {
                     Circle()
                         .fill(BojiColor.editorialCanvas)
-                        .frame(width: 10, height: 10)
+                        .frame(width: 9, height: 9)
                     Circle()
                         .strokeBorder(BojiColor.textTertiary.opacity(0.45), lineWidth: 1.5)
-                        .frame(width: 10, height: 10)
+                        .frame(width: 9, height: 9)
                 }
             }
-            .frame(width: 18, height: 18)
+            .frame(width: 16, height: 16)
 
             Rectangle()
                 .fill(isLast ? Color.clear : (isCompleted ? BojiColor.emerald.opacity(0.60) : BojiColor.editorialHairline))
                 .frame(width: 1.5)
                 .frame(maxHeight: .infinity)
         }
-        .frame(width: 18)
+        .frame(width: 16)
     }
 }
 
@@ -1269,7 +951,7 @@ struct BojiMinimalDeviceStatusDots220: View {
     }
 }
 
-// MARK: - 训练页天气氛围服务（基于已有定位权限 + Open-Meteo 免费实时温湿度 + 30 分钟本地缓存 + 昼夜天光无感兜底）
+// MARK: - 训练页天气氛围服务（基于已有定位权限 + Open-Meteo 免费实时温湿度 + 30 分钟本地缓存 + 昼夜天光兜底）
 
 struct BojiTrainingWeatherSnapshot222: Codable, Equatable, Sendable {
     let temperatureC: Double
@@ -1309,42 +991,45 @@ struct BojiTrainingWeatherSnapshot222: Codable, Equatable, Sendable {
         "\(Int(temperatureC.rounded()))°  湿度 \(humidityPercent)%  \(trainingCue)"
     }
 
-    func glowColors() -> (primary: Color, secondary: Color) {
-        let hour = Calendar.current.component(.hour, from: Date())
+    func glowColors(hour: Int = Calendar.current.component(.hour, from: Date())) -> (primary: Color, secondary: Color) {
         switch weatherCode {
         case 51...67, 80...82, 95...99:
-            // 雨天：清冽雨雾青蓝（绝不灰暗脏污）
-            return (Color(red: 0.34, green: 0.56, blue: 0.72), Color(red: 0.50, green: 0.66, blue: 0.80))
+            // 雨天：深邃清冽雨云青蓝，清晰托出银白雨丝
+            return (Color(red: 0.22, green: 0.42, blue: 0.58), Color(red: 0.40, green: 0.57, blue: 0.72))
         case 71...77, 85, 86:
-            // 雪天：冰霜珍珠蓝白
-            return (Color(red: 0.54, green: 0.74, blue: 0.92), Color(red: 0.74, green: 0.86, blue: 0.96))
+            // 雪天：冬日清澈冰蓝天幕，清晰托出晶莹白雪
+            return (Color(red: 0.30, green: 0.58, blue: 0.86), Color(red: 0.60, green: 0.79, blue: 0.96))
         case 3, 45, 48:
-            // 多云阴雾：干净雾银灰蓝
-            return (Color(red: 0.55, green: 0.65, blue: 0.76), Color(red: 0.72, green: 0.78, blue: 0.86))
-        default:
-            if temperatureC >= 29 {
-                // 酷热晴天：暖琥珀微光
-                return (Color(red: 0.94, green: 0.67, blue: 0.42), Color(red: 0.96, green: 0.80, blue: 0.54))
-            }
+            // 阴天雾霭：干净银灰晴蓝，托出立体浮云层次
+            return (Color(red: 0.38, green: 0.53, blue: 0.68), Color(red: 0.60, green: 0.71, blue: 0.82))
+        case 2:
             if !isDay {
-                // 夜晚晴空：静谧月光银靛
-                return (Color(red: 0.36, green: 0.45, blue: 0.74), Color(red: 0.56, green: 0.64, blue: 0.86))
+                return (Color(red: 0.20, green: 0.28, blue: 0.58), Color(red: 0.40, green: 0.50, blue: 0.76))
             }
-            if (16...19).contains(hour) {
-                // 晴朗日落：晚霞暖杏珊瑚
-                return (Color(red: 0.94, green: 0.62, blue: 0.48), Color(red: 0.74, green: 0.58, blue: 0.84))
+            return (Color(red: 0.28, green: 0.58, blue: 0.90), Color(red: 0.56, green: 0.76, blue: 0.95))
+        default:
+            if !isDay {
+                // 晴朗夜晚：深邃月夜靛蓝天幕，托出弯月与繁星
+                return (Color(red: 0.16, green: 0.25, blue: 0.58), Color(red: 0.36, green: 0.46, blue: 0.76))
             }
-            if (5...9).contains(hour) {
-                // 清晨晴空：晨曦杏桃微光
-                return (Color(red: 0.94, green: 0.74, blue: 0.54), Color(red: 0.62, green: 0.78, blue: 0.92))
+            if temperatureC >= 29 {
+                // 酷热晴空：蔚蓝天顶过渡暖阳琥珀
+                return (Color(red: 0.26, green: 0.58, blue: 0.92), Color(red: 0.98, green: 0.64, blue: 0.30))
             }
-            // 白天晴朗：晴空柔蓝配一丝暖阳金
-            return (Color(red: 0.44, green: 0.68, blue: 0.92), Color(red: 0.92, green: 0.78, blue: 0.54))
+            if (17...19).contains(hour) {
+                // 晴朗晚霞：淡靛天顶融珊瑚橘霞
+                return (Color(red: 0.44, green: 0.48, blue: 0.82), Color(red: 0.98, green: 0.54, blue: 0.36))
+            }
+            if (5...8).contains(hour) {
+                // 清晨日出：晨空晴蓝配暖金桃霞
+                return (Color(red: 0.32, green: 0.58, blue: 0.88), Color(red: 0.98, green: 0.68, blue: 0.42))
+            }
+            // 晴天白天：Apple Weather 同款清澈天空蔚蓝，稳托暖阳与日光柱
+            return (Color(red: 0.18, green: 0.56, blue: 0.94), Color(red: 0.48, green: 0.77, blue: 0.98))
         }
     }
 
-    var skyKind: BojiTrainingSkyKind222 {
-        let hour = Calendar.current.component(.hour, from: Date())
+    func skyKind(hour: Int = Calendar.current.component(.hour, from: Date())) -> BojiTrainingSkyKind222 {
         switch weatherCode {
         case 95...99:
             return .rain(heavy: true, thunder: true)
@@ -1367,7 +1052,7 @@ struct BojiTrainingWeatherSnapshot222: Codable, Equatable, Sendable {
     }
 }
 
-/// 顶部天象动态场景分类（Apple Weather 克制高级微动效）。
+/// 顶部天象动态场景分类（Apple Weather 高辨识度质感微动效）。
 enum BojiTrainingSkyKind222: Hashable, Equatable, Sendable {
     case clearDay(hot: Bool)
     case sunriseSunset
@@ -1379,7 +1064,8 @@ enum BojiTrainingSkyKind222: Hashable, Equatable, Sendable {
 
     var frameInterval: TimeInterval {
         switch self {
-        case .rain: return 1.0 / 45.0
+        case .rain: return 1.0 / 50.0
+        case .snow: return 1.0 / 30.0
         default: return 1.0 / 24.0
         }
     }
@@ -1458,24 +1144,24 @@ final class BojiTrainingWeatherService222: NSObject, ObservableObject, CLLocatio
     /// 当地实时天气光晕色；未授予定位或离线时无缝兜底为昼夜自然天光。
     func currentGlowColors(hour: Int = Calendar.current.component(.hour, from: Date())) -> (primary: Color, secondary: Color) {
         if let snapshot {
-            return snapshot.glowColors()
+            return snapshot.glowColors(hour: hour)
         }
         switch hour {
-        case 5..<10:
-            return (Color(red: 0.94, green: 0.74, blue: 0.56), Color(red: 0.64, green: 0.78, blue: 0.92))
-        case 10..<16:
-            return (Color(red: 0.46, green: 0.68, blue: 0.90), Color(red: 0.74, green: 0.84, blue: 0.94))
-        case 16..<20:
-            return (Color(red: 0.94, green: 0.64, blue: 0.48), Color(red: 0.74, green: 0.60, blue: 0.84))
+        case 5..<9:
+            return (Color(red: 0.32, green: 0.58, blue: 0.88), Color(red: 0.98, green: 0.68, blue: 0.42))
+        case 9..<17:
+            return (Color(red: 0.18, green: 0.56, blue: 0.94), Color(red: 0.48, green: 0.77, blue: 0.98))
+        case 17..<20:
+            return (Color(red: 0.44, green: 0.48, blue: 0.82), Color(red: 0.98, green: 0.54, blue: 0.36))
         default:
-            return (Color(red: 0.36, green: 0.46, blue: 0.74), Color(red: 0.56, green: 0.64, blue: 0.86))
+            return (Color(red: 0.16, green: 0.25, blue: 0.58), Color(red: 0.36, green: 0.46, blue: 0.76))
         }
     }
 
     /// 当地实时天象场景；未授予定位时无缝回落到当前时段的晴空 / 晨暮 / 静夜星辰。
     func currentSkyKind(hour: Int = Calendar.current.component(.hour, from: Date())) -> BojiTrainingSkyKind222 {
         if let snapshot {
-            return snapshot.skyKind
+            return snapshot.skyKind(hour: hour)
         }
         switch hour {
         case 5..<9, 17..<20:
@@ -1560,7 +1246,7 @@ final class BojiTrainingWeatherService222: NSObject, ObservableObject, CLLocatio
     }
 }
 
-// MARK: - 训练页顶部动态天气氛围微光层（Apple Weather 克制高级风：实时天光 + 晴阳/晚霞/浮云/雨丝/飘雪/星尘 Canvas）
+// MARK: - 训练页顶部 Apple Weather 级高辨识天幕（真实天空反差底色 + 立体云团/日光柱/银白雨丝/飘雪/弯月繁星）
 
 struct BojiTrainingTopAtmosphere222: View {
     var isActive: Bool = true
@@ -1571,19 +1257,36 @@ struct BojiTrainingTopAtmosphere222: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var circadianHour: Int = Calendar.current.component(.hour, from: Date())
 
+    private func skyPeaks(for kind: BojiTrainingSkyKind222, isDark: Bool) -> (top: Double, mid: Double) {
+        switch kind {
+        case .rain:
+            return isDark ? (0.44, 0.24) : (0.54, 0.32)
+        case .clearNight:
+            return isDark ? (0.46, 0.24) : (0.52, 0.30)
+        case .snow:
+            return isDark ? (0.38, 0.20) : (0.48, 0.28)
+        case .cloudyFog:
+            return isDark ? (0.38, 0.20) : (0.46, 0.26)
+        case .sunriseSunset:
+            return isDark ? (0.42, 0.24) : (0.50, 0.32)
+        case .clearDay, .partlyCloudy:
+            return isDark ? (0.40, 0.22) : (0.50, 0.30)
+        }
+    }
+
     var body: some View {
         let palette = weather.currentGlowColors(hour: circadianHour)
         let skyKind = weather.currentSkyKind(hour: circadianHour)
-        let primaryPeak = scheme == .dark ? 0.20 : 0.25
-        let secondaryPeak = scheme == .dark ? 0.11 : 0.14
+        let peaks = skyPeaks(for: skyKind, isDark: scheme == .dark)
         let paused = !isActive || scenePhase != .active || reduceMotion
 
         ZStack(alignment: .top) {
             ZStack(alignment: .top) {
                 LinearGradient(
                     stops: [
-                        .init(color: palette.primary.opacity(primaryPeak), location: 0.0),
-                        .init(color: palette.secondary.opacity(secondaryPeak), location: 0.46),
+                        .init(color: palette.primary.opacity(peaks.top), location: 0.0),
+                        .init(color: palette.secondary.opacity(peaks.mid), location: 0.36),
+                        .init(color: palette.secondary.opacity(peaks.mid * 0.32), location: 0.68),
                         .init(color: BojiColor.editorialCanvas.opacity(0.0), location: 1.0)
                     ],
                     startPoint: .top,
@@ -1591,11 +1294,11 @@ struct BojiTrainingTopAtmosphere222: View {
                 )
                 RadialGradient(
                     colors: [
-                        palette.primary.opacity(primaryPeak * 0.86),
+                        palette.primary.opacity(peaks.top * 0.72),
                         Color.clear
                     ],
-                    center: UnitPoint(x: 0.66, y: 0.08),
-                    startRadius: 12,
+                    center: UnitPoint(x: 0.80, y: 0.14),
+                    startRadius: 10,
                     endRadius: 240
                 )
             }
@@ -1613,7 +1316,7 @@ struct BojiTrainingTopAtmosphere222: View {
             }
             .animation(.easeInOut(duration: 0.7), value: skyKind)
         }
-        .frame(height: 300)
+        .frame(height: 320)
         .ignoresSafeArea(edges: .top)
         .allowsHitTesting(false)
         .onAppear {
@@ -1649,9 +1352,9 @@ private struct BojiSkyParticleSeed222: Sendable {
         for _ in 0..<count {
             let x = nextUnit()
             let y = nextUnit()
-            let depth = 0.28 + nextUnit() * 0.72
-            let speed = 0.65 + depth * 0.70
-            let scale = 0.60 + depth * 0.65
+            let depth = 0.30 + nextUnit() * 0.70
+            let speed = 0.68 + depth * 0.68
+            let scale = 0.62 + depth * 0.68
             let phase = nextUnit() * .pi * 2.0
             items.append(BojiSkyParticleSeed222(x: x, y: y, speed: speed, scale: scale, phase: phase, depth: depth))
         }
@@ -1659,7 +1362,7 @@ private struct BojiSkyParticleSeed222: Sendable {
     }
 }
 
-/// 顶部天象微动效 Metal Canvas（克制苹果天气风格，全垂直羽化消融，零视图树重算，切页/后台/减动效自动暂停）。
+/// 顶部天象微动效 Metal Canvas（Apple Weather 真实立体感，全垂直羽化消融，切页/后台/减动效自动暂停）。
 private struct BojiTrainingWeatherEffectsCanvas222: View {
     let kind: BojiTrainingSkyKind222
     let isDark: Bool
@@ -1667,11 +1370,11 @@ private struct BojiTrainingWeatherEffectsCanvas222: View {
 
     @State private var epoch = Date()
 
-    private static let rainSeeds = BojiSkyParticleSeed222.make(count: 42, salt: 0xA101)
-    private static let snowSeeds = BojiSkyParticleSeed222.make(count: 26, salt: 0xB202)
-    private static let starSeeds = BojiSkyParticleSeed222.make(count: 18, salt: 0xC303)
-    private static let cloudSeeds = BojiSkyParticleSeed222.make(count: 7, salt: 0xD404)
-    private static let bokehSeeds = BojiSkyParticleSeed222.make(count: 6, salt: 0xE505)
+    private static let rainSeeds = BojiSkyParticleSeed222.make(count: 72, salt: 0xA101)
+    private static let snowSeeds = BojiSkyParticleSeed222.make(count: 42, salt: 0xB202)
+    private static let starSeeds = BojiSkyParticleSeed222.make(count: 28, salt: 0xC303)
+    private static let cloudSeeds = BojiSkyParticleSeed222.make(count: 8, salt: 0xD404)
+    private static let bokehSeeds = BojiSkyParticleSeed222.make(count: 7, salt: 0xE505)
 
     var body: some View {
         TimelineView(.animation(minimumInterval: kind.frameInterval, paused: paused)) { timeline in
@@ -1685,18 +1388,18 @@ private struct BojiTrainingWeatherEffectsCanvas222: View {
                     drawSunriseSunset(context: &context, size: size, t: elapsed)
                 case .partlyCloudy(let isDay):
                     if isDay {
-                        drawClearDay(context: &context, size: size, t: elapsed, hot: false, intensity: 0.65)
+                        drawClearDay(context: &context, size: size, t: elapsed, hot: false, intensity: 0.72)
                     } else {
                         drawClearNight(context: &context, size: size, t: elapsed, includeMoon: true)
                     }
-                    drawCloudLayer(context: &context, size: size, t: elapsed, count: 4, isDay: isDay, dense: false)
+                    drawSculptedClouds(context: &context, size: size, t: elapsed, count: 4, isDay: isDay, storm: false)
                 case .cloudyFog(let isDay):
-                    drawCloudLayer(context: &context, size: size, t: elapsed, count: 6, isDay: isDay, dense: true)
+                    drawSculptedClouds(context: &context, size: size, t: elapsed, count: 7, isDay: isDay, storm: false)
                 case .rain(let heavy, let thunder):
-                    drawCloudLayer(context: &context, size: size, t: elapsed, count: 3, isDay: true, dense: false)
+                    drawSculptedClouds(context: &context, size: size, t: elapsed, count: 4, isDay: true, storm: true)
                     drawRain(context: &context, size: size, t: elapsed, heavy: heavy, thunder: thunder)
                 case .snow:
-                    drawCloudLayer(context: &context, size: size, t: elapsed, count: 3, isDay: true, dense: false)
+                    drawSculptedClouds(context: &context, size: size, t: elapsed, count: 3, isDay: true, storm: false)
                     drawSnow(context: &context, size: size, t: elapsed)
                 case .clearNight:
                     drawClearNight(context: &context, size: size, t: elapsed, includeMoon: true)
@@ -1706,8 +1409,8 @@ private struct BojiTrainingWeatherEffectsCanvas222: View {
                 LinearGradient(
                     stops: [
                         .init(color: .black, location: 0.0),
-                        .init(color: .black.opacity(0.92), location: 0.48),
-                        .init(color: .black.opacity(0.32), location: 0.78),
+                        .init(color: .black.opacity(0.95), location: 0.46),
+                        .init(color: .black.opacity(0.42), location: 0.74),
                         .init(color: .clear, location: 1.0)
                     ],
                     startPoint: .top,
@@ -1717,44 +1420,58 @@ private struct BojiTrainingWeatherEffectsCanvas222: View {
         }
     }
 
-    // 1. 晴天白天：右上暖阳体积光 + 3 道极淡斜射光束 + 慢漂柔光斑
+    // 1. 晴天白天：清澈蔚蓝天空 + 右上可见太阳光球 + 4 道清晰斜射日光柱 + 柔光斑
     private func drawClearDay(context: inout GraphicsContext, size: CGSize, t: Double, hot: Bool, intensity: Double) {
-        let sunX = size.width * 0.80
-        let sunY: CGFloat = 22
+        let sunX = size.width * 0.84
+        let sunY: CGFloat = 68
         let sunOrigin = CGPoint(x: sunX, y: sunY)
-        let pulse = 1.0 + 0.07 * sin(t * 0.55)
-        let sunTint = hot
-            ? Color(red: 1.0, green: 0.78, blue: 0.42)
-            : Color(red: 1.0, green: 0.90, blue: 0.66)
+        let pulse = 1.0 + 0.08 * sin(t * 0.65)
+        let warmGold = hot
+            ? Color(red: 1.0, green: 0.72, blue: 0.30)
+            : Color(red: 1.0, green: 0.89, blue: 0.56)
 
-        // 暖阳内核柔晕
-        let coreRadius = CGFloat(135.0 * pulse)
-        let coreRect = CGRect(x: sunX - coreRadius, y: sunY - coreRadius, width: coreRadius * 2, height: coreRadius * 2)
-        let coreAlpha = (isDark ? 0.14 : 0.24) * intensity
-        let coreGrad = Gradient(colors: [
-            Color.white.opacity(coreAlpha * 0.95),
-            sunTint.opacity(coreAlpha * 0.65),
-            sunTint.opacity(0.0)
+        // 外层大范围太阳大气晕
+        let outerR = CGFloat(155.0 * pulse)
+        let outerRect = CGRect(x: sunX - outerR, y: sunY - outerR, width: outerR * 2, height: outerR * 2)
+        let outerAlpha = (isDark ? 0.28 : 0.44) * intensity
+        let outerGrad = Gradient(colors: [
+            Color.white.opacity(outerAlpha),
+            warmGold.opacity(outerAlpha * 0.72),
+            warmGold.opacity(0.0)
         ])
         context.fill(
-            Path(ellipseIn: coreRect),
-            with: .radialGradient(coreGrad, center: sunOrigin, startRadius: 0, endRadius: coreRadius)
+            Path(ellipseIn: outerRect),
+            with: .radialGradient(outerGrad, center: sunOrigin, startRadius: 0, endRadius: outerR)
         )
 
-        // 3 道斜射日光束（极轻呼吸，不抢眼）
-        let rayAngles: [Double] = [2.08, 2.34, 2.60]
-        let rayPeriods: [Double] = [0.42, 0.31, 0.25]
-        let raySpreads: [Double] = [0.11, 0.14, 0.10]
-        let rayLength = size.height * 0.92
+        // 太阳实核微光圆球（肉眼清晰可见一轮晴阳）
+        let discR = CGFloat(30.0 * (1.0 + 0.04 * sin(t * 0.9)))
+        let discRect = CGRect(x: sunX - discR, y: sunY - discR, width: discR * 2, height: discR * 2)
+        let discAlpha = (isDark ? 0.52 : 0.76) * intensity
+        let discGrad = Gradient(colors: [
+            Color.white.opacity(discAlpha),
+            warmGold.opacity(discAlpha * 0.78),
+            warmGold.opacity(0.0)
+        ])
+        context.fill(
+            Path(ellipseIn: discRect),
+            with: .radialGradient(discGrad, center: sunOrigin, startRadius: 0, endRadius: discR)
+        )
+
+        // 4 道清晰斜射太阳光柱（God Rays）
+        let rayAngles: [Double] = [1.96, 2.20, 2.46, 2.72]
+        let rayPeriods: [Double] = [0.46, 0.34, 0.28, 0.40]
+        let raySpreads: [Double] = [0.095, 0.125, 0.105, 0.085]
+        let rayLength = size.height * 0.96
 
         for idx in 0..<rayAngles.count {
-            let drift = sin(t * rayPeriods[idx] + Double(idx) * 1.7)
-            let angle = rayAngles[idx] + drift * 0.035
+            let drift = sin(t * rayPeriods[idx] + Double(idx) * 1.55)
+            let angle = rayAngles[idx] + drift * 0.04
             let halfSpread = raySpreads[idx]
-            let breathe = 0.72 + 0.28 * sin(t * rayPeriods[idx] * 1.3 + Double(idx) * 2.1)
-            let rayAlpha = (isDark ? 0.075 : 0.125) * breathe * intensity
+            let breathe = 0.70 + 0.30 * sin(t * rayPeriods[idx] * 1.35 + Double(idx) * 2.0)
+            let rayAlpha = (isDark ? 0.18 : 0.30) * breathe * intensity
 
-            let nearDist: CGFloat = 14
+            let nearDist: CGFloat = 18
             let a1 = angle - halfSpread
             let a2 = angle + halfSpread
             let p1 = CGPoint(x: sunX + CGFloat(cos(a1)) * nearDist, y: sunY + CGFloat(sin(a1)) * nearDist)
@@ -1771,25 +1488,25 @@ private struct BojiTrainingWeatherEffectsCanvas222: View {
 
             let rayEnd = CGPoint(x: sunX + CGFloat(cos(angle)) * rayLength, y: sunY + CGFloat(sin(angle)) * rayLength)
             let rayGrad = Gradient(colors: [
-                sunTint.opacity(rayAlpha),
-                sunTint.opacity(rayAlpha * 0.35),
-                sunTint.opacity(0.0)
+                Color.white.opacity(rayAlpha),
+                warmGold.opacity(rayAlpha * 0.55),
+                warmGold.opacity(0.0)
             ])
             context.fill(rayPath, with: .linearGradient(rayGrad, startPoint: sunOrigin, endPoint: rayEnd))
         }
 
-        // 极轻慢漂日光光斑（Lens Bokeh）
+        // 7 枚沿日光轴线缓漂的通透镜头光斑
         for seed in Self.bokehSeeds {
-            let progress = (seed.x + t * 0.012 * seed.speed).truncatingRemainder(dividingBy: 1.0)
-            let bx = sunX - CGFloat(progress) * size.width * 0.62
-            let by = sunY + CGFloat(progress) * size.height * 0.64 + CGFloat(sin(t * 0.4 + seed.phase) * 6.0)
-            let br = CGFloat(14.0 + seed.scale * 16.0)
+            let progress = (seed.x + t * 0.015 * seed.speed).truncatingRemainder(dividingBy: 1.0)
+            let bx = sunX - CGFloat(progress) * size.width * 0.70
+            let by = sunY + CGFloat(progress) * size.height * 0.56 + CGFloat(sin(t * 0.45 + seed.phase) * 7.0)
+            let br = CGFloat(14.0 + seed.scale * 18.0)
             let edgeFade = sin(progress * .pi)
-            let alpha = (isDark ? 0.07 : 0.13) * edgeFade * intensity
+            let alpha = (isDark ? 0.16 : 0.28) * edgeFade * intensity
             let rect = CGRect(x: bx - br, y: by - br, width: br * 2, height: br * 2)
             let grad = Gradient(colors: [
                 Color.white.opacity(alpha),
-                sunTint.opacity(alpha * 0.5),
+                warmGold.opacity(alpha * 0.55),
                 Color.clear
             ])
             context.fill(
@@ -1799,38 +1516,40 @@ private struct BojiTrainingWeatherEffectsCanvas222: View {
         }
     }
 
-    // 2. 晨曦 / 傍晚晚霞：低角度暖阳柔晕 + 极缓流动霞光云带
+    // 2. 晨曦 / 傍晚晚霞：低角度暖金落日 + 3 条流动珊瑚紫霞光带 + 2 道斜霞光
     private func drawSunriseSunset(context: inout GraphicsContext, size: CGSize, t: Double) {
-        let sunX = size.width * 0.74
-        let sunY: CGFloat = 46
-        let pulse = 1.0 + 0.06 * sin(t * 0.45)
-        let r = CGFloat(140.0 * pulse)
-        let peach = Color(red: 1.0, green: 0.74, blue: 0.54)
-        let rose = Color(red: 0.90, green: 0.58, blue: 0.74)
+        let sunX = size.width * 0.78
+        let sunY: CGFloat = 76
+        let sunPt = CGPoint(x: sunX, y: sunY)
+        let pulse = 1.0 + 0.07 * sin(t * 0.50)
+        let r = CGFloat(145.0 * pulse)
+        let amber = Color(red: 1.0, green: 0.72, blue: 0.40)
+        let coral = Color(red: 0.98, green: 0.48, blue: 0.46)
+        let rose = Color(red: 0.86, green: 0.50, blue: 0.78)
 
         let haloRect = CGRect(x: sunX - r, y: sunY - r, width: r * 2, height: r * 2)
-        let haloAlpha = isDark ? 0.14 : 0.22
+        let haloAlpha = isDark ? 0.30 : 0.48
         context.fill(
             Path(ellipseIn: haloRect),
             with: .radialGradient(
-                Gradient(colors: [peach.opacity(haloAlpha), rose.opacity(haloAlpha * 0.35), Color.clear]),
-                center: CGPoint(x: sunX, y: sunY),
+                Gradient(colors: [Color.white.opacity(haloAlpha * 0.9), amber.opacity(haloAlpha * 0.75), coral.opacity(haloAlpha * 0.32), Color.clear]),
+                center: sunPt,
                 startRadius: 0,
                 endRadius: r
             )
         )
 
-        // 3 条高空慢流晚霞轻带
-        let bandY: [CGFloat] = [54, 108, 152]
+        // 3 条高空缓慢流动的晚霞云带
+        let bandY: [CGFloat] = [60, 114, 162]
         for idx in 0..<bandY.count {
-            let shift = CGFloat(sin(t * (0.16 + Double(idx) * 0.04) + Double(idx) * 1.9) * 32.0)
-            let cx = size.width * (0.28 + CGFloat(idx) * 0.22) + shift
+            let shift = CGFloat(sin(t * (0.18 + Double(idx) * 0.04) + Double(idx) * 1.9) * 38.0)
+            let cx = size.width * (0.24 + CGFloat(idx) * 0.24) + shift
             let cy = bandY[idx]
-            let rx = size.width * (0.34 + CGFloat(idx) * 0.05)
-            let ry: CGFloat = 24 + CGFloat(idx) * 4
+            let rx = size.width * (0.38 + CGFloat(idx) * 0.06)
+            let ry: CGFloat = 26 + CGFloat(idx) * 5
             let rect = CGRect(x: cx - rx, y: cy - ry, width: rx * 2, height: ry * 2)
-            let bandColor = idx % 2 == 0 ? peach : rose
-            let alpha = isDark ? 0.08 : 0.11
+            let bandColor = idx == 0 ? amber : (idx == 1 ? coral : rose)
+            let alpha = isDark ? 0.18 : 0.28
             context.fill(
                 Path(ellipseIn: rect),
                 with: .radialGradient(
@@ -1843,83 +1562,103 @@ private struct BojiTrainingWeatherEffectsCanvas222: View {
         }
     }
 
-    // 3. 多云 / 阴雾：丝绒高空薄云极缓横向漂移
-    private func drawCloudLayer(context: inout GraphicsContext, size: CGSize, t: Double, count: Int, isDay: Bool, dense: Bool) {
-        let totalW = Double(size.width) + 280.0
+    // 3. 立体蓬松云团（亮白受光顶 + 柔蓝灰云底阴影，3 层视差缓漂，一眼看出多云/阴天/雨云）
+    private func drawSculptedClouds(context: inout GraphicsContext, size: CGSize, t: Double, count: Int, isDay: Bool, storm: Bool) {
+        let totalW = Double(size.width) + 320.0
         let activeCount = min(count, Self.cloudSeeds.count)
-        let baseLight = isDay
-            ? Color(red: 0.42, green: 0.54, blue: 0.68)
-            : Color(red: 0.36, green: 0.44, blue: 0.66)
-        let puffColor = isDark ? Color.white : (dense ? baseLight : Color.white)
+        let shadowColor = storm
+            ? Color(red: 0.16, green: 0.28, blue: 0.40)
+            : (isDay ? Color(red: 0.28, green: 0.44, blue: 0.62) : Color(red: 0.12, green: 0.18, blue: 0.36))
+        let highlightColor = storm
+            ? Color(red: 0.76, green: 0.84, blue: 0.92)
+            : (isDay ? Color.white : Color(red: 0.72, green: 0.80, blue: 0.94))
 
         for idx in 0..<activeCount {
             let seed = Self.cloudSeeds[idx]
-            let travel = (seed.x * totalW + t * (5.5 + seed.speed * 4.5)).truncatingRemainder(dividingBy: totalW)
-            let cx = CGFloat(travel - 140.0)
-            let cy = CGFloat(24.0 + seed.y * 126.0)
-            let rx = CGFloat((dense ? 105.0 : 88.0) * seed.scale)
-            let ry = CGFloat((dense ? 34.0 : 28.0) * seed.scale)
-            let alpha = (isDark ? (dense ? 0.095 : 0.065) : (dense ? 0.115 : 0.24)) * seed.depth
+            let driftSpeed = (storm ? 11.0 : 7.0) + seed.speed * 6.5
+            let travel = (seed.x * totalW + t * driftSpeed).truncatingRemainder(dividingBy: totalW)
+            let cx = CGFloat(travel - 160.0)
+            let cy = CGFloat(34.0 + seed.y * 124.0)
+            let rx = CGFloat((storm ? 110.0 : 96.0) * seed.scale)
+            let ry = CGFloat((storm ? 34.0 : 30.0) * seed.scale)
 
-            let rect = CGRect(x: cx - rx, y: cy - ry, width: rx * 2, height: ry * 2)
+            // 云底冷灰蓝体积阴影
+            let shAlpha = (isDark ? (storm ? 0.26 : 0.14) : (storm ? 0.30 : 0.20)) * seed.depth
+            let shCenter = CGPoint(x: cx + rx * 0.06, y: cy + ry * 0.34)
+            let shRect = CGRect(x: shCenter.x - rx * 0.96, y: shCenter.y - ry * 0.85, width: rx * 1.92, height: ry * 1.70)
             context.fill(
-                Path(ellipseIn: rect),
+                Path(ellipseIn: shRect),
                 with: .radialGradient(
-                    Gradient(colors: [puffColor.opacity(alpha), puffColor.opacity(alpha * 0.35), Color.clear]),
-                    center: CGPoint(x: cx, y: cy),
+                    Gradient(colors: [shadowColor.opacity(shAlpha), Color.clear]),
+                    center: shCenter,
                     startRadius: 0,
-                    endRadius: rx
+                    endRadius: rx * 0.96
                 )
             )
 
-            // 二次小云瓣增加真实层次
-            let subX = cx + rx * 0.38
-            let subY = cy - ry * 0.22
-            let subRx = rx * 0.62
-            let subRy = ry * 0.72
-            let subRect = CGRect(x: subX - subRx, y: subY - subRy, width: subRx * 2, height: subRy * 2)
-            context.fill(
-                Path(ellipseIn: subRect),
-                with: .radialGradient(
-                    Gradient(colors: [puffColor.opacity(alpha * 0.75), Color.clear]),
-                    center: CGPoint(x: subX, y: subY),
-                    startRadius: 0,
-                    endRadius: subRx
+            // 3 朵叠加亮白蓬松云瓣，立体感强
+            let hiAlpha = (isDark ? (storm ? 0.22 : 0.24) : (storm ? 0.42 : 0.68)) * seed.depth
+            let lobes: [(dx: CGFloat, dy: CGFloat, sx: CGFloat, sy: CGFloat)] = [
+                (0.0, 0.0, 1.0, 1.0),
+                (-0.42, 0.14, 0.68, 0.78),
+                (0.40, -0.14, 0.72, 0.82)
+            ]
+            for lobe in lobes {
+                let lx = cx + rx * lobe.dx
+                let ly = cy + ry * lobe.dy
+                let lrx = rx * lobe.sx
+                let lry = ry * lobe.sy
+                let rect = CGRect(x: lx - lrx, y: ly - lry, width: lrx * 2, height: lry * 2)
+                context.fill(
+                    Path(ellipseIn: rect),
+                    with: .radialGradient(
+                        Gradient(colors: [highlightColor.opacity(hiAlpha), highlightColor.opacity(hiAlpha * 0.40), Color.clear]),
+                        center: CGPoint(x: lx, y: ly),
+                        startRadius: 0,
+                        endRadius: lrx
+                    )
                 )
-            )
+            }
         }
     }
 
-    // 4. 下雨 / 阵雨 / 雷雨：多景深渐隐细长微斜雨丝 + 偶尔柔白远景天光闪电
+    // 4. 下雨 / 阵雨 / 雷雨：高辨识度多景深银水光雨丝 + 云层内真实雷光双闪
     private func drawRain(context: inout GraphicsContext, size: CGSize, t: Double, heavy: Bool, thunder: Bool) {
-        let dropCount = heavy ? 40 : 24
-        let fallSpan = Double(size.height) + 70.0
-        let streakColor = isDark
-            ? Color(red: 0.78, green: 0.89, blue: 0.99)
-            : Color(red: 0.24, green: 0.45, blue: 0.64)
+        let dropCount = heavy ? 70 : 48
+        let fallSpan = Double(size.height) + 80.0
+        let streakTip = isDark
+            ? Color(red: 0.88, green: 0.95, blue: 1.0)
+            : Color(red: 0.96, green: 0.99, blue: 1.0)
+        let streakMid = isDark
+            ? Color(red: 0.56, green: 0.76, blue: 0.92)
+            : Color(red: 0.16, green: 0.36, blue: 0.56)
 
-        let spanX = Double(size.width) + 60.0
+        let spanX = Double(size.width) + 70.0
         for idx in 0..<min(dropCount, Self.rainSeeds.count) {
             let seed = Self.rainSeeds[idx]
-            let velocity = (heavy ? 215.0 : 165.0) * seed.speed
-            let yPos = (seed.y * fallSpan + t * velocity).truncatingRemainder(dividingBy: fallSpan) - 35.0
-            let driftX = yPos * 0.16
+            let velocity = (heavy ? 265.0 : 210.0) * seed.speed
+            let yPos = (seed.y * fallSpan + t * velocity).truncatingRemainder(dividingBy: fallSpan) - 40.0
+            let driftX = yPos * 0.18
             let rawX = seed.x * spanX - driftX
             let modX = rawX.truncatingRemainder(dividingBy: spanX)
-            let wrappedX = (modX < 0 ? modX + spanX : modX) - 20.0
+            let wrappedX = (modX < 0 ? modX + spanX : modX) - 25.0
 
-            let length = CGFloat((heavy ? 22.0 : 16.0) + seed.depth * 14.0)
-            let lineWidth = CGFloat(0.65 + seed.depth * 0.65)
-            let alpha = (isDark ? 0.16 : 0.15) + seed.depth * (isDark ? 0.18 : 0.15)
+            let length = CGFloat((heavy ? 24.0 : 18.0) + seed.depth * 18.0)
+            let lineWidth = CGFloat(0.85 + seed.depth * 0.85)
+            let alpha = (isDark ? 0.26 : 0.28) + seed.depth * (isDark ? 0.34 : 0.36)
 
             let head = CGPoint(x: CGFloat(wrappedX), y: CGFloat(yPos))
-            let tail = CGPoint(x: head.x + length * 0.16, y: head.y - length)
+            let tail = CGPoint(x: head.x + length * 0.18, y: head.y - length)
 
             var path = Path()
             path.move(to: tail)
             path.addLine(to: head)
 
-            let grad = Gradient(colors: [streakColor.opacity(0.0), streakColor.opacity(alpha)])
+            let grad = Gradient(colors: [
+                streakMid.opacity(0.0),
+                streakMid.opacity(alpha * 0.78),
+                streakTip.opacity(alpha)
+            ])
             context.stroke(
                 path,
                 with: .linearGradient(grad, startPoint: tail, endPoint: head),
@@ -1927,25 +1666,25 @@ private struct BojiTrainingWeatherEffectsCanvas222: View {
             )
         }
 
-        // 雷雨偶发极轻柔云间闪光（周期约 11 秒，温和双闪不刺眼）
+        // 雷雨云间双闪雷光（约 9 秒周期，清晰但不刺眼）
         if thunder {
-            let cycle = t.truncatingRemainder(dividingBy: 11.4)
+            let cycle = t.truncatingRemainder(dividingBy: 9.2)
             var flash: Double = 0.0
-            if cycle > 3.2 && cycle < 3.42 {
-                flash = sin(((cycle - 3.2) / 0.22) * .pi)
-            } else if cycle > 3.50 && cycle < 3.68 {
-                flash = sin(((cycle - 3.50) / 0.18) * .pi) * 0.65
+            if cycle > 2.6 && cycle < 2.82 {
+                flash = sin(((cycle - 2.6) / 0.22) * .pi)
+            } else if cycle > 2.90 && cycle < 3.08 {
+                flash = sin(((cycle - 2.90) / 0.18) * .pi) * 0.72
             }
             if flash > 0.01 {
-                let fx = size.width * 0.34
-                let fy: CGFloat = 28
-                let fr = size.width * 0.65
+                let fx = size.width * 0.36
+                let fy: CGFloat = 48
+                let fr = size.width * 0.72
                 let rect = CGRect(x: fx - fr, y: fy - fr, width: fr * 2, height: fr * 2)
-                let peak = (isDark ? 0.20 : 0.15) * flash
+                let peak = (isDark ? 0.36 : 0.34) * flash
                 context.fill(
                     Path(ellipseIn: rect),
                     with: .radialGradient(
-                        Gradient(colors: [Color.white.opacity(peak), Color.clear]),
+                        Gradient(colors: [Color.white.opacity(peak), Color(red: 0.78, green: 0.88, blue: 1.0).opacity(peak * 0.45), Color.clear]),
                         center: CGPoint(x: fx, y: fy),
                         startRadius: 0,
                         endRadius: fr
@@ -1955,27 +1694,24 @@ private struct BojiTrainingWeatherEffectsCanvas222: View {
         }
     }
 
-    // 5. 下雪：景深错落、正弦摇曳轻柔微雪
+    // 5. 下雪：冬日冰蓝天幕前 42 片晶莹飘雪（近景大柔边 + 远景细雪）
     private func drawSnow(context: inout GraphicsContext, size: CGSize, t: Double) {
-        let fallSpan = Double(size.height) + 30.0
-        let coreColor = Color.white
-        let rimColor = isDark
-            ? Color(red: 0.78, green: 0.88, blue: 0.99)
-            : Color(red: 0.44, green: 0.66, blue: 0.88)
+        let fallSpan = Double(size.height) + 34.0
+        let rimColor = Color(red: 0.72, green: 0.88, blue: 1.0)
 
         for seed in Self.snowSeeds {
-            let velocity = 20.0 + seed.speed * 22.0
-            let yPos = (seed.y * fallSpan + t * velocity).truncatingRemainder(dividingBy: fallSpan) - 12.0
-            let sway = sin(t * (0.7 + seed.depth * 0.6) + seed.phase) * (8.0 + seed.depth * 10.0)
+            let velocity = 24.0 + seed.speed * 28.0
+            let yPos = (seed.y * fallSpan + t * velocity).truncatingRemainder(dividingBy: fallSpan) - 16.0
+            let sway = sin(t * (0.75 + seed.depth * 0.65) + seed.phase) * (10.0 + seed.depth * 12.0)
             let xPos = seed.x * Double(size.width) + sway
-            let radius = CGFloat(1.6 + seed.scale * 2.2)
-            let alpha = (isDark ? 0.26 : 0.34) + seed.depth * (isDark ? 0.42 : 0.34)
+            let radius = CGFloat(2.0 + seed.scale * 2.6)
+            let alpha = (isDark ? 0.44 : 0.56) + seed.depth * (isDark ? 0.46 : 0.38)
 
             let center = CGPoint(x: CGFloat(xPos), y: CGFloat(yPos))
             let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
             let grad = Gradient(colors: [
-                coreColor.opacity(alpha),
-                rimColor.opacity(alpha * 0.48),
+                Color.white.opacity(alpha),
+                rimColor.opacity(alpha * 0.55),
                 Color.clear
             ])
             context.fill(
@@ -1985,51 +1721,77 @@ private struct BojiTrainingWeatherEffectsCanvas222: View {
         }
     }
 
-    // 6. 晴朗夜晚：右上柔白月晕 + 18 颗极细微慢呼吸星尘
+    // 6. 晴朗夜晚：深邃夜空 + 右上清晰微光弯月 + 28 颗明灭繁星 + 偶发极淡流星
     private func drawClearNight(context: inout GraphicsContext, size: CGSize, t: Double, includeMoon: Bool) {
         if includeMoon {
-            let moonX = size.width * 0.80
-            let moonY: CGFloat = 28
-            let pulse = 1.0 + 0.05 * sin(t * 0.4)
-            let haloR = CGFloat(115.0 * pulse)
+            let moonX = size.width * 0.83
+            let moonY: CGFloat = 68
+            let moonCenter = CGPoint(x: moonX, y: moonY)
+            let pulse = 1.0 + 0.06 * sin(t * 0.45)
+            let haloR = CGFloat(105.0 * pulse)
             let haloRect = CGRect(x: moonX - haloR, y: moonY - haloR, width: haloR * 2, height: haloR * 2)
-            let moonTint = Color(red: 0.76, green: 0.84, blue: 1.0)
-            let haloAlpha = isDark ? 0.16 : 0.22
+            let moonTint = Color(red: 0.82, green: 0.89, blue: 1.0)
+            let haloAlpha = isDark ? 0.28 : 0.36
             context.fill(
                 Path(ellipseIn: haloRect),
                 with: .radialGradient(
-                    Gradient(colors: [Color.white.opacity(haloAlpha), moonTint.opacity(haloAlpha * 0.45), Color.clear]),
-                    center: CGPoint(x: moonX, y: moonY),
+                    Gradient(colors: [Color.white.opacity(haloAlpha), moonTint.opacity(haloAlpha * 0.50), Color.clear]),
+                    center: moonCenter,
                     startRadius: 0,
                     endRadius: haloR
                 )
             )
+
+            // 清晰柔光月牙主体（drawLayer + destinationOut 真正透明镂空，绝不留色差圆斑）
+            let moonR: CGFloat = 15
+            let discRect = CGRect(x: moonX - moonR, y: moonY - moonR, width: moonR * 2, height: moonR * 2)
+            let shadowOffset = CGPoint(x: moonX + 6.5, y: moonY - 4.5)
+            let cutR: CGFloat = 13.5
+            let cutRect = CGRect(x: shadowOffset.x - cutR, y: shadowOffset.y - cutR, width: cutR * 2, height: cutR * 2)
+            let moonAlpha = isDark ? 0.86 : 0.90
+            context.drawLayer { layer in
+                layer.fill(Path(ellipseIn: discRect), with: .color(Color.white.opacity(moonAlpha)))
+                layer.blendMode = .destinationOut
+                layer.fill(Path(ellipseIn: cutRect), with: .color(Color.black))
+            }
         }
 
-        let starColor = isDark
-            ? Color(red: 0.90, green: 0.94, blue: 1.0)
-            : Color(red: 0.30, green: 0.40, blue: 0.68)
-
+        let starColor = Color(red: 0.96, green: 0.98, blue: 1.0)
         for (idx, seed) in Self.starSeeds.enumerated() {
-            let sx = CGFloat(0.06 + seed.x * 0.88) * size.width
-            let sy = CGFloat(16.0 + seed.y * 155.0)
-            let twinkle = 0.42 + 0.58 * (0.5 + 0.5 * sin(t * (0.85 + seed.speed * 0.7) + seed.phase))
-            let radius = CGFloat(0.85 + seed.scale * 0.95)
-            let alpha = (isDark ? 0.58 : 0.34) * seed.depth * twinkle
+            let sx = CGFloat(0.05 + seed.x * 0.90) * size.width
+            let sy = CGFloat(18.0 + seed.y * 168.0)
+            let twinkle = 0.38 + 0.62 * (0.5 + 0.5 * sin(t * (1.0 + seed.speed * 0.85) + seed.phase))
+            let radius = CGFloat(1.0 + seed.scale * 1.15)
+            let alpha = (isDark ? 0.84 : 0.72) * seed.depth * twinkle
 
             let dotRect = CGRect(x: sx - radius, y: sy - radius, width: radius * 2, height: radius * 2)
             context.fill(Path(ellipseIn: dotRect), with: .color(starColor.opacity(alpha)))
 
-            // 最亮的 3 颗星配极纤细十字星芒
-            if idx < 3 {
-                let arm = radius * 3.4
+            if idx < 5 {
+                let arm = radius * 3.8
                 var cross = Path()
                 cross.move(to: CGPoint(x: sx - arm, y: sy))
                 cross.addLine(to: CGPoint(x: sx + arm, y: sy))
                 cross.move(to: CGPoint(x: sx, y: sy - arm))
                 cross.addLine(to: CGPoint(x: sx, y: sy + arm))
-                context.stroke(cross, with: .color(starColor.opacity(alpha * 0.55)), lineWidth: 0.6)
+                context.stroke(cross, with: .color(starColor.opacity(alpha * 0.65)), lineWidth: 0.7)
             }
+        }
+
+        // 偶发极淡流星（每 14 秒滑过 0.65 秒）
+        let meteorCycle = t.truncatingRemainder(dividingBy: 14.0)
+        if meteorCycle > 6.0 && meteorCycle < 6.65 {
+            let mProg = (meteorCycle - 6.0) / 0.65
+            let fade = sin(mProg * .pi)
+            let startX = size.width * 0.68 - CGFloat(mProg) * size.width * 0.42
+            let startY: CGFloat = 34 + CGFloat(mProg) * 84
+            let head = CGPoint(x: startX, y: startY)
+            let tail = CGPoint(x: startX + 46, y: startY - 22)
+            var mPath = Path()
+            mPath.move(to: tail)
+            mPath.addLine(to: head)
+            let mGrad = Gradient(colors: [Color.white.opacity(0.0), Color.white.opacity(0.75 * fade)])
+            context.stroke(mPath, with: .linearGradient(mGrad, startPoint: tail, endPoint: head), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
         }
     }
 }
@@ -2040,7 +1802,7 @@ struct BojiTrainingWeatherWhisper222: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let ink = BojiColor.textPrimary.opacity(scheme == .dark ? 0.44 : 0.38)
+        let ink = BojiColor.textPrimary.opacity(scheme == .dark ? 0.56 : 0.50)
         Group {
             if let snap = weather.snapshot {
                 Button {
@@ -2059,6 +1821,7 @@ struct BojiTrainingWeatherWhisper222: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.bottom, 4)
                 .accessibilityLabel("当地天气 \(snap.compactReadout)，轻点刷新")
             } else if weather.canPromptLocation {
                 Button {
@@ -2075,6 +1838,7 @@ struct BojiTrainingWeatherWhisper222: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.bottom, 4)
                 .accessibilityLabel("开启定位参考当地温湿度")
             }
         }
@@ -2084,20 +1848,23 @@ struct BojiTrainingWeatherWhisper222: View {
     }
 }
 
-// MARK: - 训练页方向二上半区：图 1 同款微浮雕圆环日历（默认整月 31 天，支持轻点折回周历与横滑翻月）
+// MARK: - 训练页固定单屏上半区：紧致圆形徽章日历（顶部动态显示选中日「XX月XX日 星期X」+ 支持 4A 展开折周历）
 
 struct BojiTrainingMedallionCalendar222: View {
     @Binding var selectedDate: Date
+    @Binding var showingMonth: Bool
     var onQuickAdvanceToToday: ((Date) -> Void)? = nil
     var onQuickMoveDate: ((Date) -> Void)? = nil
     var onQuickRestDate: ((Date) -> Void)? = nil
     var onQuickAdjustDate: ((Date) -> Void)? = nil
+    var onQuickBackfill: ((Bool) -> Void)? = nil
+    var onQuickCardio: (() -> Void)? = nil
+    var onAddExtraWorkout: (() -> Void)? = nil
+    var resumeOvernight: (() -> Void)? = nil
 
     @EnvironmentObject private var store: AppStore
-    @ObservedObject private var weather = BojiTrainingWeatherService222.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showingMonth: Bool = true
     @State private var displayedMonth: Date = Date()
     @State private var centerDate: Date = Date()
     @State private var pageForward: Bool = true
@@ -2143,11 +1910,40 @@ struct BojiTrainingMedallionCalendar222: View {
     private var window: [Date] { PlanCalendarRules.window(centeredOn: centerDate) }
     private var pageEdge: Edge { pageForward ? .trailing : .leading }
 
-    private var monthHeaderTitle: String {
-        let target = showingMonth ? displayedMonth : centerDate
-        let y = ClubDates.calendar.component(.year, from: target)
-        let m = ClubDates.calendar.component(.month, from: target)
-        return "\(y)年 \(m)月"
+    /// 动态展示选中日期：「12月29日 星期二」（跨年时自动带年份），替代下方重复日期行，腾出更多空间。
+    private var selectedDateHeaderTitle: String {
+        let cal = ClubDates.calendar
+        let selYear = cal.component(.year, from: selectedDate)
+        let curYear = cal.component(.year, from: Date())
+        let wk = ClubDates.label(selectedDate, format: "EEEE")
+        if selYear != curYear {
+            return "\(selYear)年\(ClubDates.label(selectedDate, format: "M月d日")) \(wk)"
+        }
+        return "\(ClubDates.label(selectedDate, format: "M月d日")) \(wk)"
+    }
+
+    private var selectedDayStatusTag: (text: String, color: Color)? {
+        let day = store.log(for: selectedDate)
+        let state = store.calendarDay217(selectedDate).status
+        let isToday = ClubDates.calendar.isDateInToday(selectedDate)
+        let entries = PlanCalendarDay.liveExercises(day)
+        let hasOngoing = (isToday && resumeOvernight != nil) || day.hasUnconfirmedTraining || {
+            let t = day.trainingLog
+            return t.workoutStartedAt != nil && t.workoutSavedAt == nil && !t.exercises.isEmpty
+        }()
+        if hasOngoing { return ("进行中", BojiColor.emerald) }
+        let isCompleted = !entries.isEmpty && (state == .completed || (state == .loggedOnly && (day.hasConfirmedTraining || entries.contains { $0.sets.contains(where: \.validCompletion) })))
+        if isCompleted { return ("已完成", BojiColor.emerald) }
+        if !entries.isEmpty {
+            let focus = PlanWeekCard.primaryFocusLabel(for: selectedDate, state: state, exercises: entries)
+            if !focus.isEmpty, focus != "训练", focus != "已练", focus != "待练", focus != "今天", focus != "安排" {
+                return (focus, BojiColor.timerAccent)
+            }
+            return (isToday ? "今日计划" : "已安排", BojiColor.timerAccent)
+        }
+        if state == .restDay { return ("休息日", BojiColor.textSecondary) }
+        if isToday { return ("今天", BojiColor.timerAccent) }
+        return nil
     }
 
     private var shouldOfferReturnToday: Bool {
@@ -2176,36 +1972,28 @@ struct BojiTrainingMedallionCalendar222: View {
             return "\(prefix) \(trainedCount) 天"
         }()
 
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                if weather.snapshot != nil || weather.canPromptLocation {
-                    HStack {
-                        Spacer(minLength: 0)
-                        BojiTrainingWeatherWhisper222()
-                    }
-                }
-                calendarHeader(summary: summaryText)
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            calendarHeader(summary: summaryText)
 
-            VStack(spacing: 10) {
-                HStack(spacing: 4) {
+            VStack(spacing: 6) {
+                HStack(spacing: 3) {
                     ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { label in
                         Text(label)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(BojiColor.textTertiary)
                             .frame(maxWidth: .infinity)
                     }
                 }
 
                 if showingMonth {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 8) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 7), spacing: 3) {
                         ForEach(Array(cells.enumerated()), id: \.offset) { idx, maybeDate in
                             if let date = maybeDate, let model = models[date] {
                                 medallionCell(model)
                                     .id(ClubDates.key(date))
                             } else {
                                 Color.clear
-                                    .frame(height: 56)
+                                    .frame(height: 49)
                                     .id("empty-\(idx)")
                             }
                         }
@@ -2213,7 +2001,7 @@ struct BojiTrainingMedallionCalendar222: View {
                     .id("medallion-month-" + ClubDates.key(PlanCalendarRules.monthAnchor(displayedMonth)))
                     .transition(reduceMotion ? .identity : .push(from: pageEdge))
                 } else {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         ForEach(dates, id: \.self) { date in
                             if let model = models[date] {
                                 medallionCell(model)
@@ -2237,14 +2025,14 @@ struct BojiTrainingMedallionCalendar222: View {
             )
             .clipped()
 
-            // 图 1 同款极简三色图例
-            HStack(spacing: 16) {
+            // 极简三色图例 + 右侧当天微操作菜单（0pt 额外行高）
+            HStack(spacing: 14) {
                 legendDot(color: BojiColor.emerald, label: "已练")
                 legendDot(color: BojiColor.timerAccent, label: "计划")
                 legendDot(color: Color.orange.opacity(0.75), label: "待补记")
-                Spacer()
+                Spacer(minLength: 4)
+                selectedDayOverflowMenu
             }
-            .padding(.top, 2)
         }
         .onAppear {
             guard !loaded else { return }
@@ -2261,31 +2049,52 @@ struct BojiTrainingMedallionCalendar222: View {
                 centerDate = next
             }
         }
+        .bojiOnChange(of: showingMonth) { _, expanded in
+            if expanded {
+                displayedMonth = selectedDate
+            } else {
+                centerDate = selectedDate
+            }
+        }
     }
 
     private func calendarHeader(summary: String) -> some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 8) {
             Button {
                 BojiHaptics.selection()
                 withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86)) {
                     showingMonth.toggle()
-                    if showingMonth { displayedMonth = selectedDate } else { centerDate = selectedDate }
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
-                        Text(monthHeaderTitle)
-                            .font(.system(size: 22, weight: .bold))
-                            .tracking(-0.4)
+                        Text(selectedDateHeaderTitle)
+                            .font(.system(size: 19.5, weight: .bold))
+                            .tracking(-0.3)
                             .foregroundStyle(BojiColor.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(BojiColor.textTertiary)
                             .rotationEffect(.degrees(showingMonth ? 180 : 0))
                     }
-                    Text(summary)
-                        .font(.system(size: 13, weight: .medium).monospacedDigit())
-                        .foregroundStyle(BojiColor.textSecondary)
+                    HStack(spacing: 6) {
+                        Text(summary)
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
+                        if let tag = selectedDayStatusTag {
+                            Text(tag.text)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(tag.color)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 1.5)
+                                .background(tag.color.opacity(0.13), in: Capsule())
+                        }
+                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -2307,10 +2116,10 @@ struct BojiTrainingMedallionCalendar222: View {
                     }
                 } label: {
                     Text("今天")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(BojiColor.textPrimary)
-                        .padding(.horizontal, 12)
-                        .frame(height: 34)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
                         .bojiControlGlass(in: Capsule(), interactive: true)
                 }
                 .buttonStyle(.bojiTap)
@@ -2318,7 +2127,7 @@ struct BojiTrainingMedallionCalendar222: View {
                 .accessibilityIdentifier("plan-calendar-today")
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 navGlassCircle("chevron.left", label: showingMonth ? "上个月" : "上一周") {
                     page(by: -1)
                 }
@@ -2334,9 +2143,9 @@ struct BojiTrainingMedallionCalendar222: View {
             action()
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(BojiColor.textPrimary)
-                .frame(width: 34, height: 34)
+                .frame(width: 30, height: 30)
                 .bojiControlGlass(in: Circle(), interactive: true)
         }
         .buttonStyle(.bojiTap)
@@ -2344,14 +2153,62 @@ struct BojiTrainingMedallionCalendar222: View {
     }
 
     private func legendDot(color: Color, label: String) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Circle()
                 .fill(color)
-                .frame(width: 7, height: 7)
+                .frame(width: 6.5, height: 6.5)
             Text(label)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(BojiColor.textSecondary)
         }
+    }
+
+    @ViewBuilder
+    private var selectedDayOverflowMenu: some View {
+        let day = store.log(for: selectedDate)
+        let dayState = store.calendarDay217(selectedDate).status
+        let isPast = ClubDates.key(selectedDate) < ClubDates.key(Date())
+        let entries = PlanCalendarDay.liveExercises(day)
+        let canEditRest = !PlanMembership.plannedExercises(day, dateKey: ClubDates.key(selectedDate)).isEmpty
+            && ClubDates.key(selectedDate) >= ClubDates.key(Date())
+            && !PlanAdoptionRules.isProtected(day)
+            && !day.hasUnconfirmedTraining
+
+        Menu {
+            if !entries.isEmpty && !isPast {
+                if let onQuickAdjustDate {
+                    Button { onQuickAdjustDate(selectedDate) } label: { Label("调整动作与组数", systemImage: "slider.horizontal.3") }
+                }
+                if let onQuickMoveDate {
+                    Button { onQuickMoveDate(selectedDate) } label: { Label("换到别的日子", systemImage: "calendar") }
+                }
+                if canEditRest, let onQuickRestDate {
+                    Button { onQuickRestDate(selectedDate) } label: { Label("改为休息日", systemImage: "moon.zzz") }
+                }
+            }
+            if dayState == .futurePlanned,
+               let onQuickAdvanceToToday,
+               AdvanceRules217.canMove(day),
+               AdvanceRules217.canReceiveToday(store.state) {
+                Button { onQuickAdvanceToToday(selectedDate) } label: { Label("提前到今天练", systemImage: "arrow.uturn.left") }
+            }
+            if !isPast, let onAddExtraWorkout, !entries.isEmpty {
+                Button { onAddExtraWorkout() } label: { Label("再新增一场训练", systemImage: "plus.circle") }
+            }
+            if isPast, let onQuickBackfill {
+                Button { onQuickBackfill(!entries.isEmpty) } label: { Label(entries.isEmpty ? "补记训练" : "补记一场", systemImage: "clock.arrow.circlepath") }
+            }
+            if let onQuickCardio {
+                Button { onQuickCardio() } label: { Label("跑步与有氧", systemImage: "figure.run") }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(BojiColor.textSecondary)
+                .frame(width: 28, height: 24)
+                .bojiControlGlass(in: Capsule(), interactive: true)
+        }
+        .accessibilityLabel("当天训练选项")
     }
 
     private func medallionCell(_ model: MedallionDayModel) -> some View {
@@ -2361,7 +2218,7 @@ struct BojiTrainingMedallionCalendar222: View {
         let hasProgressRing = model.ringProgress > 0
         let coinFill: Color = scheme == .dark ? Color(white: 0.13) : Color.white
         let coinBorder: Color = scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)
-        let coinDiameter: CGFloat = 39
+        let coinDiameter: CGFloat = 33
 
         let button = Button {
             guard !isSelected else { return }
@@ -2370,66 +2227,62 @@ struct BojiTrainingMedallionCalendar222: View {
                 selectedDate = model.date
             }
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: 1.5) {
                 ZStack {
-                    // 选中态柔和外光晕（复刻图 1 日期 25 的清透光环）
                     if isSelected {
                         Circle()
-                            .stroke(BojiColor.timerAccent.opacity(scheme == .dark ? 0.45 : 0.28), lineWidth: 5)
-                            .blur(radius: 3.5)
-                            .frame(width: coinDiameter + 6, height: coinDiameter + 6)
+                            .stroke(BojiColor.timerAccent.opacity(scheme == .dark ? 0.45 : 0.28), lineWidth: 4.5)
+                            .blur(radius: 3)
+                            .frame(width: coinDiameter + 5, height: coinDiameter + 5)
                     }
 
-                    // 独立微浮雕圆形日历币底面
                     Circle()
                         .fill(coinFill)
                         .frame(width: coinDiameter, height: coinDiameter)
                         .shadow(
                             color: Color.black.opacity(scheme == .dark ? 0.28 : 0.055),
-                            radius: isSelected ? 6 : 3.5,
-                            y: 1.5
+                            radius: isSelected ? 5 : 3,
+                            y: 1.2
                         )
                         .overlay {
                             Circle()
                                 .strokeBorder(coinBorder, lineWidth: 0.8)
                         }
 
-                    // 进度圆环 / 状态圆环（直接贴合日历币外圈）
                     if hasProgressRing {
                         Circle()
                             .trim(from: 0, to: model.ringProgress)
                             .stroke(
                                 BojiColor.emerald,
-                                style: StrokeStyle(lineWidth: 2.8, lineCap: .round)
+                                style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
                             )
                             .rotationEffect(.degrees(-90))
                             .frame(width: coinDiameter, height: coinDiameter)
                     } else if isMissed {
                         Circle()
-                            .strokeBorder(Color.orange.opacity(0.68), lineWidth: 2.2)
+                            .strokeBorder(Color.orange.opacity(0.68), lineWidth: 2.0)
                             .frame(width: coinDiameter, height: coinDiameter)
                     } else if isPlanned && !isSelected {
                         Circle()
-                            .strokeBorder(BojiColor.timerAccent.opacity(0.55), lineWidth: 2.0)
+                            .strokeBorder(BojiColor.timerAccent.opacity(0.55), lineWidth: 1.8)
                             .frame(width: coinDiameter, height: coinDiameter)
                     }
 
-                    // 选中高亮环：已有绿/橙进度环时改为外扩一圈细蓝环，避免与状态环重叠打架
                     if isSelected {
                         if hasProgressRing || isMissed {
                             Circle()
-                                .strokeBorder(BojiColor.timerAccent.opacity(scheme == .dark ? 0.68 : 0.52), lineWidth: 1.6)
-                                .frame(width: coinDiameter + 6, height: coinDiameter + 6)
+                                .strokeBorder(BojiColor.timerAccent.opacity(scheme == .dark ? 0.68 : 0.52), lineWidth: 1.5)
+                                .frame(width: coinDiameter + 5, height: coinDiameter + 5)
                         } else {
                             Circle()
-                                .strokeBorder(BojiColor.timerAccent, lineWidth: 2.2)
+                                .strokeBorder(BojiColor.timerAccent, lineWidth: 2.0)
                                 .frame(width: coinDiameter, height: coinDiameter)
                         }
                     }
 
                     Text("\(model.day)")
                         .font(.system(
-                            size: 14.5,
+                            size: 13,
                             weight: (isSelected || model.isToday || hasProgressRing) ? .semibold : .medium,
                             design: .rounded
                         ).monospacedDigit())
@@ -2439,14 +2292,14 @@ struct BojiTrainingMedallionCalendar222: View {
                                 : (hasProgressRing || isPlanned ? BojiColor.textPrimary : BojiColor.textSecondary.opacity(0.78))
                         )
                 }
-                .frame(width: coinDiameter + 8, height: coinDiameter + 8)
+                .frame(width: coinDiameter + 5, height: coinDiameter + 5)
 
                 Text(model.microCaption)
-                    .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded).monospacedDigit())
                     .foregroundStyle(hasProgressRing ? BojiColor.textSecondary : BojiColor.textTertiary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
-                    .frame(height: 12)
+                    .frame(height: 9.5)
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -2546,24 +2399,20 @@ struct BojiTrainingMedallionCalendar222: View {
     }
 }
 
-// MARK: - 训练页下半区：选中日期的训练内容（替代原图「最近记录」，直接呈现当日动作、计划进度或休息日）
+// MARK: - 训练页固定单屏下半区：当日动作（去重复日期标题 + 4A 展开全部即把上方月历折为单周）
 
 struct BojiTrainingDayContent222: View {
     let date: Date
+    @Binding var isCalendarMonthExpanded: Bool
     let openWorkout: () -> Void
     let onAdjustDay: () -> Void
     let onOpenSummary: () -> Void
-    let onMove: () -> Void
-    let onRest: () -> Void
-    let onAdvanceToToday: () -> Void
     let onBackfill: (Bool) -> Void
-    let onOpenCardio: () -> Void
-    let onAddExtraWorkout: (() -> Void)?
     let resumeOvernight: (() -> Void)?
     let selectDate: (Date) -> Void
 
     @EnvironmentObject private var store: AppStore
-    @State private var showAllExercises = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var day: DayLog { store.log(for: date) }
     private var dayState: PlanDayState { store.calendarDay217(date).status }
@@ -2592,42 +2441,12 @@ struct BojiTrainingDayContent222: View {
         )
     }
 
-    private var canEditRest: Bool {
-        !PlanMembership.plannedExercises(day, dateKey: ClubDates.key(date)).isEmpty
-            && ClubDates.key(date) >= ClubDates.key(Date())
-            && !PlanAdoptionRules.isProtected(day)
-            && !day.hasUnconfirmedTraining
-    }
-
-    private var dateHeading: String {
-        let wk = ClubDates.label(date, format: "EEEE")
-        let md = ClubDates.label(date, format: "M月d日")
-        return "\(wk)  \(md)"
-    }
-
-    private var statusTag: (text: String, color: Color)? {
-        if (isToday && resumeOvernight != nil) || hasOngoingWorkout {
-            return ("进行中", BojiColor.emerald)
-        }
-        if isCompletedDay { return ("已完成", BojiColor.emerald) }
-        if !entries.isEmpty {
-            let focus = PlanWeekCard.primaryFocusLabel(for: date, state: dayState, exercises: entries)
-            if !focus.isEmpty, focus != "训练", focus != "已练", focus != "待练", focus != "今天", focus != "安排" {
-                return (focus, BojiColor.timerAccent)
-            }
-            return (isToday ? "今日计划" : "已安排", BojiColor.timerAccent)
-        }
-        if dayState == .restDay { return ("休息日", BojiColor.textSecondary) }
-        if isToday { return ("今天", BojiColor.timerAccent) }
-        return nil
-    }
-
     private var summarySubtitle: String {
         let totalSets = entries.reduce(0) { $0 + $1.sets.count }
         let doneSets = entries.reduce(0) { $0 + $1.sets.filter(\.validCompletion).count }
         let estMin = max(15, totalSets * 3)
         if isToday, resumeOvernight != nil {
-            return "上一场训练尚未结束，点下方「继续训练」回到原场次"
+            return "上一场训练尚未结束，点右下「继续训练」回到原场次"
         }
         if !entries.isEmpty {
             if isCompletedDay {
@@ -2644,33 +2463,38 @@ struct BojiTrainingDayContent222: View {
         if isPast {
             return "这天没有训练记录"
         }
-        return isToday ? "今天还没有训练安排，随时可以自由开练或选训练包" : "这天暂无训练安排"
+        return isToday ? "今天还没有训练安排，点右下角随时自由开练" : "这天暂无训练安排"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(dateHeading)
-                            .font(.system(size: 19, weight: .bold))
-                            .foregroundStyle(BojiColor.textPrimary)
-                        if let tag = statusTag {
-                            Text(tag.text)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(tag.color)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(tag.color.opacity(0.12), in: Capsule())
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(summarySubtitle)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
+                Spacer(minLength: 4)
+                if !isCalendarMonthExpanded {
+                    Button {
+                        BojiHaptics.selection()
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86)) {
+                            isCalendarMonthExpanded = true
                         }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("展开整月")
+                                .font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9.5, weight: .bold))
+                        }
+                        .foregroundStyle(BojiColor.timerAccent)
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .bojiControlGlass(in: Capsule(), interactive: true)
                     }
-                    Text(summarySubtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(BojiColor.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .buttonStyle(.bojiTap)
                 }
-                Spacer(minLength: 6)
-                dayOverflowMenu
             }
 
             if case .moved(let destination) = dayState, let targetDate = ClubDates.date(fromKey: destination) {
@@ -2682,175 +2506,173 @@ struct BojiTrainingDayContent222: View {
                         Image(systemName: "arrow.right.circle.fill")
                             .foregroundStyle(BojiColor.timerAccent)
                         Text("原计划已移至 \(ClubDates.label(targetDate, format: "M月d日"))，点此查看")
-                            .font(.subheadline.weight(.medium))
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(BojiColor.textPrimary)
                         Spacer()
                         Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
+                            .font(.caption2.weight(.semibold))
                             .foregroundStyle(BojiColor.textTertiary)
                     }
-                    .padding(.horizontal, 14)
-                    .frame(height: 44)
-                    .bojiControlGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .bojiControlGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: true)
                 }
                 .buttonStyle(.bojiTap)
             }
 
             if !entries.isEmpty {
-                exerciseRowsList
-            }
-
-            if !ClubDates.isFuture(date) {
+                if isCalendarMonthExpanded {
+                    // 整月固定视图：最多稳稳展示前 3 个紧凑动作，超 3 个提示点按折回周历原地展开全部
+                    compactFixedExercisePreview
+                } else {
+                    // 周历展开视图：原地完整呈现全部动作，超长时仅在动作清单内部丝滑微滚，外层整页始终固定
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            exerciseRows(items: entries, showAll: true)
+                            if !ClubDates.isFuture(date) {
+                                BojiExternalWorkoutRows(date: date, asCard: false)
+                                    .padding(.top, 8)
+                            }
+                        }
+                        .padding(.bottom, 8)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
+            } else if !ClubDates.isFuture(date) {
                 BojiExternalWorkoutRows(date: date, asCard: false)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .bojiOnChange(of: ClubDates.key(date)) { _, _ in
-            showAllExercises = false
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private var exerciseRowsList: some View {
-        let shown = showAllExercises ? entries : Array(entries.prefix(6))
+    private var compactFixedExercisePreview: some View {
+        GeometryReader { geo in
+            let avail = max(44, geo.size.height)
+            let rowUnit: CGFloat = 41
+            let fitAllCount = max(1, Int(floor(avail / rowUnit)))
+            let limit: Int = entries.count <= fitAllCount
+                ? entries.count
+                : max(1, min(4, Int(floor(max(rowUnit, avail - 26) / rowUnit))))
+            let shown = Array(entries.prefix(limit))
+
+            VStack(alignment: .leading, spacing: 0) {
+                exerciseRows(items: shown, showAll: entries.count <= limit)
+
+                if entries.count > limit {
+                    Button {
+                        BojiHaptics.selection()
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86)) {
+                            isCalendarMonthExpanded = false
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text("展开全部 \(entries.count) 个动作")
+                                .font(.system(size: 13, weight: .semibold))
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(BojiColor.timerAccent)
+                        .padding(.leading, 28)
+                        .padding(.top, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.bojiTap)
+                    .accessibilityIdentifier("training-expand-all-exercises")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func exerciseRows(items: [Exercise], showAll: Bool) -> some View {
         let nextActiveIdx = entries.firstIndex { $0.sets.contains { !$0.validCompletion } }
+        ForEach(Array(items.enumerated()), id: \.element.id) { idx, ex in
+            let done = ex.sets.filter(\.validCompletion).count
+            let total = ex.sets.count
+            let completed = total > 0 && done >= total
+            let isCurrent = nextActiveIdx == idx
+            let prevCompleted = idx > 0 && {
+                let prev = items[idx - 1]
+                return !prev.sets.isEmpty && prev.sets.allSatisfy(\.validCompletion)
+            }()
+            let isLastShown = idx == items.count - 1 && showAll
 
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(shown.enumerated()), id: \.element.id) { idx, ex in
-                let done = ex.sets.filter(\.validCompletion).count
-                let total = ex.sets.count
-                let completed = total > 0 && done >= total
-                let isCurrent = nextActiveIdx == idx
-                let prevCompleted = idx > 0 && {
-                    let prev = shown[idx - 1]
-                    return !prev.sets.isEmpty && prev.sets.allSatisfy(\.validCompletion)
-                }()
-                let isLastShown = idx == shown.count - 1 && (showAllExercises || entries.count <= 6)
-
-                Button {
-                    BojiHaptics.tick()
-                    if isToday, let resumeOvernight {
-                        resumeOvernight()
-                    } else if hasOngoingWorkout {
-                        if let s = unfinishedSession, s.id != day.activeWorkoutSessionID {
-                            _ = store.selectWorkoutSession(s.id, on: date)
-                        }
-                        openWorkout()
-                    } else if isPast {
-                        onBackfill(false)
-                    } else if isCompletedDay {
-                        onOpenSummary()
-                    } else {
-                        onAdjustDay()
+            Button {
+                BojiHaptics.tick()
+                if isToday, let resumeOvernight {
+                    resumeOvernight()
+                } else if hasOngoingWorkout {
+                    if let s = unfinishedSession, s.id != day.activeWorkoutSessionID {
+                        _ = store.selectWorkoutSession(s.id, on: date)
                     }
-                } label: {
-                    HStack(alignment: .center, spacing: 14) {
-                        BojiTimelineNodeRail222(
-                            isFirst: idx == 0,
-                            isLast: isLastShown,
-                            isCompleted: completed,
-                            isCurrent: isCurrent,
-                            prevCompleted: prevCompleted
-                        )
+                    openWorkout()
+                } else if isPast {
+                    onBackfill(false)
+                } else if isCompletedDay {
+                    onOpenSummary()
+                } else {
+                    onAdjustDay()
+                }
+            } label: {
+                HStack(alignment: .center, spacing: 12) {
+                    BojiTimelineNodeRail222(
+                        isFirst: idx == 0,
+                        isLast: isLastShown,
+                        isCompleted: completed,
+                        isCurrent: isCurrent,
+                        prevCompleted: prevCompleted
+                    )
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(ex.displayName)
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(BojiColor.textPrimary)
-                                .lineLimit(1)
-                            Text(BojiTrainingEditorialHero220.exerciseDoseLine(ex))
-                                .font(.system(size: 13).monospacedDigit())
-                                .foregroundStyle(BojiColor.textSecondary)
-                                .lineLimit(1)
-                        }
-
-                        Spacer(minLength: 8)
-
-                        HStack(spacing: 6) {
-                            Text(done > 0 ? "\(done)/\(total) 组" : "\(total) 组")
-                                .font(.subheadline.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(completed ? BojiColor.emerald : BojiColor.textSecondary)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(BojiColor.textTertiary.opacity(0.75))
-                        }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(ex.displayName)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .lineLimit(1)
+                        Text(BojiTrainingEditorialHero220.exerciseDoseLine(ex))
+                            .font(.system(size: 11.5).monospacedDigit())
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .lineLimit(1)
                     }
-                    .frame(minHeight: 56)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
 
-                if idx < shown.count - 1 {
-                    Rectangle()
-                        .fill(BojiColor.editorialHairline)
-                        .frame(height: 0.5)
-                        .padding(.leading, 32)
-                }
-            }
+                    Spacer(minLength: 6)
 
-            if entries.count > 6 {
-                Button {
-                    BojiHaptics.selection()
-                    withAnimation(.snappy(duration: 0.24)) { showAllExercises.toggle() }
-                } label: {
                     HStack(spacing: 5) {
-                        Text(showAllExercises ? "收起部分动作" : "展开其余 \(entries.count - 6) 个动作")
-                        Image(systemName: showAllExercises ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(done > 0 ? "\(done)/\(total) 组" : "\(total) 组")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(completed ? BojiColor.emerald : BojiColor.textSecondary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(BojiColor.textTertiary.opacity(0.75))
                     }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(BojiColor.timerAccent)
-                    .padding(.leading, 32)
-                    .padding(.top, 12)
                 }
-                .buttonStyle(.bojiTap)
+                .frame(minHeight: 40)
+                .contentShape(Rectangle())
             }
-        }
-    }
+            .buttonStyle(.plain)
 
-    private var dayOverflowMenu: some View {
-        Menu {
-            if !entries.isEmpty && !isPast {
-                Button { onAdjustDay() } label: { Label("调整动作与组数", systemImage: "slider.horizontal.3") }
-                Button { onMove() } label: { Label("换到别的日子", systemImage: "calendar") }
-                if canEditRest {
-                    Button { onRest() } label: { Label("改为休息日", systemImage: "moon.zzz") }
-                }
+            if idx < items.count - 1 {
+                Rectangle()
+                    .fill(BojiColor.editorialHairline)
+                    .frame(height: 0.5)
+                    .padding(.leading, 28)
             }
-            if dayState == .futurePlanned,
-               AdvanceRules217.canMove(day),
-               AdvanceRules217.canReceiveToday(store.state) {
-                Button { onAdvanceToToday() } label: { Label("提前到今天练", systemImage: "arrow.uturn.left") }
-            }
-            if !isPast, let onAddExtraWorkout, !entries.isEmpty {
-                Button { onAddExtraWorkout() } label: { Label("再新增一场训练", systemImage: "plus.circle") }
-            }
-            if isPast {
-                Button { onBackfill(!entries.isEmpty) } label: { Label(entries.isEmpty ? "补记训练" : "补记一场", systemImage: "clock.arrow.circlepath") }
-            }
-            Button { onOpenCardio() } label: { Label("跑步与有氧", systemImage: "figure.run") }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(BojiColor.textPrimary)
-                .frame(width: 34, height: 34)
-                .bojiControlGlass(in: Circle(), interactive: true)
         }
-        .accessibilityLabel("更多训练选项")
     }
 }
 
-// MARK: - 训练页底部悬浮 4 键原生液态玻璃栏（排法 A：黑色液态玻璃主钮 + 计划 + 训练包 + 智能新增圆钮）
+// MARK: - 训练页底部靠右悬浮双键液态玻璃栏（紧贴文字长度的曜石黑主钮 + 智能新增圆钮）
 
 struct BojiTrainingFloatingDock222: View {
     let date: Date
     let openWorkout: () -> Void
     let openPlanCreation: () -> Void
-    let onOpenMyPlans: () -> Void
-    let onOpenPacks: () -> Void
     let onOpenSummary: () -> Void
     let onAddExtraWorkout: (() -> Void)?
     let onBackfill: (Bool) -> Void
     let onAdjustDay: () -> Void
+    let onOpenCardio: () -> Void
     let resumeOvernight: (() -> Void)?
 
     @EnvironmentObject private var store: AppStore
@@ -2907,107 +2729,66 @@ struct BojiTrainingFloatingDock222: View {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
-            // 1. 主按钮：曜石黑原生液态玻璃胶囊（深色模式自动霜白玻璃）
-            Button {
-                BojiHaptics.tick()
-                triggerPrimary()
-            } label: {
-                HStack(spacing: 6) {
-                    if isResume {
-                        Circle()
-                            .fill(BojiColor.emerald)
-                            .frame(width: 7, height: 7)
-                    } else {
-                        Image(systemName: primarySymbol)
-                            .font(.system(size: 13.5, weight: .semibold))
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+
+            HStack(spacing: 8) {
+                // 1. 主按钮：紧贴文字长度的曜石黑液态玻璃胶囊（深色模式自动霜白玻璃）
+                Button {
+                    BojiHaptics.tick()
+                    triggerPrimary()
+                } label: {
+                    HStack(spacing: 6) {
+                        if isResume {
+                            Circle()
+                                .fill(BojiColor.emerald)
+                                .frame(width: 7, height: 7)
+                        } else {
+                            Image(systemName: primarySymbol)
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        Text(primaryTitle)
+                            .font(.system(size: 15, weight: .semibold))
+                            .lineLimit(1)
                     }
-                    Text(primaryTitle)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.84)
-                }
-                .foregroundStyle(BojiColor.invertedInk)
-                .padding(.horizontal, 14)
-                .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .bojiProminentGlass(in: Capsule(), interactive: true)
-            }
-            .buttonStyle(.bojiTap)
-            .layoutPriority(0.8)
-            .accessibilityIdentifier("training-primary-cta")
-
-            // 2-4. 右侧三枚透明原生液态玻璃操作组：计划 / 训练包 / 智能新增(+)
-            HStack(spacing: 7) {
-                Button {
-                    BojiHaptics.tick()
-                    onOpenMyPlans()
-                } label: {
-                    Text("计划")
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(BojiColor.textPrimary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 13)
-                        .frame(height: 46)
-                        .bojiControlGlass(in: Capsule(), interactive: true)
+                    .foregroundStyle(BojiColor.invertedInk)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 18)
+                    .frame(height: 44)
+                    .bojiProminentGlass(in: Capsule(), interactive: true)
                 }
                 .buttonStyle(.bojiTap)
-                .layoutPriority(1)
-                .accessibilityIdentifier("training-dock-plans")
+                .accessibilityIdentifier("training-primary-cta")
 
-                Button {
-                    BojiHaptics.tick()
-                    onOpenPacks()
-                } label: {
-                    Text("训练包")
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(BojiColor.textPrimary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 13)
-                        .frame(height: 46)
-                        .bojiControlGlass(in: Capsule(), interactive: true)
-                }
-                .buttonStyle(.bojiTap)
-                .layoutPriority(1)
-                .accessibilityIdentifier("training-dock-packs")
-
+                // 2. 智能新增圆钮（轻点按场景新增/补记/调整，长按快捷选有氧与自由开练）
                 Button {
                     BojiHaptics.tick()
                     triggerAddWorkout()
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 16.5, weight: .semibold))
                         .foregroundStyle(BojiColor.textPrimary)
-                        .frame(width: 46, height: 46)
+                        .frame(width: 44, height: 44)
                         .bojiControlGlass(in: Circle(), interactive: true)
                 }
                 .buttonStyle(.bojiTap)
-                .layoutPriority(1)
+                .contextMenu {
+                    Button { openPlanCreation() } label: { Label("自由开练 / 安排训练", systemImage: "bolt.fill") }
+                    Button { onOpenCardio() } label: { Label("跑步与有氧", systemImage: "figure.run") }
+                    if !entries.isEmpty && !isPast {
+                        Button { onAdjustDay() } label: { Label("调整动作与组数", systemImage: "slider.horizontal.3") }
+                    }
+                }
                 .accessibilityLabel(addActionAccessibilityLabel)
                 .accessibilityIdentifier("training-dock-add")
             }
-            .clubGlassGroup(spacing: 7)
+            .clubGlassGroup(spacing: 8)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
+        .padding(.horizontal, 18)
+        .padding(.top, 6)
         .padding(.bottom, 10)
         .frame(maxWidth: ClubUI.contentWidth)
         .frame(maxWidth: .infinity)
-        .background {
-            LinearGradient(
-                stops: [
-                    .init(color: BojiColor.editorialCanvas.opacity(0.0), location: 0.0),
-                    .init(color: BojiColor.editorialCanvas.opacity(0.28), location: 0.42),
-                    .init(color: BojiColor.editorialCanvas.opacity(0.66), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .bottom)
-            .allowsHitTesting(false)
-        }
     }
 
     private var primarySymbol: String {
@@ -3475,9 +3256,6 @@ struct BojiBodyRecoverySummaryCard220: View {
         }()
 
         let rhrReading = B183MetricTile.reading(.rhr, date: date, insights: insights, health: health)
-        // Swift 6.2 下扁平可选链 a?.metric?.value 会解包成非可选 Double，
-        // 后面再 .map 会报 "value of type 'Double' has no member 'map'"，
-        // 这里改成先把指标对象取出来，再读它的 .value。
         let rhrVal: String = {
             if let r = rhrReading { return "\(r.value) 次/分" }
             if let m = healthDay?.restingHeartRate { return "\(Int(m.value.rounded())) 次/分" }

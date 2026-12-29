@@ -1397,7 +1397,7 @@ struct BojiStudioHome: View {
                     homeSceneTitle(compact: compact)
 
                     Color.clear
-                        .frame(height: compact ? 164 : 174)
+                        .frame(height: compact ? 152 : 158)
                         .allowsHitTesting(false)
                 }
                 .frame(width: fullWidth, height: safeGeo.size.height, alignment: .top)
@@ -1474,7 +1474,6 @@ struct BojiStudioHome: View {
             maxWidth: dockMaxWidth,
             compact: compact,
             activeWorkout: activeWorkout,
-            exercises: trainingLog.exercises,
             isTodayCompleted: isTodayCompleted,
             trainingSetsDone: seg.done,
             trainingSetsTotal: seg.total,
@@ -1493,20 +1492,12 @@ struct BojiStudioHome: View {
             sleepHours: sleepHours,
             stepsCount: stepsCount,
             activeKcal: activeKcal,
-            latestAIInsight: latestAIInsight,
             onStartTraining: onStart,
-            onOpenPlanPacks: { showPlanPacks = true },
-            onOpenCardio: { showCardioChoices = true },
             onOpenTrainingTab: onOpenTraining,
             onQuickMeal: onQuickMeal,
             onOpenDietTab: onOpenRecords,
-            onOpenTodayReport: onOpenTodayReport,
-            onOpenLastWeekly: onOpenLastWeekly,
-            onOpenReports: onOpenReports,
-            onOpenLab: onDaily,
             onOpenBodyEntry: onOpenBody,
             onOpenBodyRecords: onOpenBodyRecords,
-            onOpenSense: onOpenSense,
             onDockTopChanged: { value in dockTopChanged(value) }
         )
     }
@@ -1951,27 +1942,26 @@ struct BojiStudioHome: View {
         }
     }
 
-    // BUILD222：顶部严格几何居中身份标（左右等宽对称，确保圆形头像精确锚定在屏幕水平中轴线与灵动岛正下方）。
+    // BUILD223 2A：整组视觉水平居中（[28pt 头像] 早上好，刘梦雨），无论昵称长短视觉重心始终精准居中。
     private var headerBar: some View {
         Button(action: onOpenMe) {
-            HStack(alignment: .center, spacing: 10) {
-                Text(greetingPhrase)
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(.primary.opacity(0.60))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack(alignment: .center, spacing: 8) {
+                ClubAvatarView(profile: profile, size: 28, ringOpacity: 0.16, ringWidth: 0.6)
 
-                ClubAvatarView(profile: profile, size: 30, ringOpacity: 0.16, ringWidth: 0.6)
-
-                Text(greetingName)
-                    .font(.system(size: 15.5, weight: .semibold))
-                    .foregroundStyle(.primary.opacity(0.92))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text("\(greetingPhrase)，")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(.primary.opacity(0.62))
+                    Text(greetingName)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.92))
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.84)
             }
-            .frame(maxWidth: .infinity)
             .padding(.vertical, 5)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .center)
             .contentShape(Rectangle())
         }
         .buttonStyle(.bojiTap)
