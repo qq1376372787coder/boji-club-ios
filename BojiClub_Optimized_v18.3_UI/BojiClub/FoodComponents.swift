@@ -172,104 +172,14 @@ struct FoodCompositionEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             if showsPortion {
-            Text("实际吃了多少").bojiFont(.cardTitle).foregroundStyle(BojiColor.textPrimary)
-            // BUILD169：和拍照识别页共用同一个份量组件（原来这里是 ¼–全部，那边是 ½–双倍，两处不一致）。
-            FoodPortionPicker(fraction: $fraction, components: items)
+                Text("实际吃了多少").bojiFont(.cardTitle).foregroundStyle(BojiColor.textPrimary)
+                // BUILD169：和拍照识别页共用同一个份量组件（原来这里是 ¼–全部，那边是 ½–双倍，两处不一致）。
+                FoodPortionPicker(fraction: $fraction, components: items)
             }
             // BUILD169：每样食物一张圆角小卡（原来是一条条系统 DisclosureGroup + 分隔线，样式很旧）。
             Text("这一餐里有").font(.subheadline.weight(.semibold)).foregroundStyle(BojiColor.textSecondary)
             ForEach($items) { $item in
-                let isRecomputing = recomputingIDs.contains(item.id)
-                let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let needsRematch = item.needsIdentityRematch || item.calories <= 0
-                DisclosureGroup {
-                    VStack(spacing: 14) {
-                        TextField("食物名称", text: Binding(get: { item.name }, set: {
-                            recomputeErrors.removeValue(forKey: item.id)
-                            item.rename(to: $0)
-                        }))
-                        HStack {
-                            Text("整份份量")
-                            Spacer()
-                            FoodPortionField(item: $item) { valid in
-                                if valid { invalidAmounts.remove(item.id) } else { invalidAmounts.insert(item.id) }
-                                editingValid = invalidAmounts.isEmpty
-                            }
-                            Text(item.unit).foregroundStyle(.secondary)
-                        }
-                        if !trimmedName.isEmpty {
-                            Button {
-                                triggerReestimate(itemID: item.id, name: trimmedName, amount: item.amount, unit: item.unit)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if isRecomputing {
-                                        ProgressView().controlSize(.small)
-                                    } else {
-                                        Image(systemName: "sparkles")
-                                            .font(.system(size: 13, weight: .semibold))
-                                    }
-                                    Text(isRecomputing
-                                         ? "正在按新名称和份量估算…"
-                                         : (needsRematch ? "按新名称和份量重算营养" : "按当前名称和份量重新估算"))
-                                        .font(.subheadline.weight(.semibold))
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 40)
-                                .foregroundStyle(needsRematch ? Color.white : BojiColor.textPrimary)
-                                .background(needsRematch ? BojiColor.actionBlue : BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.bojiTap)
-                            .disabled(isRecomputing || invalidAmounts.contains(item.id))
-                        }
-                        if let err = recomputeErrors[item.id] {
-                            Text(err)
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        nutrient("热量 kcal", value: Binding(get: { item.calories }, set: { item.editNutrient(\.calories, value: $0) }))
-                        nutrient("蛋白质 g", value: Binding(get: { item.protein }, set: { item.editNutrient(\.protein, value: $0) }))
-                        nutrient("碳水 g", value: Binding(get: { item.carbs }, set: { item.editNutrient(\.carbs, value: $0) }))
-                        nutrient("脂肪 g", value: Binding(get: { item.fat }, set: { item.editNutrient(\.fat, value: $0) }))
-                        ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in
-                            Text(detail).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        if let flags = item.uncertaintyFlags, !flags.isEmpty {
-                            Text("需确认：" + flags.map(uncertaintyLabel).joined(separator: "、"))
-                                .font(.caption).foregroundStyle(.orange)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        if let database = item.sourceDatabase, !database.isEmpty {
-                            Text("营养来源：" + (database == "USDA_FDC_SR_LEGACY" ? "USDA 食物成分参考库" : "参考营养库") + (item.sourceVersion.map { "（" + $0 + "）" } ?? ""))
-                                .font(.caption).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        if let low = item.confidenceLow, let high = item.confidenceHigh, low != high {
-                            Text("估算区间：\((low * fraction).formatted(.number.precision(.fractionLength(0))))–\((high * fraction).formatted(.number.precision(.fractionLength(0)))) kcal")
-                                .font(.caption).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        Button("移除这项食物", role: .destructive) { items.removeAll { $0.id == item.id } }
-                            .buttonStyle(DestructiveButton()).disabled(items.count <= 1)
-                    }.padding(.top, BojiSpace.workoutCardInset)
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(item.name.isEmpty ? "新增食物" : item.name).font(.subheadline.weight(.semibold))
-                            Text("\(item.amount.formatted(.number.precision(.fractionLength(0...1)))) \(item.unit)  \(item.basis == "assumed" ? "按常见做法估算" : item.basis == "user" ? "手动填写" : item.basis == "described" ? "文字描述估算" : "照片识别估算")")
-                                .font(.caption).foregroundStyle(.secondary)
-                            if item.requiresReview == true {
-                                Text("来源/份量待确认").font(.caption2).foregroundStyle(.orange)
-                            }
-                        }
-                        Spacer()
-                        Text("\((item.calories * fraction).formatted(.number.precision(.fractionLength(0)))) kcal")
-                            .font(.caption.monospacedDigit())
-                    }
-                }
-                .tint(.primary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                componentRow(item: $item)
             }
             Menu {
                 Button("补充食物或酱汁") { add(oil: false) }
@@ -284,6 +194,140 @@ struct FoodCompositionEditor: View {
             if !fraction.isFinite || fraction <= 0 || fraction > FoodPortionPicker.maximum { fraction = 1 }
         }.bojiOnChange(of: items.map(\.id)) { _, ids in
             invalidAmounts.formIntersection(Set(ids)); editingValid = invalidAmounts.isEmpty
+        }
+    }
+
+    private func componentRow(item: Binding<FoodComponent>) -> some View {
+        DisclosureGroup {
+            componentDetails(item: item)
+        } label: {
+            componentLabel(item: item.wrappedValue)
+        }
+        .tint(.primary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func componentDetails(item: Binding<FoodComponent>) -> some View {
+        let current = item.wrappedValue
+        let isRecomputing = recomputingIDs.contains(current.id)
+        let trimmedName = current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needsRematch = current.needsIdentityRematch || current.calories <= 0
+
+        return VStack(spacing: 14) {
+            TextField("食物名称", text: Binding(
+                get: { item.wrappedValue.name },
+                set: {
+                    recomputeErrors.removeValue(forKey: item.wrappedValue.id)
+                    item.wrappedValue.rename(to: $0)
+                }
+            ))
+            HStack {
+                Text("整份份量")
+                Spacer()
+                FoodPortionField(item: item) { valid in
+                    if valid { invalidAmounts.remove(current.id) } else { invalidAmounts.insert(current.id) }
+                    editingValid = invalidAmounts.isEmpty
+                }
+                Text(current.unit).foregroundStyle(.secondary)
+            }
+            if !trimmedName.isEmpty {
+                recomputeButton(itemID: current.id, name: trimmedName, amount: current.amount, unit: current.unit, isRecomputing: isRecomputing, needsRematch: needsRematch)
+            }
+            if let err = recomputeErrors[current.id] {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            nutrient("热量 kcal", value: Binding(get: { item.wrappedValue.calories }, set: { item.wrappedValue.editNutrient(\.calories, value: $0) }))
+            nutrient("蛋白质 g", value: Binding(get: { item.wrappedValue.protein }, set: { item.wrappedValue.editNutrient(\.protein, value: $0) }))
+            nutrient("碳水 g", value: Binding(get: { item.wrappedValue.carbs }, set: { item.wrappedValue.editNutrient(\.carbs, value: $0) }))
+            nutrient("脂肪 g", value: Binding(get: { item.wrappedValue.fat }, set: { item.wrappedValue.editNutrient(\.fat, value: $0) }))
+            componentMetaLines(current)
+            Button("移除这项食物", role: .destructive) { items.removeAll { $0.id == current.id } }
+                .buttonStyle(DestructiveButton()).disabled(items.count <= 1)
+        }
+        .padding(.top, BojiSpace.workoutCardInset)
+    }
+
+    private func recomputeButton(itemID: String, name: String, amount: Double, unit: String, isRecomputing: Bool, needsRematch: Bool) -> some View {
+        let title: String = isRecomputing
+            ? "正在按新名称和份量估算…"
+            : (needsRematch ? "按新名称和份量重算营养" : "按当前名称和份量重新估算")
+        return Button {
+            triggerReestimate(itemID: itemID, name: name, amount: amount, unit: unit)
+        } label: {
+            HStack(spacing: 6) {
+                if isRecomputing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .foregroundStyle(needsRematch ? Color.white : BojiColor.textPrimary)
+            .background(needsRematch ? BojiColor.actionBlue : BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.bojiTap)
+        .disabled(isRecomputing || invalidAmounts.contains(itemID))
+    }
+
+    @ViewBuilder
+    private func componentMetaLines(_ item: FoodComponent) -> some View {
+        ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in
+            Text(detail).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let flags = item.uncertaintyFlags, !flags.isEmpty {
+            let text = "需确认：" + flags.map(uncertaintyLabel).joined(separator: "、")
+            Text(text)
+                .font(.caption).foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let database = item.sourceDatabase, !database.isEmpty {
+            let dbName = database == "USDA_FDC_SR_LEGACY" ? "USDA 食物成分参考库" : "参考营养库"
+            let ver = item.sourceVersion.map { "（\($0)）" } ?? ""
+            Text("营养来源：" + dbName + ver)
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let low = item.confidenceLow, let high = item.confidenceHigh, low != high {
+            let loText = (low * fraction).formatted(.number.precision(.fractionLength(0)))
+            let hiText = (high * fraction).formatted(.number.precision(.fractionLength(0)))
+            Text("估算区间：\(loText)–\(hiText) kcal")
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func componentLabel(item: FoodComponent) -> some View {
+        let amtText = item.amount.formatted(.number.precision(.fractionLength(0...1)))
+        let kcalText = (item.calories * fraction).formatted(.number.precision(.fractionLength(0)))
+        return HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.name.isEmpty ? "新增食物" : item.name).font(.subheadline.weight(.semibold))
+                Text("\(amtText) \(item.unit)  \(basisLabel(item.basis))")
+                    .font(.caption).foregroundStyle(.secondary)
+                if item.requiresReview == true {
+                    Text("来源/份量待确认").font(.caption2).foregroundStyle(.orange)
+                }
+            }
+            Spacer()
+            Text("\(kcalText) kcal")
+                .font(.caption.monospacedDigit())
+        }
+    }
+
+    private func basisLabel(_ basis: String) -> String {
+        switch basis {
+        case "assumed": return "按常见做法估算"
+        case "user": return "手动填写"
+        case "described": return "文字描述估算"
+        default: return "照片识别估算"
         }
     }
     private func uncertaintyLabel(_ flag: String) -> String {
@@ -497,121 +541,19 @@ struct FoodComponentDetailSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        TextField("食物名称", text: Binding(get: { item.name }, set: {
-                            recomputeError = nil
-                            item.rename(to: $0)
-                        }))
-                            .font(.title2.weight(.bold))
-                            .focused($focused)
-                        Text(basisText)
-                            .font(.caption)
-                            .foregroundStyle(BojiColor.textSecondary)
-                    }
-
+                    detailHeaderSection
                     if !trimmedName.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Button {
-                                triggerReestimate(name: trimmedName)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if recomputing {
-                                        ProgressView().controlSize(.small)
-                                    } else {
-                                        Image(systemName: "sparkles")
-                                            .font(.system(size: 13, weight: .semibold))
-                                    }
-                                    Text(recomputing
-                                         ? "正在按新名称和份量估算…"
-                                         : (needsRematch ? "按新名称和份量重算营养" : "按当前名称和份量重新估算"))
-                                        .font(.subheadline.weight(.semibold))
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .foregroundStyle(needsRematch ? BojiColor.invertedInk : BojiColor.textPrimary)
-                                .background(needsRematch ? BojiColor.textPrimary : BojiColor.cardSurface, in: Capsule())
-                            }
-                            .buttonStyle(.bojiTap)
-                            .disabled(recomputing || item.amount <= 0)
-                            if let recomputeError {
-                                Text(recomputeError)
-                                    .font(.caption)
-                                    .foregroundStyle(.orange)
-                            }
-                        }
+                        detailReestimateSection(trimmedName: trimmedName, needsRematch: needsRematch)
                     }
-
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("\(Int((item.calories * eaten).rounded()))")
-                            .font(.system(size: 44, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(BojiColor.textPrimary)
-                        Text("kcal").font(.headline).foregroundStyle(BojiColor.textSecondary)
-                        Spacer()
-                        if abs(eaten - 1) > 0.001 {
-                            Text("按实际吃了 \(Int((eaten * 100).rounded()))% 折算")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(BojiColor.textSecondary)
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        macroTile("蛋白质", item.protein * eaten, item.protein * 4 / macroKcal, BojiColor.macroProtein)
-                        macroTile("碳水", item.carbs * eaten, item.carbs * 4 / macroKcal, BojiColor.macroCarbs)
-                        macroTile("脂肪", item.fat * eaten, item.fat * 9 / macroKcal, BojiColor.macroFat)
-                    }
-
-                    VStack(spacing: 0) {
-                        row("整份份量") {
-                            HStack(spacing: 4) {
-                                TextField("份量", text: $amountText)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(width: 90)
-                                    .focused($focused)
-                                    .bojiOnChange(of: amountText) { _, value in
-                                        if let number = Double(value.replacingOccurrences(of: ",", with: ".")), number > 0, number <= 10000 {
-                                            item.resize(to: number)
-                                        }
-                                    }
-                                Text(item.unit).foregroundStyle(BojiColor.textSecondary)
-                            }
-                        }
-                        Divider().padding(.leading, 16)
-                        nutrientRow("热量", unit: "kcal", key: \.calories, digits: 0)
-                        Divider().padding(.leading, 16)
-                        nutrientRow("蛋白质", unit: "g", key: \.protein, digits: 1)
-                        Divider().padding(.leading, 16)
-                        nutrientRow("碳水", unit: "g", key: \.carbs, digits: 1)
-                        Divider().padding(.leading, 16)
-                        nutrientRow("脂肪", unit: "g", key: \.fat, digits: 1)
-                    }
-                    .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    detailCalorieSection
+                    detailMacroSection
+                    detailPortionAndNutrientsSection
                     Text("这里填整份，吃了多少在上一页调")
                         .font(.caption)
                         .foregroundStyle(BojiColor.textTertiary)
-
                     if !item.details.isEmpty || item.sourceDatabase != nil || item.uncertaintyFlags?.isEmpty == false || item.confidenceLow != nil {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("识别说明").font(.subheadline.weight(.semibold))
-                            ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in
-                                Text("  " + detail).font(.caption).foregroundStyle(BojiColor.textSecondary)
-                            }
-                            if let database = item.sourceDatabase, !database.isEmpty {
-                                Text("营养来源：" + (database == "USDA_FDC_SR_LEGACY" ? "USDA 食物成分参考库" : "参考营养库") + (item.sourceVersion.map { "（" + $0 + "）" } ?? ""))
-                                    .font(.caption).foregroundStyle(BojiColor.textSecondary)
-                            }
-                            if let low = item.confidenceLow, let high = item.confidenceHigh, low != high {
-                                Text("估算区间：\(Int((low * eaten).rounded()))–\(Int((high * eaten).rounded())) kcal")
-                                    .font(.caption).foregroundStyle(BojiColor.textSecondary)
-                            }
-                            if item.requiresReview == true {
-                                Text("来源 / 份量待确认，建议核对后再保存").font(.caption).foregroundStyle(.orange)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        detailRecognitionInfoSection
                     }
-
                     if canDelete {
                         Button(role: .destructive) {
                             BojiHaptics.warning()
@@ -638,6 +580,139 @@ struct FoodComponentDetailSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    private var detailHeaderSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("食物名称", text: Binding(
+                get: { item.name },
+                set: {
+                    recomputeError = nil
+                    item.rename(to: $0)
+                }
+            ))
+            .font(.title2.weight(.bold))
+            .focused($focused)
+            Text(basisText)
+                .font(.caption)
+                .foregroundStyle(BojiColor.textSecondary)
+        }
+    }
+
+    private func detailReestimateSection(trimmedName: String, needsRematch: Bool) -> some View {
+        let title: String = recomputing
+            ? "正在按新名称和份量估算…"
+            : (needsRematch ? "按新名称和份量重算营养" : "按当前名称和份量重新估算")
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                triggerReestimate(name: trimmedName)
+            } label: {
+                HStack(spacing: 6) {
+                    if recomputing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(needsRematch ? BojiColor.invertedInk : BojiColor.textPrimary)
+                .background(needsRematch ? BojiColor.textPrimary : BojiColor.cardSurface, in: Capsule())
+            }
+            .buttonStyle(.bojiTap)
+            .disabled(recomputing || item.amount <= 0)
+            if let recomputeError {
+                Text(recomputeError)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var detailCalorieSection: some View {
+        let eatenKcal = Int((item.calories * eaten).rounded())
+        let eatenPct = Int((eaten * 100).rounded())
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("\(eatenKcal)")
+                .font(.system(size: 44, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(BojiColor.textPrimary)
+            Text("kcal").font(.headline).foregroundStyle(BojiColor.textSecondary)
+            Spacer()
+            if abs(eaten - 1) > 0.001 {
+                Text("按实际吃了 \(eatenPct)% 折算")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(BojiColor.textSecondary)
+            }
+        }
+    }
+
+    private var detailMacroSection: some View {
+        let pGrams = item.protein * eaten
+        let cGrams = item.carbs * eaten
+        let fGrams = item.fat * eaten
+        return HStack(spacing: 8) {
+            macroTile("蛋白质", pGrams, item.protein * 4 / macroKcal, BojiColor.macroProtein)
+            macroTile("碳水", cGrams, item.carbs * 4 / macroKcal, BojiColor.macroCarbs)
+            macroTile("脂肪", fGrams, item.fat * 9 / macroKcal, BojiColor.macroFat)
+        }
+    }
+
+    private var detailPortionAndNutrientsSection: some View {
+        VStack(spacing: 0) {
+            row("整份份量") {
+                HStack(spacing: 4) {
+                    TextField("份量", text: $amountText)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 90)
+                        .focused($focused)
+                        .bojiOnChange(of: amountText) { _, value in
+                            if let number = Double(value.replacingOccurrences(of: ",", with: ".")), number > 0, number <= 10000 {
+                                item.resize(to: number)
+                            }
+                        }
+                    Text(item.unit).foregroundStyle(BojiColor.textSecondary)
+                }
+            }
+            Divider().padding(.leading, 16)
+            nutrientRow("热量", unit: "kcal", key: \.calories, digits: 0)
+            Divider().padding(.leading, 16)
+            nutrientRow("蛋白质", unit: "g", key: \.protein, digits: 1)
+            Divider().padding(.leading, 16)
+            nutrientRow("碳水", unit: "g", key: \.carbs, digits: 1)
+            Divider().padding(.leading, 16)
+            nutrientRow("脂肪", unit: "g", key: \.fat, digits: 1)
+        }
+        .background(BojiColor.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var detailRecognitionInfoSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("识别说明").font(.subheadline.weight(.semibold))
+            ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in
+                Text("  " + detail).font(.caption).foregroundStyle(BojiColor.textSecondary)
+            }
+            if let database = item.sourceDatabase, !database.isEmpty {
+                let dbName = database == "USDA_FDC_SR_LEGACY" ? "USDA 食物成分参考库" : "参考营养库"
+                let ver = item.sourceVersion.map { "（\($0)）" } ?? ""
+                Text("营养来源：" + dbName + ver)
+                    .font(.caption).foregroundStyle(BojiColor.textSecondary)
+            }
+            if let low = item.confidenceLow, let high = item.confidenceHigh, low != high {
+                let loKcal = Int((low * eaten).rounded())
+                let hiKcal = Int((high * eaten).rounded())
+                Text("估算区间：\(loKcal)–\(hiKcal) kcal")
+                    .font(.caption).foregroundStyle(BojiColor.textSecondary)
+            }
+            if item.requiresReview == true {
+                Text("来源 / 份量待确认，建议核对后再保存").font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(BojiColor.subtleSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var basisText: String {

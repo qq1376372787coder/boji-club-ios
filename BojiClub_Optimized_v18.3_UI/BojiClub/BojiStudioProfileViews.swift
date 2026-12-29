@@ -801,97 +801,120 @@ struct BojiDietTargetModal: View {
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    BojiGlassCard {
-                        Text(formula.formulaName)
-                            .font(.subheadline.weight(.semibold))
-                        Text("这里改的是每天的目标")
-                            .font(.caption)
-                            .foregroundStyle(BojiColor.textSecondary)
-                        ForEach(formula.summaryLines, id: \.self) { line in
-                            Text(line)
-                                .font(.caption)
-                                .foregroundStyle(BojiColor.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if formula.ready {
-                            HStack(spacing: 8) {
-                                BojiBentoMetricCell(title: "BMR 静息", value: "\(Int(formula.bmr))", unit: "kcal")
-                                BojiBentoMetricCell(title: "TDEE 消耗", value: "\(Int(formula.tdee))", unit: "kcal")
-                                BojiBentoMetricCell(title: "公式推荐", value: "\(Int(formula.suggestedCalories))", unit: "kcal")
-                            }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        formulaCard
+                        carbCyclingCard
+                        // BUILD189 #3：今天比平时多动的消耗，加回预算多少
+                        BojiEnergyAddBackSetting189()
+                        customTargetCard
+                        if let error {
+                            Text(error).font(.caption).foregroundStyle(.red)
                         }
                     }
-
-                    // BUILD170：碳水轮换——训练日多吃碳水、休息日少吃，一周总量基本不变。
-                    BojiGlassCard {
-                        Toggle("训练日 / 休息日碳水轮换", isOn: $carbCycling)
-                            .font(.subheadline.weight(.semibold))
-                        Text("练的日子碳水多 15%，休息日少 15%")
-                            .font(.caption)
-                            .foregroundStyle(BojiColor.textSecondary)
-                    }
-                    // BUILD189 #3：今天比平时多动的消耗，加回预算多少
-                    BojiEnergyAddBackSetting189()
-
-                    BojiGlassCard {
-                        Toggle("启用手动自定义目标", isOn: $useCustomMode.animation(.bojiSnappy))
-                            .font(.subheadline.weight(.semibold))
-
-                        if useCustomMode {
-                            macroAdjustRow(title: "每日热量", value: $calories, range: 900...6000, step: 50, unit: "kcal")
-                                .id(DietTargetFocus.calories.rawValue)
-                            Divider().overlay(BojiColor.divider)
-                            macroAdjustRow(title: "蛋白质", value: $protein, range: 30...400, step: 5, unit: "g")
-                                .id(DietTargetFocus.protein.rawValue)
-                            Divider().overlay(BojiColor.divider)
-                            macroAdjustRow(title: "碳水化合物", value: $carbs, range: 30...700, step: 5, unit: "g")
-                                .id(DietTargetFocus.carbs.rawValue)
-                            Divider().overlay(BojiColor.divider)
-                            macroAdjustRow(title: "脂肪", value: $fat, range: 20...250, step: 5, unit: "g")
-                                .id(DietTargetFocus.fat.rawValue)
-
-                            let macroKcal = Int((protein * 4 + carbs * 4 + fat * 9).rounded())
-                            Text("营养素折算热量：\(macroKcal) kcal（供参考，以你设定的总热量为准）")
-                                .font(.caption2)
-                                .foregroundStyle(BojiColor.textSecondary)
-                        } else {
-                            let auto = NutritionTarget.estimate(activeProfile)
-                            Text("当前按公式自动适配：\(Int(auto.targetCaloriesMid.rounded())) kcal  蛋白 \(Int(auto.targetProteinGrams.rounded()))g  碳水 \(Int(auto.targetCarbsGrams.rounded()))g  脂肪 \(Int(auto.targetFatGrams.rounded()))g")
-                                .font(.caption)
-                                .foregroundStyle(BojiColor.textSecondary)
-                        }
-                    }
-
-                    if let error {
-                        Text(error).font(.caption).foregroundStyle(.red)
+                    .padding(16)
+                }
+                .background(Color.appBackground.ignoresSafeArea())
+                .navigationTitle("每日饮食目标说明与修改")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("应用") { applyChanges() }
                     }
                 }
-                .padding(16)
+                .onAppear { loadInitialTargets(proxy: proxy) }
             }
-            .background(Color.appBackground.ignoresSafeArea())
-            .navigationTitle("每日饮食目标说明与修改")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("应用") { applyChanges() }
+        }
+    }
+
+    private var formulaCard: some View {
+        let f = formula
+        return BojiGlassCard {
+            Text(f.formulaName)
+                .font(.subheadline.weight(.semibold))
+            Text("这里改的是每天的目标")
+                .font(.caption)
+                .foregroundStyle(BojiColor.textSecondary)
+            ForEach(f.summaryLines, id: \.self) { line in
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(BojiColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if f.ready {
+                HStack(spacing: 8) {
+                    BojiBentoMetricCell(title: "BMR 静息", value: "\(Int(f.bmr))", unit: "kcal")
+                    BojiBentoMetricCell(title: "TDEE 消耗", value: "\(Int(f.tdee))", unit: "kcal")
+                    BojiBentoMetricCell(title: "公式推荐", value: "\(Int(f.suggestedCalories))", unit: "kcal")
                 }
             }
-            .onAppear {
-                let current = store.reportNutritionTarget(on: Date()) ?? NutritionTarget.estimate(activeProfile)
-                if focus != .calories { useCustomMode = true }
-                else { useCustomMode = current.isCustomOverride == true }
-                calories = max(900, current.targetCaloriesMid.rounded())
-                protein = max(30, current.targetProteinGrams.rounded())
-                carbs = max(30, current.targetCarbsGrams.rounded())
-                fat = max(20, current.targetFatGrams.rounded())
-                DispatchQueue.main.async {
-                    proxy.scrollTo(focus.rawValue, anchor: .top)
-                }
+        }
+    }
+
+    private var carbCyclingCard: some View {
+        // BUILD170：碳水轮换——训练日多吃碳水、休息日少吃，一周总量基本不变。
+        BojiGlassCard {
+            Toggle("训练日 / 休息日碳水轮换", isOn: $carbCycling)
+                .font(.subheadline.weight(.semibold))
+            Text("练的日子碳水多 15%，休息日少 15%")
+                .font(.caption)
+                .foregroundStyle(BojiColor.textSecondary)
+        }
+    }
+
+    private var customTargetCard: some View {
+        BojiGlassCard {
+            Toggle("启用手动自定义目标", isOn: $useCustomMode.animation(.bojiSnappy))
+                .font(.subheadline.weight(.semibold))
+
+            if useCustomMode {
+                macroAdjustRow(title: "每日热量", value: $calories, range: 900...6000, step: 50, unit: "kcal")
+                    .id(DietTargetFocus.calories.rawValue)
+                Divider().overlay(BojiColor.divider)
+                macroAdjustRow(title: "蛋白质", value: $protein, range: 30...400, step: 5, unit: "g")
+                    .id(DietTargetFocus.protein.rawValue)
+                Divider().overlay(BojiColor.divider)
+                macroAdjustRow(title: "碳水化合物", value: $carbs, range: 30...700, step: 5, unit: "g")
+                    .id(DietTargetFocus.carbs.rawValue)
+                Divider().overlay(BojiColor.divider)
+                macroAdjustRow(title: "脂肪", value: $fat, range: 20...250, step: 5, unit: "g")
+                    .id(DietTargetFocus.fat.rawValue)
+
+                let macroKcal = Int((protein * 4 + carbs * 4 + fat * 9).rounded())
+                Text("营养素折算热量：\(macroKcal) kcal（供参考，以你设定的总热量为准）")
+                    .font(.caption2)
+                    .foregroundStyle(BojiColor.textSecondary)
+            } else {
+                Text(autoFormulaSummary)
+                    .font(.caption)
+                    .foregroundStyle(BojiColor.textSecondary)
             }
-            }
+        }
+    }
+
+    private var autoFormulaSummary: String {
+        let auto = NutritionTarget.estimate(activeProfile)
+        let cal = Int(auto.targetCaloriesMid.rounded())
+        let pro = Int(auto.targetProteinGrams.rounded())
+        let carb = Int(auto.targetCarbsGrams.rounded())
+        let fatG = Int(auto.targetFatGrams.rounded())
+        return "当前按公式自动适配：\(cal) kcal  蛋白 \(pro)g  碳水 \(carb)g  脂肪 \(fatG)g"
+    }
+
+    private func loadInitialTargets(proxy: ScrollViewProxy) {
+        let current = store.reportNutritionTarget(on: Date()) ?? NutritionTarget.estimate(activeProfile)
+        if focus != .calories {
+            useCustomMode = true
+        } else {
+            useCustomMode = current.isCustomOverride == true
+        }
+        calories = max(900, current.targetCaloriesMid.rounded())
+        protein = max(30, current.targetProteinGrams.rounded())
+        carbs = max(30, current.targetCarbsGrams.rounded())
+        fat = max(20, current.targetFatGrams.rounded())
+        DispatchQueue.main.async {
+            proxy.scrollTo(focus.rawValue, anchor: .top)
         }
     }
 

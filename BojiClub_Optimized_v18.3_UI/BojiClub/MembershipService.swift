@@ -458,29 +458,41 @@ final class MembershipService: ObservableObject {
         purchaseDiagnosticsTask = Task { [weak self] in
             let api = await Self.checkOfferingAPI(key: sdkKey)
             guard let self, self.purchaseDiagnosticsID == operation, !Task.isCancelled else { return }
-            self.purchaseDiagnostics = header + "\n" + api + "\n\n正在向 Apple 查询商品…"
+            self.purchaseDiagnostics = [header, api, "", "正在向 Apple 查询商品…"].joined(separator: "\n")
             let storefront = await Storefront.current
             guard self.purchaseDiagnosticsID == operation, !Task.isCancelled else { return }
             let region = "Apple 商店地区：\(storefront?.countryCode ?? "未返回")"
-            self.purchaseDiagnostics = header + "\n" + api + "\n" + region + "\n\n正在向 Apple 查询商品…"
+            self.purchaseDiagnostics = [header, api, region, "", "正在向 Apple 查询商品…"].joined(separator: "\n")
             do {
                 let products = try await StoreKit.Product.products(for: productIDs)
                 guard self.purchaseDiagnosticsID == operation, !Task.isCancelled else { return }
                 let found = Set(products.map(\.id))
-                let rows = products.sorted { $0.id < $1.id }.map {
-                    "\($0.id)：\($0.displayPrice)，类型 \($0.type.rawValue)"
+                let rows = products.sorted { $0.id < $1.id }.map { product -> String in
+                    "\(product.id)：\(product.displayPrice)，类型 \(product.type.rawValue)"
                 }
                 let missing = productIDs.filter { !found.contains($0) }
-                self.purchaseDiagnostics = header + "\n" + api + "\n" + region
-                    + "\nApple 返回商品：\(products.count)/\(productIDs.count)\n" + rows.joined(separator: "\n")
-                    + (missing.isEmpty ? "" : "\nApple 未返回：" + missing.joined(separator: ", "))
-                    + "\n\n检查只读取商品资料，不会扣费或开通会员。"
+                var reportLines: [String] = [
+                    header,
+                    api,
+                    region,
+                    "Apple 返回商品：\(products.count)/\(productIDs.count)"
+                ]
+                if !rows.isEmpty {
+                    reportLines.append(contentsOf: rows)
+                }
+                if !missing.isEmpty {
+                    reportLines.append("Apple 未返回：" + missing.joined(separator: ", "))
+                }
+                reportLines.append("")
+                reportLines.append("检查只读取商品资料，不会扣费或开通会员。")
+                self.purchaseDiagnostics = reportLines.joined(separator: "\n")
             } catch {
                 guard self.purchaseDiagnosticsID == operation, !Task.isCancelled else { return }
-                self.purchaseDiagnostics = header + "\n" + api + "\n" + region
-                    + "\nApple 查询失败：" + MembershipOfferingFailure.codes(error)
+                let failLine = "Apple 查询失败：" + MembershipOfferingFailure.codes(error)
+                self.purchaseDiagnostics = [header, api, region, failLine].joined(separator: "\n")
             }
-            self.checkingPurchaseServices = false; self.purchaseDiagnosticsTask = nil
+            self.checkingPurchaseServices = false
+            self.purchaseDiagnosticsTask = nil
         }
         Task { [weak self] in
             do { try await Task.sleep(for: .seconds(30)) } catch { return }

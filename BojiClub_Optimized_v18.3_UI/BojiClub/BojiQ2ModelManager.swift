@@ -242,10 +242,14 @@ final class BojiQ2ModelManager: ObservableObject {
             let compiledOK = BojiQ2CoreModelRunner.shared.installAndCompileModel(from: stagedModelURL, manifest: manifest)
             installedModelVersion = BojiQ2CoreModelRunner.shared.installedModelVersion
 
-            // 同步推送未编译 `.mlmodel` 到 Apple Watch，由手表就地编译原子切换
+            // 同步推送 iPhone 预编译好的 `.q2bundle` 到 Apple Watch，手表直接解包原子切换（无需 watchOS 编译）
             if compiledOK {
-                pushStagedModelToWatch(fileURL: stagedModelURL, manifest: manifest)
-                lastModelSyncNote = "已安装 \(manifest.modelVersion) 并推送至手表"
+                if let watchBundleURL = BojiQ2CoreModelRunner.shared.exportCompiledBundleForWatch() {
+                    pushStagedModelToWatch(fileURL: watchBundleURL, manifest: manifest)
+                    lastModelSyncNote = "已安装 \(manifest.modelVersion) 并推送至手表"
+                } else {
+                    lastModelSyncNote = "已在手机安装 \(manifest.modelVersion)"
+                }
             } else {
                 lastModelSyncNote = "模型结构校验未通过"
             }

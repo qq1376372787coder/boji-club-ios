@@ -382,16 +382,7 @@ struct BojiOrbitArt: View {
     var body: some View {
         ZStack {
             ForEach(Array(satellites.enumerated()), id: \.offset) { index, symbol in
-                let angle = Double(index) / Double(max(1, satellites.count)) * .pi * 2 - .pi / 2
-                Image(systemName: symbol)
-                    .font(.system(size: 22, weight: .regular))
-                    .foregroundStyle(BojiColor.textSecondary)
-                    .frame(width: 50, height: 50)
-                    .bojiControlGlass(in: Circle())
-                    .offset(x: cos(angle) * 96, y: sin(angle) * 56)
-                    .scaleEffect(appeared || reduceMotion ? 1 : 0.6)
-                    .opacity(appeared || reduceMotion ? 1 : 0)
-                    .animation(reduceMotion ? nil : .spring(duration: 0.6, bounce: 0.25).delay(0.05 * Double(index)), value: appeared)
+                satelliteView(index: index, symbol: symbol)
             }
             Image(systemName: center)
                 .font(.system(size: 64, weight: .regular))
@@ -399,6 +390,25 @@ struct BojiOrbitArt: View {
                 .foregroundStyle(tint)
         }
         .onAppear { appeared = true }
+    }
+
+    private func satelliteView(index: Int, symbol: String) -> some View {
+        let count = Double(max(1, satellites.count))
+        let angle = (Double(index) / count) * .pi * 2.0 - .pi / 2.0
+        let dx: CGFloat = CGFloat(cos(angle)) * 96
+        let dy: CGFloat = CGFloat(sin(angle)) * 56
+        let isShown = appeared || reduceMotion
+        let anim: Animation? = reduceMotion ? nil : .spring(duration: 0.6, bounce: 0.25).delay(0.05 * Double(index))
+
+        return Image(systemName: symbol)
+            .font(.system(size: 22, weight: .regular))
+            .foregroundStyle(BojiColor.textSecondary)
+            .frame(width: 50, height: 50)
+            .bojiControlGlass(in: Circle())
+            .offset(x: dx, y: dy)
+            .scaleEffect(isShown ? 1.0 : 0.6)
+            .opacity(isShown ? 1.0 : 0.0)
+            .animation(anim, value: appeared)
     }
 }
 
@@ -1576,46 +1586,94 @@ struct BojiTypeCover: View {
 
     private func woodArt(w: CGFloat, h: CGFloat) -> some View {
         let wood = Self.woods[pick(30, Self.woods.count)]
-        let phase = Double(pick(31, 100)) / 100 * .pi * 2
+        let phase = Double(pick(31, 100)) / 100.0 * .pi * 2.0
+        let knotXFrac = CGFloat(0.15 + 0.7 * Double(pick(32, 10)) / 10.0)
+        let knotYFrac = CGFloat(0.70 + 0.2 * Double(pick(33, 10)) / 10.0)
+        let lightColor = woodColor(wood.light)
+        let darkColor = woodColor(wood.dark)
+        let grainColor = woodColor(wood.dark, 0.72)
+        let knotColor = woodColor(wood.dark, 0.60)
         return Canvas { ctx, size in
-            let rect = CGRect(origin: .zero, size: size)
-            ctx.fill(Path(rect), with: .linearGradient(Gradient(colors: [woodColor(wood.light), woodColor(wood.dark)]),
-                                                       startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
-            // 木纹：一组横向缓慢起伏的细线，深浅不一
-            let spacing = max(2.2, size.height / 70)
-            var y: CGFloat = -spacing * 2
-            var index = 0
-            while y < size.height + spacing * 2 {
-                var line = Path()
-                let amp = size.height * 0.012 * CGFloat(1 + sin(Double(index) * 0.7 + phase))
-                let steps = 24
-                for s in 0...steps {
-                    let x = size.width * CGFloat(s) / CGFloat(steps)
-                    let yy = y + amp * CGFloat(sin(Double(x) / Double(size.width) * .pi * 2.2 + phase + Double(index) * 0.13))
-                        + CGFloat(sin(Double(x) * 0.09 + Double(index))) * 0.6
-                    if s == 0 { line.move(to: CGPoint(x: x, y: yy)) } else { line.addLine(to: CGPoint(x: x, y: yy)) }
-                }
-                let n = sin(Double(index) * 12.9898 + phase) * 43758.5453
-                let r = n - n.rounded(.down)
-                ctx.stroke(line, with: .color(woodColor(wood.dark, 0.72).opacity(0.10 + r * 0.30)), lineWidth: 0.5 + r * 1.1)
-                y += spacing * CGFloat(0.7 + r * 0.8)
-                index += 1
-            }
-            // 一个树结
-            let kx = size.width * (0.15 + 0.7 * Double(pick(32, 10)) / 10)
-            let ky = size.height * (0.70 + 0.2 * Double(pick(33, 10)) / 10)
-            for ring in 0..<5 {
-                let rw = size.width * (0.05 + CGFloat(ring) * 0.025)
-                let rh = rw * 0.38
-                ctx.stroke(Path(ellipseIn: CGRect(x: kx - rw, y: ky - rh, width: rw * 2, height: rh * 2)),
-                           with: .color(woodColor(wood.dark, 0.6).opacity(0.35 - Double(ring) * 0.05)), lineWidth: 0.9)
-            }
-            // 边缘压暗一点，像打了光
-            ctx.fill(Path(rect), with: .radialGradient(Gradient(colors: [Color.clear, Color.black.opacity(0.22)]),
-                                                       center: CGPoint(x: size.width * 0.45, y: size.height * 0.35),
-                                                       startRadius: size.width * 0.2, endRadius: size.width * 0.95))
+            drawWoodSurface(
+                ctx: &ctx,
+                size: size,
+                lightColor: lightColor,
+                darkColor: darkColor,
+                grainColor: grainColor,
+                knotColor: knotColor,
+                phase: phase,
+                knotXFrac: knotXFrac,
+                knotYFrac: knotYFrac
+            )
         }
         .frame(width: w, height: h)
+    }
+
+    private func drawWoodSurface(
+        ctx: inout GraphicsContext,
+        size: CGSize,
+        lightColor: Color,
+        darkColor: Color,
+        grainColor: Color,
+        knotColor: Color,
+        phase: Double,
+        knotXFrac: CGFloat,
+        knotYFrac: CGFloat
+    ) {
+        let rect = CGRect(origin: .zero, size: size)
+        let bgGrad = Gradient(colors: [lightColor, darkColor])
+        ctx.fill(Path(rect), with: .linearGradient(bgGrad, startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
+
+        // 木纹：一组横向缓慢起伏的细线，深浅不一
+        let spacing: CGFloat = max(2.2, size.height / 70.0)
+        let maxY: CGFloat = size.height + spacing * 2.0
+        let widthDouble = max(1.0, Double(size.width))
+        var y: CGFloat = -spacing * 2.0
+        var index = 0
+        while y < maxY {
+            let idxD = Double(index)
+            let amp: CGFloat = size.height * 0.012 * CGFloat(1.0 + sin(idxD * 0.7 + phase))
+            var line = Path()
+            let steps = 24
+            for s in 0...steps {
+                let x: CGFloat = size.width * CGFloat(s) / CGFloat(steps)
+                let xD = Double(x)
+                let wave1 = sin((xD / widthDouble) * .pi * 2.2 + phase + idxD * 0.13)
+                let wave2 = sin(xD * 0.09 + idxD)
+                let yy: CGFloat = y + amp * CGFloat(wave1) + CGFloat(wave2) * 0.6
+                if s == 0 {
+                    line.move(to: CGPoint(x: x, y: yy))
+                } else {
+                    line.addLine(to: CGPoint(x: x, y: yy))
+                }
+            }
+            let rawN = sin(idxD * 12.9898 + phase) * 43758.5453
+            let r = rawN - rawN.rounded(.down)
+            let alpha = 0.10 + r * 0.30
+            let lineW: CGFloat = CGFloat(0.5 + r * 1.1)
+            ctx.stroke(line, with: .color(grainColor.opacity(alpha)), lineWidth: lineW)
+            y += spacing * CGFloat(0.7 + r * 0.8)
+            index += 1
+        }
+
+        // 一个树结
+        let kx: CGFloat = size.width * knotXFrac
+        let ky: CGFloat = size.height * knotYFrac
+        for ring in 0..<5 {
+            let rw: CGFloat = size.width * (0.05 + CGFloat(ring) * 0.025)
+            let rh: CGFloat = rw * 0.38
+            let ellipse = CGRect(x: kx - rw, y: ky - rh, width: rw * 2.0, height: rh * 2.0)
+            let ringAlpha = 0.35 - Double(ring) * 0.05
+            ctx.stroke(Path(ellipseIn: ellipse), with: .color(knotColor.opacity(ringAlpha)), lineWidth: 0.9)
+        }
+
+        // 边缘压暗一点，像打了光
+        let vignette = Gradient(colors: [Color.clear, Color.black.opacity(0.22)])
+        let center = CGPoint(x: size.width * 0.45, y: size.height * 0.35)
+        ctx.fill(
+            Path(rect),
+            with: .radialGradient(vignette, center: center, startRadius: size.width * 0.2, endRadius: size.width * 0.95)
+        )
     }
 
     private static let paper = Color(red: 0.985, green: 0.975, blue: 0.948)

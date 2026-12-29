@@ -46,6 +46,8 @@ struct ClubPlanHub: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var membership: MembershipService
     @EnvironmentObject private var ai: AIService
+    @EnvironmentObject private var notifications: AppNotificationService
+    @EnvironmentObject private var watchSync: BojiWatchSyncService
     @State private var showGenerator = false
     @State private var resumePlanJob: AILocalJob? = nil
     /// BUILD168 P0-3：横幅「放弃这份计划」的确认对象。
@@ -88,6 +90,14 @@ struct ClubPlanHub: View {
     @State private var shiftFromRoute: PlanMoveRoute?
     @State private var showCardioChoices = false
     @State private var showRunLaunch = false
+    /// BUILD224：底部唯一「+」原位滑出半屏启动卡，及横线下完整 ⋯ 当天菜单弹窗状态。
+    @State private var showLaunchCard = false
+    @State private var showPartialSheet = false
+    @State private var startAfterPartial = false
+    @State private var showSavePackSheet = false
+    @State private var showHealthImportSheet = false
+    @State private var confirmModifyCompleted = false
+    @State private var confirmDeleteDay = false
 
     private func openAfterPreview() {
         if ClubDates.calendar.isDateInToday(selectedDate), let overnightResume {
@@ -213,8 +223,52 @@ struct ClubPlanHub: View {
         }
     }
 
+    private func openFreeLibraryOnSelectedDate() {
+        if resumePastIfNeeded() { return }
+        if ClubDates.calendar.isDateInToday(selectedDate), let overnightResume { overnightResume(); return }
+        let dayLog = store.log(for: selectedDate)
+        let isPastDay = ClubDates.key(selectedDate) < ClubDates.key(Date())
+        let liveSessions = (dayLog.workoutSessions ?? []).filter { $0.cancelledAt == nil }
+        let hasUnfinished = dayLog.hasUnconfirmedTraining || liveSessions.contains { item in
+            item.savedAt == nil && dayLog.exercises.contains { ex in
+                ex.workoutSessionID == item.id && (item.startedAt != nil || ex.sets.contains(where: \.validCompletion))
+            }
+        }
+        let isCompleted = !isPastDay && !hasUnfinished && !PlanCalendarDay.liveExercises(dayLog).isEmpty && (
+            store.calendarDay217(selectedDate).status == .completed
+                || dayLog.hasConfirmedTraining
+                || PlanCalendarDay.liveExercises(dayLog).contains { $0.sets.contains(where: \.validCompletion) }
+        )
+        if isCompleted {
+            EnvelopePresenter.shared.requireAccess(.addWorkout, hasAccess: membership.hasMemberAccess) {
+                if store.addWorkoutSession(on: selectedDate, copyPlan: false) {
+                    pendingExtraSessionID = store.log(for: selectedDate).activeWorkoutSessionID
+                    searchDate = selectedDate
+                    searchSeed = []
+                    showLibrary = true
+                }
+            }
+            return
+        }
+        searchDate = selectedDate
+        searchSeed = []
+        showLibrary = true
+    }
+
+    private func cleanupPendingExtraSession() {
+        guard let sid = pendingExtraSessionID else { return }
+        pendingExtraSessionID = nil
+        let day = store.log(for: selectedDate)
+        // #18：只清理「真的什么都没加」的空白场次；已经开过倒计时 / 加过动作的场次一律保留。
+        if EmptyWorkoutSessionRules.canRemove(sid, from: day),
+           day.activeWorkoutSessionID != sid || day.exercises.allSatisfy({ $0.workoutSessionID != sid }) {
+            _ = store.removeEmptyWorkoutSession(sid, on: selectedDate)
+        }
+    }
+
     private var isAtmosphereLive: Bool {
         isActiveTab
+            && !showLaunchCard
             && !showCreationSheet
             && !showPlanPacks
             && !showLibrary
@@ -224,6 +278,9 @@ struct ClubPlanHub: View {
             && !showVersions
             && !showCardioChoices
             && !showRunLaunch
+            && !showPartialSheet
+            && !showSavePackSheet
+            && !showHealthImportSheet
             && planRoute == nil
             && moveRoute == nil
             && shiftFromRoute == nil
@@ -235,7 +292,11 @@ struct ClubPlanHub: View {
     }
 
     var body: some View {
-        // BUILD223：固定单屏布局（彻底禁外层上下滑动）+ Apple Weather 级高辨识天幕 + 顶部三胶囊 + 紧致徽章日历 + 4A 折叠清单 + 右下紧致双键。
+        // BUILD224：固定单屏布局 + Apple Weather 高辨识天幕 + 顶部三胶囊 + 紧致徽章日历 + 横线下完整 ⋯ + 单一右下 + 原位半屏启动卡。
+        dayActionOverlays(mainHubContent)
+    }
+
+    private var mainHubContent: some View {
         ZStack(alignment: .top) {
             BojiTrainingTopAtmosphere222(isActive: isAtmosphereLive)
                 .zIndex(0)
@@ -287,13 +348,6 @@ struct ClubPlanHub: View {
                             adjustDayRoute = PlanMoveRoute(date: target)
                         }
                     },
-                    onQuickBackfill: { newSession in
-                        backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: newSession)
-                    },
-                    onQuickCardio: { showCardioChoices = true },
-                    onAddExtraWorkout: ClubDates.key(selectedDate) < ClubDates.key(Date()) ? nil : {
-                        startExtraWorkoutOnSelectedDate()
-                    },
                     resumeOvernight: overnightResume
                 )
                 .padding(.horizontal, 18)
@@ -314,8 +368,23 @@ struct ClubPlanHub: View {
                         }
                     },
                     onOpenSummary: { openSelectedDaySummary() },
+                    onMove: { moveRoute = PlanMoveRoute(date: selectedDate) },
+                    onRest: { restDate = selectedDate; showRestConfirm = true },
+                    onShiftFromDay: { shiftFromRoute = PlanMoveRoute(date: selectedDate) },
+                    onAdvanceToToday: { source in
+                        advanceRoute = PlanAdvanceRoute(date: Date(), source: source)
+                    },
                     onBackfill: { newSession in
                         backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: newSession)
+                    },
+                    onOpenCardio: { showCardioChoices = true },
+                    onPartialWorkout: { showPartialSheet = true },
+                    onSaveAsPack: { showSavePackSheet = true },
+                    onImportHealth: { showHealthImportSheet = true },
+                    onModifyCompleted: { confirmModifyCompleted = true },
+                    onRequestDelete: { confirmDeleteDay = true },
+                    onAddExtraWorkout: ClubDates.key(selectedDate) < ClubDates.key(Date()) ? nil : {
+                        startExtraWorkoutOnSelectedDate()
                     },
                     resumeOvernight: overnightResume,
                     selectDate: { selectedDate = $0 }
@@ -323,36 +392,33 @@ struct ClubPlanHub: View {
                 .padding(.horizontal, 18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .id("training-day-card")
-
-                BojiTrainingFloatingDock222(
-                    date: selectedDate,
-                    openWorkout: openWorkout,
-                    openPlanCreation: {
-                        EnvelopePresenter.shared.requireAccess(.editPlan, hasAccess: membership.hasMemberAccess) {
-                            showCreationSheet = true
-                        }
-                    },
-                    onOpenSummary: { openSelectedDaySummary() },
-                    onAddExtraWorkout: ClubDates.key(selectedDate) < ClubDates.key(Date()) ? nil : {
-                        startExtraWorkoutOnSelectedDate()
-                    },
-                    onBackfill: { newSession in
-                        backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: newSession)
-                    },
-                    onAdjustDay: {
-                        if ClubDates.key(selectedDate) < ClubDates.key(Date()) {
-                            backfillRoute = BojiBackfillRoute(date: selectedDate)
-                        } else {
-                            adjustDayRoute = PlanMoveRoute(date: selectedDate)
-                        }
-                    },
-                    onOpenCardio: { showCardioChoices = true },
-                    resumeOvernight: overnightResume
-                )
             }
             .frame(maxWidth: ClubUI.contentWidth, maxHeight: .infinity, alignment: .top)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .zIndex(1)
+
+            // 唯一底部右下角「+」液态玻璃圆钮，点击原位形变滑出半屏启动卡
+            BojiTrainingLaunchMorphHost224(
+                date: selectedDate,
+                isPresented: $showLaunchCard,
+                openWorkout: openWorkout,
+                onOpenFreeLibrary: {
+                    openFreeLibraryOnSelectedDate()
+                },
+                onOpenCardio: { showCardioChoices = true },
+                onOpenPacks: { showPlanPacks = true },
+                onOpenMyPlans: { planRoute = PlanListRoute(cycleStart: currentCycle?.start) },
+                onOpenSummary: { openSelectedDaySummary() },
+                onBackfill: { newSession in
+                    backfillRoute = BojiBackfillRoute(date: selectedDate, startsNewSession: newSession)
+                },
+                onAddExtraWorkout: ClubDates.key(selectedDate) < ClubDates.key(Date()) ? nil : {
+                    startExtraWorkoutOnSelectedDate()
+                },
+                onImportHealth: { showHealthImportSheet = true },
+                resumeOvernight: overnightResume
+            )
+            .zIndex(3)
         }
         .background(BojiColor.editorialCanvas.ignoresSafeArea())
         .environment(\.bojiEditorialSurface, true)
@@ -368,16 +434,14 @@ struct ClubPlanHub: View {
             store.ensurePresetPlanPacks()
             if createOnOpen { showCreationSheet = true }
         }
+        .bojiOnChange(of: isActiveTab) { _, active in
+            if !active && showLaunchCard { showLaunchCard = false }
+        }
+        .bojiOnChange(of: selectedDate) { _, _ in
+            if showLaunchCard { showLaunchCard = false }
+        }
         .sheet(isPresented: $showCreationSheet, onDismiss: {
-            if let sid = pendingExtraSessionID {
-                pendingExtraSessionID = nil
-                let day = store.log(for: selectedDate)
-                // #18：只清理「真的什么都没加」的空白场次；已经开过倒计时 / 加过动作的场次一律保留。
-                if EmptyWorkoutSessionRules.canRemove(sid, from: day),
-                   day.activeWorkoutSessionID != sid || day.exercises.allSatisfy({ $0.workoutSessionID != sid }) {
-                    _ = store.removeEmptyWorkoutSession(sid, on: selectedDate)
-                }
-            }
+            cleanupPendingExtraSession()
             // 建训流程点「开始」只登记意图；等这张 sheet 真的收完再 present 训练页。
             // 同一轮里 present 会被 sheet 退场动画吃掉，人停在训练 tab 上。
             if startTrainingAfterCreation {
@@ -435,6 +499,7 @@ struct ClubPlanHub: View {
         }
         // BUILD196 #3：训练页无动画盖上来以后，本页持有的列表 / 预览状态跟着清掉，回来时停在训练页本身。
         .bojiResetOnTrainingCover {
+            showLaunchCard = false
             listPrepPack195 = nil
             prepPack = nil
             showPlanPacks = false
@@ -524,7 +589,9 @@ struct ClubPlanHub: View {
         .bojiPush(item: $daySessionsRoute) { route in
             ClubDaySessionListView(date: route.date)
         }
-        .fullScreenCover(isPresented: $showLibrary) {
+        .fullScreenCover(isPresented: $showLibrary, onDismiss: {
+            cleanupPendingExtraSession()
+        }) {
             searchContent
                 .environment(\.clubEmbeddedNavigation132, false)
                 .environment(\.clubPushed132, false)
@@ -548,6 +615,90 @@ struct ClubPlanHub: View {
             Button("取消", role: .cancel) { restDate = nil }
         } message: {
             Text("这天的安排会去掉，后面的不变。")
+        }
+    }
+
+    private func dayActionOverlays<Content: View>(_ content: Content) -> some View {
+        let day = store.log(for: selectedDate)
+        let isToday = ClubDates.calendar.isDateInToday(selectedDate)
+        let liveSessions = (day.workoutSessions ?? []).filter { $0.cancelledAt == nil }
+        let completedSetCount = day.exercises.flatMap(\.sets).filter(\.validCompletion).count
+        let sessionClock: (UUID) -> String = { id in
+            guard let s = liveSessions.first(where: { $0.id == id }),
+                  let t = s.startedAt ?? s.savedAt else { return "未开始" }
+            return ClubDates.label(t, format: "HH:mm")
+        }
+
+        return content
+            .sheet(isPresented: $showPartialSheet, onDismiss: {
+                guard startAfterPartial else { return }
+                startAfterPartial = false
+                openWorkout()
+            }) {
+                PartialWorkoutSheet(date: selectedDate) {
+                    startAfterPartial = true
+                    showPartialSheet = false
+                }
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showSavePackSheet) {
+                SavePlanPackSheet(date: selectedDate)
+            }
+            .sheet(isPresented: $showHealthImportSheet) {
+                HealthConnectionsView(date: selectedDate)
+                    .environment(\.clubEmbeddedNavigation132, false)
+                    .environment(\.clubPushed132, false)
+            }
+            .confirmationDialog("改完要重新保存，日报会跟着更新。", isPresented: $confirmModifyCompleted, titleVisibility: .visible) {
+                Button("继续编辑") { openWorkout() }
+                Button("取消", role: .cancel) {}
+            }
+            .confirmationDialog(
+                isToday ? "删除今天的训练？" : "删除这天的训练？",
+                isPresented: $confirmDeleteDay,
+                titleVisibility: .visible
+            ) {
+                if liveSessions.count >= 2, let current = day.activeWorkoutSessionID {
+                    Button("删除当前这场（\(sessionClock(current)) 开始）", role: .destructive) {
+                        performDeleteSession(current)
+                    }
+                    Button("删除这天全部训练", role: .destructive) {
+                        performDeleteAllTraining()
+                    }
+                } else {
+                    Button("删除", role: .destructive) {
+                        performDeleteAllTraining()
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(completedSetCount > 0
+                     ? "已完成的 \(completedSetCount) 组也会删掉，不能恢复。"
+                     : "这天安排的动作会删掉，不能恢复。")
+            }
+    }
+
+    private func performDeleteSession(_ id: UUID) {
+        if ActiveWorkoutRules.snapshot(state: store.state)?.sessionID == id {
+            TrainingActivityService.shared.end()
+        }
+        notifications.cancelRestReminder()
+        if store.deleteWorkoutSession(id, on: selectedDate) {
+            watchSync.syncPlan(from: store, on: selectedDate)
+            BojiHaptics.success()
+            BojiToastCenter.shared.show("已删除这一场")
+        }
+    }
+
+    private func performDeleteAllTraining() {
+        if ActiveWorkoutRules.snapshot(state: store.state)?.dateKey == ClubDates.key(selectedDate) {
+            TrainingActivityService.shared.end()
+        }
+        notifications.cancelRestReminder()
+        if store.deleteAllTraining(on: selectedDate) {
+            watchSync.syncPlan(from: store, on: selectedDate)
+            BojiHaptics.success()
+            BojiToastCenter.shared.show(ClubDates.calendar.isDateInToday(selectedDate) ? "已删除今天的训练" : "已删除这天的训练")
         }
     }
 

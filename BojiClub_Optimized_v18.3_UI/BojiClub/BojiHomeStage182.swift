@@ -462,8 +462,13 @@ enum BojiCanvasProcessor {
             if let out = context.createCGImage(colored, from: sci.extent) { tonedSubject = UIImage(cgImage: out) }
         }
         let extent = base.extent
-        // 顶部 38%（问候语所在）的平均亮度：决定要不要给文字垫一层渐隐。CIImage 原点在左下，所以顶部是 y 大的那一段。
-        let top = CGRect(x: extent.minX, y: extent.minY + extent.height * 0.62, width: extent.width, height: extent.height * 0.38)
+        // 顶部居中 18%（[头像] 早上好，昵称 所在精确区域）：CIImage 原点在左下，顶部为 y 最大的 18%。
+        let top = CGRect(
+            x: extent.minX + extent.width * 0.20,
+            y: extent.minY + extent.height * 0.82,
+            width: extent.width * 0.60,
+            height: extent.height * 0.18
+        )
         func luma(_ color: UIColor?) -> CGFloat {
             guard let color else { return 0.5 }
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -471,11 +476,16 @@ enum BojiCanvasProcessor {
             return 0.299 * r + 0.587 * g + 0.114 * b
         }
         let brightness = luma(average(toned, in: top))
-        // BUILD183 #12：底部 40%（底部面板后面）的亮度，决定面板背后压白 / 压黑的浓度。
-        let bottom = CGRect(x: extent.minX, y: extent.minY, width: extent.width, height: extent.height * 0.4)
+        // 底部标题带（2B 单行状态标题与抽屉上沿所在区域）的精确亮度，决定底部文字与抽屉衬托深浅。
+        let bottom = CGRect(
+            x: extent.minX + extent.width * 0.15,
+            y: extent.minY + extent.height * 0.18,
+            width: extent.width * 0.70,
+            height: extent.height * 0.24
+        )
         let bottomBrightness = luma(average(toned, in: bottom))
         return Rendered(background: UIImage(cgImage: bgCG), subject: tonedSubject,
-                        topIsBright: brightness > 0.56, bottomIsBright: bottomBrightness > 0.56,
+                        topIsBright: brightness > 0.54, bottomIsBright: bottomBrightness > 0.54,
                         dominant: average(toned, in: extent))
     }
 

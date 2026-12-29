@@ -1008,42 +1008,111 @@ final class BojiQ2CoreModelRunner {
         #endif
     }
 
-    /// 原子安装并编译一个新版 `.mlmodel` 文件（可在 iPhone 与 Apple Watch 上直接执行，无需重新发版 App Store）。
+    /// 用于 iPhone → Watch 传输已编译 `.mlmodelc` 目录的单文件归档格式（watchOS 不支持就地调用 `MLModel.compileModel`）。
+    private struct CompiledModelArchive: Codable {
+        let files: [String: Data]
+    }
+
+    static var watchTransferBundleURL: URL {
+        modelsDirectoryURL.appendingPathComponent("BojiQ2Core_watch.q2bundle")
+    }
+
+    /// 把本机已安装的 `.mlmodelc` 目录打包为单文件 `.q2bundle`，供 iPhone 通过 `WCSession.transferFile` 推送给 Apple Watch。
+    func exportCompiledBundleForWatch() -> URL? {
+        let fm = FileManager.default
+        let compiledDir = Self.activeCompiledModelURL
+        guard fm.fileExists(atPath: compiledDir.path) else { return nil }
+        guard let enumerator = fm.enumerator(
+            at: compiledDir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+
+        let basePath = compiledDir.standardizedFileURL.path
+        var files: [String: Data] = [:]
+        for case let fileURL as URL in enumerator {
+            let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
+            guard values?.isRegularFile == true else { continue }
+            let fullPath = fileURL.standardizedFileURL.path
+            guard fullPath.hasPrefix(basePath + "/") else { continue }
+            let relPath = String(fullPath.dropFirst(basePath.count + 1))
+            guard !relPath.isEmpty, let data = try? Data(contentsOf: fileURL) else { continue }
+            files[relPath] = data
+        }
+        guard !files.isEmpty else { return nil }
+
+        do {
+            try fm.createDirectory(at: Self.modelsDirectoryURL, withIntermediateDirectories: true)
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            let encoded = try encoder.encode(CompiledModelArchive(files: files))
+            let outURL = Self.watchTransferBundleURL
+            try encoded.write(to: outURL, options: [.atomic])
+            return outURL
+        } catch {
+            return nil
+        }
+    }
+
+    /// 将 `.q2bundle` 解包为临时 `.mlmodelc` 目录（附安全路径防穿越校验）。
+    private static func unpackCompiledBundle(_ bundleURL: URL) throws -> URL {
+        let data = try Data(contentsOf: bundleURL)
+        let archive = try PropertyListDecoder().decode(CompiledModelArchive.self, from: data)
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("BojiQ2_\(UUID().uuidString).mlmodelc", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let baseStd = tempDir.standardizedFileURL.path
+        for (relPath, content) in archive.files {
+            guard !relPath.isEmpty, !relPath.hasPrefix("/"), !relPath.contains("..") else { continue }
+            let dest = tempDir.appendingPathComponent(relPath).standardizedFileURL
+            guard dest.path.hasPrefix(baseStd + "/") else { continue }
+            try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: dest, options: [.atomic])
+        }
+        return tempDir
+    }
+
+    /// 原子安装并加载新版模型：iOS 支持编译 `.mlmodel` 或安装 `.q2bundle`/`.mlmodelc`；watchOS 直接解包安装由 iPhone 预编译的 `.q2bundle`/`.mlmodelc`。
     @discardableResult
     func installAndCompileModel(from rawModelURL: URL, manifest: BojiQ2ModelManifest) -> Bool {
         #if canImport(CoreML)
         do {
-            if let expectedHash = manifest.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-               !expectedHash.isEmpty {
-                let data = try Data(contentsOf: rawModelURL)
-                let actual = Self.sha256Hex(of: data)
-                guard actual == expectedHash else { return false }
+            let fm = FileManager.default
+            let ext = rawModelURL.pathExtension.lowercased()
+            let compiledTemp: URL
+
+            if ext == "q2bundle" {
+                compiledTemp = try Self.unpackCompiledBundle(rawModelURL)
+            } else if ext == "mlmodelc" {
+                let staging = fm.temporaryDirectory.appendingPathComponent("BojiQ2_\(UUID().uuidString).mlmodelc", isDirectory: true)
+                try fm.copyItem(at: rawModelURL, to: staging)
+                compiledTemp = staging
+            } else {
+                #if os(watchOS)
+                // watchOS 不提供 MLModel.compileModel(at:)，仅接收 iPhone 预编译的 .q2bundle / .mlmodelc
+                return false
+                #else
+                if let expectedHash = manifest.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                   !expectedHash.isEmpty {
+                    let data = try Data(contentsOf: rawModelURL)
+                    let actual = Self.sha256Hex(of: data)
+                    guard actual == expectedHash else { return false }
+                }
+                compiledTemp = try MLModel.compileModel(at: rawModelURL)
+                #endif
             }
-            // watchOS 运行时不支持编译 .mlmodel（MLModel.compileModel 仅 iOS/macOS 可用），
-            // 那里只能接收已经是 .mlmodelc 的包，所以编译与落位方式按平台分开。
-            #if os(iOS) || os(macOS)
-            let compiledTemp = try MLModel.compileModel(at: rawModelURL)
-            #else
-            let compiledTemp = rawModelURL
-            #endif
+
             let loaded = try MLModel(contentsOf: compiledTemp)
             guard Self.interfaceMatchesQ2(loaded) else {
-                #if os(iOS) || os(macOS)
-                try? FileManager.default.removeItem(at: compiledTemp)
-                #endif
+                try? fm.removeItem(at: compiledTemp)
                 return false
             }
-            let fm = FileManager.default
             try fm.createDirectory(at: Self.modelsDirectoryURL, withIntermediateDirectories: true)
             let dest = Self.activeCompiledModelURL
             if fm.fileExists(atPath: dest.path) {
                 try fm.removeItem(at: dest)
             }
-            #if os(iOS) || os(macOS)
             try fm.moveItem(at: compiledTemp, to: dest)
-            #else
-            try fm.copyItem(at: compiledTemp, to: dest)
-            #endif
             let manifestData = try JSONEncoder().encode(manifest)
             try manifestData.write(to: Self.activeManifestURL, options: [.atomic])
             reloadInstalledModel()
@@ -1279,8 +1348,7 @@ final class BojiQ2CoreModelRunner {
         let memScores = prototypeMemory.similarityScores(for: physEmb)
 
         // 把 8 类 Q1 原型概率 + 重力朝向粗分映射到 28 类标准原型，再叠加场次先验与个人记忆
-        let gMeanRaw = BojiMotionFamilyClassifier.meanGravity(samples: samples) ?? [0.0, -1.0, 0.0]
-        let gMean = gMeanRaw.count >= 3 ? (gMeanRaw[0], gMeanRaw[1], gMeanRaw[2]) : (0.0, -1.0, 0.0)
+        let gMean = Self.meanGravityTuple(samples: samples)
         var scores: [BojiQ2CanonicalClass: Double] = [:]
         for cls in BojiQ2Taxonomy.positiveClasses {
             let archIdx = cls.kinematicArchetype.neuralClassIndex ?? 1
@@ -1318,11 +1386,17 @@ final class BojiQ2CoreModelRunner {
         )
     }
 
+    private static func meanGravityTuple(samples: [BojiSenseMotionSample]) -> (Double, Double, Double) {
+        if let vec = BojiMotionFamilyClassifier.meanGravity(samples: samples), vec.count >= 3 {
+            return (vec[0], vec[1], vec[2])
+        }
+        return (0.0, -1.0, 0.0)
+    }
+
     static func extractPhysicsSignature(samples: [BojiSenseMotionSample]) -> [Float] {
         guard !samples.isEmpty else { return [] }
         let n = Double(samples.count)
-        let gMeanRaw = BojiMotionFamilyClassifier.meanGravity(samples: samples) ?? [0.0, -1.0, 0.0]
-        let gMean = gMeanRaw.count >= 3 ? (gMeanRaw[0], gMeanRaw[1], gMeanRaw[2]) : (0.0, -1.0, 0.0)
+        let gMean = Self.meanGravityTuple(samples: samples)
         let uxRMS = sqrt(samples.reduce(0.0) { $0 + pow($1.linearAccelVector.0, 2) } / n)
         let uyRMS = sqrt(samples.reduce(0.0) { $0 + pow($1.linearAccelVector.1, 2) } / n)
         let uzRMS = sqrt(samples.reduce(0.0) { $0 + pow($1.linearAccelVector.2, 2) } / n)

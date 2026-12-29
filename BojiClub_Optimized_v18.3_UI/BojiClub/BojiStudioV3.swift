@@ -1397,7 +1397,7 @@ struct BojiStudioHome: View {
                     homeSceneTitle(compact: compact)
 
                     Color.clear
-                        .frame(height: compact ? 152 : 158)
+                        .frame(height: compact ? 162 : 168)
                         .allowsHitTesting(false)
                 }
                 .frame(width: fullWidth, height: safeGeo.size.height, alignment: .top)
@@ -1432,16 +1432,28 @@ struct BojiStudioHome: View {
         BojiHomeGeometryCache.store(.headerBottom, value)
     }
 
-    // BUILD222 2B：仅保留一行极轻状态标题，去掉与底部三栏重复的第二行热量副标题，为上方舞台释放呼吸空间。
+    // BUILD224 2B：仅保留一行极轻状态标题，在自定义壁纸舞台下同步自适应黑白反差与轻衬影。
     private func homeSceneTitle(compact: Bool) -> some View {
-        Text(sceneCopy.headline)
+        let onWallpaper = isCustomWallpaperActive && canvasStore.settings.autoContrast
+        let titleColor: Color = onWallpaper
+            ? (canvasStore.bottomIsBright ? Color(white: 0.08).opacity(0.88) : Color.white.opacity(0.94))
+            : BojiColor.textPrimary.opacity(0.84)
+        let shadowColor: Color = onWallpaper
+            ? (canvasStore.bottomIsBright ? Color.white.opacity(0.32) : Color.black.opacity(0.42))
+            : .clear
+
+        return Text(sceneCopy.headline)
             .font(.system(size: compact ? 16.5 : 18, weight: .semibold))
-            .foregroundStyle(BojiColor.textPrimary.opacity(0.84))
+            .foregroundStyle(titleColor)
+            .shadow(color: shadowColor, radius: onWallpaper ? 6 : 0, y: onWallpaper ? 1 : 0)
             .multilineTextAlignment(.center)
             .lineLimit(1)
             .minimumScaleFactor(0.82)
             .padding(.horizontal, 28)
             .padding(.vertical, 4)
+            .modifier(BojiOptionalColorScheme(scheme: canvasBottomScheme))
+            .animation(.easeInOut(duration: 0.30), value: onWallpaper)
+            .animation(.easeInOut(duration: 0.30), value: canvasStore.bottomIsBright)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { value in
                 sceneTitleTopChanged(value)
             }
@@ -1465,7 +1477,10 @@ struct BojiStudioHome: View {
 
     private func homeMorphDeck(compact: Bool, dockMaxWidth: CGFloat, viewportHeight: CGFloat) -> some View {
         let sleepHours: Double? = (todayHealth?.nightSleep ?? todayHealth?.sleep)?.value
-        let stepsCount: Int? = todayHealth?.steps.flatMap { m in m.value > 0 ? Int(m.value.rounded()) : nil }
+        let stepsCount: Int? = {
+            guard let v = todayHealth?.steps?.value, v > 0 else { return nil }
+            return Int(v.rounded())
+        }()
         let activeKcal: Int? = store.dayActiveEnergy(on: Date(), health: todayHealth).totalKcal.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
         let seg = homeTrainingSegments
         return BojiHomeMorphDeckHost220(
@@ -1480,7 +1495,6 @@ struct BojiStudioHome: View {
             trainingValue: homeTrainingValue,
             trainingUnit: homeTrainingUnit,
             trainingCaption: homeTrainingCaption,
-            hasPlannedExercises: !trainingLog.exercises.isEmpty,
             ledger: todayEnergyLedger,
             protein: log.protein,
             carbs: log.carbs,
@@ -1492,12 +1506,16 @@ struct BojiStudioHome: View {
             sleepHours: sleepHours,
             stepsCount: stepsCount,
             activeKcal: activeKcal,
-            onStartTraining: onStart,
+            clubAISubtitle: latestAIInsight ?? homeAIDynamicStatus,
             onOpenTrainingTab: onOpenTraining,
             onQuickMeal: onQuickMeal,
             onOpenDietTab: onOpenRecords,
             onOpenBodyEntry: onOpenBody,
             onOpenBodyRecords: onOpenBodyRecords,
+            onOpenClubAILab: onDaily,
+            onOpenTodayReport: onOpenTodayReport,
+            onOpenLastWeekly: onOpenLastWeekly,
+            onOpenReports: onOpenReports,
             onDockTopChanged: { value in dockTopChanged(value) }
         )
     }
@@ -1819,8 +1837,14 @@ struct BojiStudioHome: View {
             .opacity(stagePagerReady ? 1 : 0)
             .position(x: fullWidth / 2, y: freeTop + (freeHeight + swipeExtra) / 2)
 
+            let indicatorOnWallpaper = isCustomWallpaperActive && canvasStore.settings.autoContrast
+            let indicatorShadow: Color = indicatorOnWallpaper
+                ? (canvasStore.topIsBright ? Color.white.opacity(0.30) : Color.black.opacity(0.42))
+                : .clear
             BojiStageModeIndicator(mode: shown, progress: stageProgress, showName: showStageName, onSelect: { selectStage($0) },
                                    onOpenGallery: { showStageGallery = true })
+                .modifier(BojiOptionalColorScheme(scheme: canvasHeaderScheme))
+                .shadow(color: indicatorShadow, radius: indicatorOnWallpaper ? 4 : 0, y: indicatorOnWallpaper ? 1 : 0)
                 .position(x: fullWidth / 2, y: freeTop - 18)
                 .opacity(stagePagerReady ? 1 : 0)
         }
@@ -1832,10 +1856,20 @@ struct BojiStudioHome: View {
         .bojiOnChange(of: canvasGuide) { _, value in BojiCanvasStore.shared.layoutGuide = value }
     }
 
+    private var isCustomWallpaperActive: Bool {
+        (visibleStage ?? stageMode) == .canvas && canvasStore.hasImage
+    }
+
     /// 停在「我的画面」、有照片且开了自动可读性时：照片顶部亮 → 深色字，暗 → 浅色字。
     private var canvasHeaderScheme: ColorScheme? {
-        guard (visibleStage ?? stageMode) == .canvas, canvasStore.hasImage, canvasStore.settings.autoContrast else { return nil }
+        guard isCustomWallpaperActive, canvasStore.settings.autoContrast else { return nil }
         return canvasStore.topIsBright ? .light : .dark
+    }
+
+    /// 停在「我的画面」时底部状态标题同步自适应照片底部亮度。
+    private var canvasBottomScheme: ColorScheme? {
+        guard isCustomWallpaperActive, canvasStore.settings.autoContrast else { return nil }
+        return canvasStore.bottomIsBright ? .light : .dark
     }
 
     /// BUILD182 #2 #3：首页最上层——「我的画面」景深主体（压在顶栏上）和新手手势指引。都不接收点按。
@@ -1942,27 +1976,47 @@ struct BojiStudioHome: View {
         }
     }
 
-    // BUILD223 2A：整组视觉水平居中（[28pt 头像] 早上好，刘梦雨），无论昵称长短视觉重心始终精准居中。
+    // BUILD224 2A：整组视觉水平居中（[28pt 头像] 早上好，刘梦雨），自定义壁纸舞台下根据顶部精确亮度自适应黑白反差与轻衬影。
     private var headerBar: some View {
-        Button(action: onOpenMe) {
+        let onWallpaper = isCustomWallpaperActive && canvasStore.settings.autoContrast
+        let greetingInk: Color = onWallpaper
+            ? (canvasStore.topIsBright ? Color(white: 0.10).opacity(0.74) : Color.white.opacity(0.80))
+            : Color.primary.opacity(0.62)
+        let nameInk: Color = onWallpaper
+            ? (canvasStore.topIsBright ? Color(white: 0.06) : Color.white)
+            : Color.primary.opacity(0.92)
+        let contrastShadow: Color = onWallpaper
+            ? (canvasStore.topIsBright ? Color.white.opacity(0.36) : Color.black.opacity(0.45))
+            : .clear
+
+        return Button(action: onOpenMe) {
             HStack(alignment: .center, spacing: 8) {
-                ClubAvatarView(profile: profile, size: 28, ringOpacity: 0.16, ringWidth: 0.6)
+                ClubAvatarView(
+                    profile: profile,
+                    size: 28,
+                    ringOpacity: onWallpaper ? 0.34 : 0.16,
+                    ringWidth: onWallpaper ? 0.9 : 0.6
+                )
+                .shadow(color: contrastShadow, radius: onWallpaper ? 5 : 0, y: onWallpaper ? 1 : 0)
 
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text("\(greetingPhrase)，")
                         .font(.system(size: 15, weight: .regular))
-                        .foregroundStyle(.primary.opacity(0.62))
+                        .foregroundStyle(greetingInk)
                     Text(greetingName)
                         .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(.primary.opacity(0.92))
+                        .foregroundStyle(nameInk)
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.84)
+                .shadow(color: contrastShadow, radius: onWallpaper ? 6 : 0, y: onWallpaper ? 1 : 0)
             }
             .padding(.vertical, 5)
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, alignment: .center)
             .contentShape(Rectangle())
+            .animation(.easeInOut(duration: 0.30), value: onWallpaper)
+            .animation(.easeInOut(duration: 0.30), value: canvasStore.topIsBright)
         }
         .buttonStyle(.bojiTap)
         .contextMenu {

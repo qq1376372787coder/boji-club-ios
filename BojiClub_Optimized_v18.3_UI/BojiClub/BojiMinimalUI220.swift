@@ -2,16 +2,16 @@ import SwiftUI
 import UIKit
 import CoreLocation
 
-// MARK: - BUILD223：苹果原生液态玻璃交互与编辑美学组件层
-// 1) 首页底部贴底单张原生液态玻璃抽屉（连 Tab 栏 + 紧致双键 + 展开止于今日饮水 + 无框四列健康带）
-// 2) 训练页「Apple Weather 级高辨识天幕微动效 + 固定单屏紧致圆环日历 + 4A 展开折周历 + 顶栏三胶囊 + 底部靠右紧致双键」
+// MARK: - BUILD224：苹果原生液态玻璃交互与编辑美学组件层
+// 1) 首页底部贴底单张抽屉（Club AI 实验室横条 + 小黑圆形拍照钮 + 展开止于饮水 + 无框四列健康带）
+// 2) 训练页「Apple Weather 天幕 + 固定单屏日历 + 丰富空日/短日排版 + 横线下完整 ⋯ 菜单 + 单一 + 原位滑出半屏液态玻璃启动卡」
 // 3) 记录页「无框全幅铺开式」纯白 / 纯黑画布精要组件
 
 // MARK: - 独立 120Hz 物理形变控制器（纯净苹果阻尼弹簧，零多余光圈特效）
 
 @MainActor
 final class BojiHomeDeckPhysics220: ObservableObject {
-    /// 0 = 148pt 贴底原生液态玻璃抽屉，1 = 展开至今日饮水的紧凑全览；支持橡皮筋微过冲 [-0.08 ... 1.06]
+    /// 0 = 154pt 贴底原生液态玻璃抽屉，1 = 展开至今日饮水的紧凑全览；支持橡皮筋微过冲 [-0.08 ... 1.06]
     @Published var progress: CGFloat = 0
     @Published var isExpanded: Bool = false
     @Published var isDragging: Bool = false
@@ -85,7 +85,7 @@ final class BojiHomeDeckPhysics220: ObservableObject {
     }
 }
 
-// MARK: - 首页底部贴底原生液态玻璃抽屉（直接连 Tab 栏 + 紧致居中双键 + 展开止于今日饮水）
+// MARK: - 首页底部贴底原生液态玻璃抽屉（连 Tab 栏 + Club AI 横条 + 小黑圆形拍照钮 + 展开止于今日饮水）
 
 struct BojiHomeMorphDeckHost220: View {
     @ObservedObject var physics: BojiHomeDeckPhysics220
@@ -99,7 +99,6 @@ struct BojiHomeMorphDeckHost220: View {
     let trainingValue: String
     let trainingUnit: String
     let trainingCaption: String
-    let hasPlannedExercises: Bool
     let ledger: BojiEnergyLedger
     let protein: Double
     let carbs: Double
@@ -111,15 +110,20 @@ struct BojiHomeMorphDeckHost220: View {
     let sleepHours: Double?
     let stepsCount: Int?
     let activeKcal: Int?
-    let onStartTraining: () -> Void
+    let clubAISubtitle: String
     let onOpenTrainingTab: () -> Void
     let onQuickMeal: (String) -> Void
     let onOpenDietTab: () -> Void
     let onOpenBodyEntry: () -> Void
     let onOpenBodyRecords: () -> Void
+    let onOpenClubAILab: () -> Void
+    let onOpenTodayReport: () -> Void
+    let onOpenLastWeekly: () -> Void
+    let onOpenReports: () -> Void
     let onDockTopChanged: (CGFloat) -> Void
 
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var ai: AIService
     @EnvironmentObject private var health: HealthDataService
     @ObservedObject private var homeTiles = BojiHomeTilesStore.shared
     @ObservedObject private var bodyInsightsStore = B180BodyInsightsStore.shared
@@ -129,12 +133,20 @@ struct BojiHomeMorphDeckHost220: View {
     @State private var verticalDragLocked: Bool = false
     @State private var showTilesEditor: Bool = false
 
-    private let collapsedHeight: CGFloat = 148
+    private let collapsedHeight: CGFloat = 160
     private var expandedHeight: CGFloat {
-        min(screenHeight * 0.74, 456)
+        min(screenHeight * 0.75, 464)
     }
     private var travelDistance: CGFloat {
         max(180, expandedHeight - collapsedHeight)
+    }
+
+    private var dailyUnread: Bool {
+        B180ClubAIStatus.dailyUnread(store: store, ai: ai)
+    }
+
+    private var weeklyUnread: Bool {
+        B180ClubAIStatus.weeklyUnread(store: store, ai: ai)
     }
 
     private var phaseTitle: String {
@@ -164,7 +176,6 @@ struct BojiHomeMorphDeckHost220: View {
         let showingMorph = p > 0.02 || physics.isDragging || physics.isExpanded
 
         ZStack(alignment: .bottom) {
-            // 顶部柔和虚化遮罩：保留上方大片舞台呼吸感，轻点任意处平滑缩回
             if p > 0.01 {
                 ZStack {
                     Rectangle()
@@ -181,7 +192,6 @@ struct BojiHomeMorphDeckHost220: View {
                 .accessibilityLabel("收起面板")
             }
 
-            // 收起态贴底单卡常驻 ZStack：上滑拖动期间绝不卸载，保证 1:1 拖拽手势全程不断裂
             collapsedGroundedDock
                 .frame(maxWidth: maxWidth)
                 .opacity(showingMorph ? 0 : 1)
@@ -209,7 +219,7 @@ struct BojiHomeMorphDeckHost220: View {
         }
     }
 
-    // MARK: 收起态：贴底连 Tab 栏单张原生液态玻璃抽屉（三栏精要 + 紧凑居中双键）
+    // MARK: 收起态：贴底连 Tab 栏单张抽屉（三栏精要 + Club AI 实验室横条 + 小黑圆形拍照钮）
 
     private var collapsedGroundedDock: some View {
         let shape = dockShape
@@ -239,8 +249,8 @@ struct BojiHomeMorphDeckHost220: View {
 
             Spacer(minLength: 6)
 
-            dockActionRow(inExpanded: false)
-                .padding(.horizontal, 18)
+            clubAIAndCameraRow(inExpanded: false)
+                .padding(.horizontal, 16)
                 .padding(.bottom, compact ? 10 : 12)
         }
         .frame(maxWidth: .infinity)
@@ -291,7 +301,7 @@ struct BojiHomeMorphDeckHost220: View {
         .accessibilityIdentifier("home_deck_single_card")
     }
 
-    // MARK: 展开态：1:1 原地贴底生长，仅展示至「今日饮水」为止，简洁通透
+    // MARK: 展开态：1:1 原地贴底生长，止于「今日饮水」
 
     private func morphingSheet(progress p: CGFloat) -> some View {
         let clampedP = max(0, min(1, p))
@@ -343,8 +353,8 @@ struct BojiHomeMorphDeckHost220: View {
                     .opacity(contentAlpha)
                     .offset(y: contentLift)
 
-                    dockActionRow(inExpanded: true)
-                        .padding(.horizontal, 18)
+                    clubAIAndCameraRow(inExpanded: true)
+                        .padding(.horizontal, 16)
                         .padding(.top, 8)
                         .padding(.bottom, compact ? 10 : 12)
                         .opacity(contentAlpha)
@@ -514,101 +524,126 @@ struct BojiHomeMorphDeckHost220: View {
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: 共享模块 2：紧致居中双液态玻璃胶囊（黑钮贴合文字长度，告别全宽大黑块）
+    // MARK: 共享模块 2：经典 Club AI 实验室液态玻璃横条 + 右侧曜石黑圆形拍照按钮
 
-    private func dockActionRow(inExpanded: Bool) -> some View {
-        let isActive = activeWorkout != nil
-        let primaryLabel: String = isActive
-            ? "继续训练"
-            : (isTodayCompleted ? "查看训练" : (hasPlannedExercises ? "开始训练" : "自由开练"))
-        let primaryIcon: String = isTodayCompleted
-            ? "doc.text"
-            : (hasPlannedExercises ? "play.fill" : "bolt.fill")
-
-        return HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            HStack(spacing: 10) {
-                Button {
-                    BojiHaptics.tick()
-                    if inExpanded { physics.collapse(reduceMotion: reduceMotion) }
-                    if isTodayCompleted && activeWorkout == nil {
-                        onOpenTrainingTab()
-                    } else {
-                        onStartTraining()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        if isActive {
-                            Circle()
-                                .fill(BojiColor.emerald)
-                                .frame(width: 6.5, height: 6.5)
-                        } else {
-                            Image(systemName: primaryIcon)
-                                .font(.system(size: 12.5, weight: .semibold))
-                        }
-                        Text(primaryLabel)
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(BojiColor.invertedInk)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 18)
-                    .frame(height: 40)
-                    .bojiProminentGlass(in: Capsule(), interactive: true)
+    private func clubAIAndCameraRow(inExpanded: Bool) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                BojiHaptics.tick()
+                if inExpanded { physics.collapse(reduceMotion: reduceMotion) }
+                if dailyUnread {
+                    onOpenTodayReport()
+                } else if weeklyUnread {
+                    onOpenLastWeekly()
+                } else {
+                    onOpenClubAILab()
                 }
-                .buttonStyle(.bojiTap)
-                .accessibilityIdentifier("home_deck_training_cta")
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 16, weight: .semibold))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(theme.accent)
+                        .frame(width: 22)
+                        .accessibilityHidden(true)
 
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Club AI 实验室")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .lineLimit(1)
+                        Text(clubAISubtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .lineLimit(1)
+                            .transaction { $0.animation = nil }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    B180ClubAIBadge(showsChevronWhenEmpty: true)
+                        .allowsHitTesting(false)
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 12)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .contentShape(Capsule())
+                .bojiControlGlass(in: Capsule(), interactive: true)
+            }
+            .buttonStyle(.bojiTap)
+            .contextMenu {
                 Button {
-                    BojiHaptics.tick()
+                    if inExpanded { physics.collapse(reduceMotion: reduceMotion) }
+                    onOpenClubAILab()
+                } label: {
+                    Label("进入 Club AI 实验室", systemImage: "sparkles")
+                }
+                Button {
+                    if inExpanded { physics.collapse(reduceMotion: reduceMotion) }
+                    onOpenTodayReport()
+                } label: {
+                    Label("查看今日日报", systemImage: "sun.max")
+                }
+                Button {
+                    if inExpanded { physics.collapse(reduceMotion: reduceMotion) }
+                    onOpenLastWeekly()
+                } label: {
+                    Label("查看上周周报", systemImage: "calendar.badge.clock")
+                }
+                Button {
+                    if inExpanded { physics.collapse(reduceMotion: reduceMotion) }
+                    onOpenReports()
+                } label: {
+                    Label("全部历史报告", systemImage: "doc.text")
+                }
+            }
+            .accessibilityLabel("Club AI 实验室，\(clubAISubtitle)")
+            .accessibilityIdentifier("home_observation_hub")
+
+            // 右侧小黑曜石液态玻璃圆形拍照按钮（深色模式自动反白霜透玻璃）
+            Button {
+                BojiHaptics.tick()
+                triggerQuickMeal("照片", fromExpanded: inExpanded)
+            } label: {
+                Image(systemName: "camera.fill")
+                    .font(.system(size: 16.5, weight: .semibold))
+                    .foregroundStyle(BojiColor.invertedInk)
+                    .frame(width: 46, height: 46)
+                    .contentShape(Circle())
+                    .bojiProminentGlass(in: Circle(), interactive: true)
+            }
+            .buttonStyle(.bojiTap)
+            .contextMenu {
+                Button {
                     triggerQuickMeal("照片", fromExpanded: inExpanded)
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "camera.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text("记一餐")
-                            .font(.system(size: 14, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(BojiColor.textPrimary)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 16)
-                    .frame(height: 40)
-                    .bojiControlGlass(in: Capsule(), interactive: true)
+                    Label("拍照记餐", systemImage: "camera.fill")
                 }
-                .buttonStyle(.bojiTap)
-                .contextMenu {
+                Button {
+                    triggerQuickMeal("语音", fromExpanded: inExpanded)
+                } label: {
+                    Label("语音记餐", systemImage: "mic.fill")
+                }
+                Button {
+                    triggerQuickMeal("文字", fromExpanded: inExpanded)
+                } label: {
+                    Label("文字记餐", systemImage: "square.and.pencil")
+                }
+                if store.editingAccountID != nil {
+                    Divider()
                     Button {
-                        triggerQuickMeal("照片", fromExpanded: inExpanded)
+                        logDefaultWaterCup()
                     } label: {
-                        Label("拍照记餐", systemImage: "camera.fill")
-                    }
-                    Button {
-                        triggerQuickMeal("语音", fromExpanded: inExpanded)
-                    } label: {
-                        Label("语音记餐", systemImage: "mic.fill")
-                    }
-                    Button {
-                        triggerQuickMeal("文字", fromExpanded: inExpanded)
-                    } label: {
-                        Label("文字记餐", systemImage: "square.and.pencil")
-                    }
-                    if store.editingAccountID != nil {
-                        Divider()
-                        Button {
-                            logDefaultWaterCup()
-                        } label: {
-                            let cup = DietSchedule218(store.state.days).plan(Date()).cup
-                            Label("快捷饮水 +\(cup) ml", systemImage: "drop.fill")
-                        }
+                        let cup = DietSchedule218(store.state.days).plan(Date()).cup
+                        Label("快捷饮水 +\(cup) ml", systemImage: "drop.fill")
                     }
                 }
-                .accessibilityLabel("记一餐，长按切换语音或文字记餐")
-                .accessibilityIdentifier("home_quick_camera")
             }
-            .clubGlassGroup(spacing: 10)
-            Spacer(minLength: 0)
+            .accessibilityLabel("拍照记餐，长按切换语音或文字记餐")
+            .accessibilityIdentifier("home_quick_camera")
         }
+        .clubGlassGroup(spacing: 10)
     }
 
     private func triggerQuickMeal(_ mode: String, fromExpanded: Bool) {
@@ -635,7 +670,7 @@ struct BojiHomeMorphDeckHost220: View {
         }
     }
 
-    // MARK: 展开态模块 1：无框四列等宽苹果健康指标带（彻底告别 4 个玻璃方卡，保留拖拽与长按替换）
+    // MARK: 展开态模块 1：无框四列等宽苹果健康指标带（保留点击、拖拽与长按替换）
 
     private var expandedBorderlessHealthStrip: some View {
         HStack(alignment: .center, spacing: 0) {
@@ -1053,7 +1088,7 @@ struct BojiTrainingWeatherSnapshot222: Codable, Equatable, Sendable {
 }
 
 /// 顶部天象动态场景分类（Apple Weather 高辨识度质感微动效）。
-enum BojiTrainingSkyKind222: Hashable, Equatable, Sendable {
+enum BojiTrainingSkyKind222: Equatable, Hashable, Sendable {
     case clearDay(hot: Bool)
     case sunriseSunset
     case partlyCloudy(isDay: Bool)
@@ -1848,7 +1883,7 @@ struct BojiTrainingWeatherWhisper222: View {
     }
 }
 
-// MARK: - 训练页固定单屏上半区：紧致圆形徽章日历（顶部动态显示选中日「XX月XX日 星期X」+ 支持 4A 展开折周历）
+// MARK: - 训练页固定单屏上半区：紧致圆形徽章日历（顶部动态显示选中日「XX月XX日 星期X」+ 纯净三色图例）
 
 struct BojiTrainingMedallionCalendar222: View {
     @Binding var selectedDate: Date
@@ -1857,9 +1892,6 @@ struct BojiTrainingMedallionCalendar222: View {
     var onQuickMoveDate: ((Date) -> Void)? = nil
     var onQuickRestDate: ((Date) -> Void)? = nil
     var onQuickAdjustDate: ((Date) -> Void)? = nil
-    var onQuickBackfill: ((Bool) -> Void)? = nil
-    var onQuickCardio: (() -> Void)? = nil
-    var onAddExtraWorkout: (() -> Void)? = nil
     var resumeOvernight: (() -> Void)? = nil
 
     @EnvironmentObject private var store: AppStore
@@ -1910,7 +1942,6 @@ struct BojiTrainingMedallionCalendar222: View {
     private var window: [Date] { PlanCalendarRules.window(centeredOn: centerDate) }
     private var pageEdge: Edge { pageForward ? .trailing : .leading }
 
-    /// 动态展示选中日期：「12月29日 星期二」（跨年时自动带年份），替代下方重复日期行，腾出更多空间。
     private var selectedDateHeaderTitle: String {
         let cal = ClubDates.calendar
         let selYear = cal.component(.year, from: selectedDate)
@@ -2025,13 +2056,12 @@ struct BojiTrainingMedallionCalendar222: View {
             )
             .clipped()
 
-            // 极简三色图例 + 右侧当天微操作菜单（0pt 额外行高）
+            // 纯净三色图例（当天操作 ⋯ 已下移至分隔横线下方）
             HStack(spacing: 14) {
                 legendDot(color: BojiColor.emerald, label: "已练")
                 legendDot(color: BojiColor.timerAccent, label: "计划")
                 legendDot(color: Color.orange.opacity(0.75), label: "待补记")
-                Spacer(minLength: 4)
-                selectedDayOverflowMenu
+                Spacer(minLength: 0)
             }
         }
         .onAppear {
@@ -2161,54 +2191,6 @@ struct BojiTrainingMedallionCalendar222: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(BojiColor.textSecondary)
         }
-    }
-
-    @ViewBuilder
-    private var selectedDayOverflowMenu: some View {
-        let day = store.log(for: selectedDate)
-        let dayState = store.calendarDay217(selectedDate).status
-        let isPast = ClubDates.key(selectedDate) < ClubDates.key(Date())
-        let entries = PlanCalendarDay.liveExercises(day)
-        let canEditRest = !PlanMembership.plannedExercises(day, dateKey: ClubDates.key(selectedDate)).isEmpty
-            && ClubDates.key(selectedDate) >= ClubDates.key(Date())
-            && !PlanAdoptionRules.isProtected(day)
-            && !day.hasUnconfirmedTraining
-
-        Menu {
-            if !entries.isEmpty && !isPast {
-                if let onQuickAdjustDate {
-                    Button { onQuickAdjustDate(selectedDate) } label: { Label("调整动作与组数", systemImage: "slider.horizontal.3") }
-                }
-                if let onQuickMoveDate {
-                    Button { onQuickMoveDate(selectedDate) } label: { Label("换到别的日子", systemImage: "calendar") }
-                }
-                if canEditRest, let onQuickRestDate {
-                    Button { onQuickRestDate(selectedDate) } label: { Label("改为休息日", systemImage: "moon.zzz") }
-                }
-            }
-            if dayState == .futurePlanned,
-               let onQuickAdvanceToToday,
-               AdvanceRules217.canMove(day),
-               AdvanceRules217.canReceiveToday(store.state) {
-                Button { onQuickAdvanceToToday(selectedDate) } label: { Label("提前到今天练", systemImage: "arrow.uturn.left") }
-            }
-            if !isPast, let onAddExtraWorkout, !entries.isEmpty {
-                Button { onAddExtraWorkout() } label: { Label("再新增一场训练", systemImage: "plus.circle") }
-            }
-            if isPast, let onQuickBackfill {
-                Button { onQuickBackfill(!entries.isEmpty) } label: { Label(entries.isEmpty ? "补记训练" : "补记一场", systemImage: "clock.arrow.circlepath") }
-            }
-            if let onQuickCardio {
-                Button { onQuickCardio() } label: { Label("跑步与有氧", systemImage: "figure.run") }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(BojiColor.textSecondary)
-                .frame(width: 28, height: 24)
-                .bojiControlGlass(in: Capsule(), interactive: true)
-        }
-        .accessibilityLabel("当天训练选项")
     }
 
     private func medallionCell(_ model: MedallionDayModel) -> some View {
@@ -2399,7 +2381,7 @@ struct BojiTrainingMedallionCalendar222: View {
     }
 }
 
-// MARK: - 训练页固定单屏下半区：当日动作（去重复日期标题 + 4A 展开全部即把上方月历折为单周）
+// MARK: - 训练页固定单屏下半区：横线下完整 ⋯ 菜单 + 丰满空日/短日排版 + 4A 展开折周历
 
 struct BojiTrainingDayContent222: View {
     let date: Date
@@ -2407,7 +2389,18 @@ struct BojiTrainingDayContent222: View {
     let openWorkout: () -> Void
     let onAdjustDay: () -> Void
     let onOpenSummary: () -> Void
+    let onMove: () -> Void
+    let onRest: () -> Void
+    let onShiftFromDay: () -> Void
+    let onAdvanceToToday: (Date) -> Void
     let onBackfill: (Bool) -> Void
+    let onOpenCardio: () -> Void
+    let onPartialWorkout: () -> Void
+    let onSaveAsPack: () -> Void
+    let onImportHealth: () -> Void
+    let onModifyCompleted: () -> Void
+    let onRequestDelete: () -> Void
+    let onAddExtraWorkout: (() -> Void)?
     let resumeOvernight: (() -> Void)?
     let selectDate: (Date) -> Void
 
@@ -2419,10 +2412,11 @@ struct BojiTrainingDayContent222: View {
     private var isToday: Bool { ClubDates.calendar.isDateInToday(date) }
     private var isPast: Bool { ClubDates.key(date) < ClubDates.key(Date()) }
     private var entries: [Exercise] { PlanCalendarDay.liveExercises(day) }
+    private var liveSessions: [WorkoutSession] { (day.workoutSessions ?? []).filter { $0.cancelledAt == nil } }
 
     private var unfinishedSession: WorkoutSession? {
-        let sessions = (day.workoutSessions ?? []).filter { item in
-            item.cancelledAt == nil && item.savedAt == nil && day.exercises.contains { ex in
+        let sessions = liveSessions.filter { item in
+            item.savedAt == nil && day.exercises.contains { ex in
                 ex.workoutSessionID == item.id && (item.startedAt != nil || ex.sets.contains(where: \.validCompletion))
             }
         }
@@ -2441,12 +2435,90 @@ struct BojiTrainingDayContent222: View {
         )
     }
 
+    private var canEditRest: Bool {
+        !PlanMembership.plannedExercises(day, dateKey: ClubDates.key(date)).isEmpty
+            && ClubDates.key(date) >= ClubDates.key(Date())
+            && !PlanAdoptionRules.isProtected(day)
+            && !day.hasUnconfirmedTraining
+            && !hasOngoingWorkout
+    }
+
+    private var hasShiftableFollowingDays: Bool {
+        let cal = ClubDates.calendar
+        let start = cal.startOfDay(for: date)
+        guard let end = cal.date(byAdding: .day, value: 14, to: start) else { return false }
+        return ClubShiftRules.movableDates(state: store.state, includeToday: true)
+            .contains { $0 >= start && $0 <= end }
+    }
+
+    private var canPartialSelect: Bool {
+        !isPast && !isCompletedDay && !hasOngoingWorkout && day.trainingLog.exercises.filter { !$0.sets.contains(where: \.validCompletion) }.count >= 2
+    }
+
+    private var canDeleteTraining: Bool {
+        !day.exercises.isEmpty || !day.trainingLog.exercises.isEmpty || !liveSessions.isEmpty
+    }
+
+    private var hasRecordsOrPlan: Bool {
+        !day.exercises.isEmpty || !day.trainingLog.exercises.isEmpty
+    }
+
+    private var sessionSelection: Binding<UUID> {
+        Binding(
+            get: { day.activeWorkoutSessionID ?? liveSessions.last?.id ?? UUID() },
+            set: { _ = store.selectWorkoutSession($0, on: date) }
+        )
+    }
+
+    private func sessionClock(_ id: UUID) -> String {
+        guard let session = liveSessions.first(where: { $0.id == id }),
+              let time = session.startedAt ?? session.savedAt else { return "未开始" }
+        return ClubDates.label(time, format: "HH:mm")
+    }
+
+    /// 自动寻找所选日期之后最近一天已排好的训练（供休息日 / 空日 / 短练日承接节律）。
+    private var nextUpcomingPlannedDay: (date: Date, focus: String, count: Int)? {
+        let cal = ClubDates.calendar
+        let base = cal.startOfDay(for: max(Date(), date))
+        for offset in 1...14 {
+            guard let candidate = cal.date(byAdding: .day, value: offset, to: base) else { continue }
+            let info = store.calendarDay217(candidate)
+            let cLog = store.log(for: candidate)
+            let cEntries = PlanCalendarDay.liveExercises(cLog)
+            if !cEntries.isEmpty, info.status == .futurePlanned || info.status == .todayPending {
+                let focus = PlanWeekCard.primaryFocusLabel(for: candidate, state: info.status, exercises: cEntries)
+                let label = focus.isEmpty ? (cEntries.first?.displayName ?? "训练计划") : focus
+                return (candidate, label, cEntries.count)
+            }
+        }
+        return nil
+    }
+
+    /// 所选日期所在自然周的出勤统计（真实数据）。
+    private var weekRhythmStats: (trained: Int, target: Int, totalSets: Int) {
+        let cal = ClubDates.calendar
+        let target = max(1, store.state.profile.daysPerWeek)
+        let startOfAnchor = cal.startOfDay(for: date)
+        let weekdayIdx = (cal.component(.weekday, from: startOfAnchor) + 5) % 7
+        let monday = cal.date(byAdding: .day, value: -weekdayIdx, to: startOfAnchor) ?? startOfAnchor
+        var trained = 0
+        var sets = 0
+        for offset in 0..<7 {
+            guard let d = cal.date(byAdding: .day, value: offset, to: monday) else { continue }
+            let log = store.log(for: d)
+            let doneSets = PlanCalendarDay.liveExercises(log).flatMap(\.sets).filter(\.validCompletion).count
+            sets += doneSets
+            if log.hasConfirmedTraining || doneSets > 0 { trained += 1 }
+        }
+        return (trained, target, sets)
+    }
+
     private var summarySubtitle: String {
         let totalSets = entries.reduce(0) { $0 + $1.sets.count }
         let doneSets = entries.reduce(0) { $0 + $1.sets.filter(\.validCompletion).count }
         let estMin = max(15, totalSets * 3)
         if isToday, resumeOvernight != nil {
-            return "上一场训练尚未结束，点右下「继续训练」回到原场次"
+            return "上一场训练尚未结束，点右下 + 回到原场次"
         }
         if !entries.isEmpty {
             if isCompletedDay {
@@ -2458,23 +2530,26 @@ struct BojiTrainingDayContent222: View {
             return "\(entries.count) 个动作  \(totalSets) 组  预计约 \(estMin) 分钟"
         }
         if dayState == .restDay {
-            return "今天安排为恢复休息日，让肌群充分修复"
+            return "计划休息日"
         }
         if isPast {
-            return "这天没有训练记录"
+            return "往期未记录"
         }
-        return isToday ? "今天还没有训练安排，点右下角随时自由开练" : "这天暂无训练安排"
+        return isToday ? "今日暂无安排" : "暂无训练安排"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            // 横线下方第一行：当日摘要 + 展开整月（周历态） + 放大顺手的 32×32pt 完整 ⋯ 菜单
             HStack(alignment: .center, spacing: 8) {
                 Text(summarySubtitle)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(BojiColor.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.84)
+
                 Spacer(minLength: 4)
+
                 if !isCalendarMonthExpanded {
                     Button {
                         BojiHaptics.selection()
@@ -2489,12 +2564,14 @@ struct BojiTrainingDayContent222: View {
                                 .font(.system(size: 9.5, weight: .bold))
                         }
                         .foregroundStyle(BojiColor.timerAccent)
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
                         .bojiControlGlass(in: Capsule(), interactive: true)
                     }
                     .buttonStyle(.bojiTap)
                 }
+
+                dayOverflowMenu
             }
 
             if case .moved(let destination) = dayState, let targetDate = ClubDates.date(fromKey: destination) {
@@ -2520,43 +2597,275 @@ struct BojiTrainingDayContent222: View {
                 .buttonStyle(.bojiTap)
             }
 
-            if !entries.isEmpty {
-                if isCalendarMonthExpanded {
-                    // 整月固定视图：最多稳稳展示前 3 个紧凑动作，超 3 个提示点按折回周历原地展开全部
-                    compactFixedExercisePreview
-                } else {
-                    // 周历展开视图：原地完整呈现全部动作，超长时仅在动作清单内部丝滑微滚，外层整页始终固定
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            exerciseRows(items: entries, showAll: true)
-                            if !ClubDates.isFuture(date) {
-                                BojiExternalWorkoutRows(date: date, asCard: false)
-                                    .padding(.top, 8)
-                            }
+            if entries.isEmpty {
+                emptyOrRestDaySection
+            } else if entries.count <= 2 && isCalendarMonthExpanded {
+                shortDayRichSection
+            } else if isCalendarMonthExpanded {
+                compactFixedExercisePreview
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        exerciseRows(items: entries, showAll: true, spacious: false)
+                        if !ClubDates.isFuture(date) {
+                            BojiExternalWorkoutRows(date: date, asCard: false)
+                                .padding(.top, 8)
                         }
-                        .padding(.bottom, 8)
                     }
-                    .bojiScrollBounce()
+                    .padding(.bottom, 64)
                 }
-            } else if !ClubDates.isFuture(date) {
-                BojiExternalWorkoutRows(date: date, asCard: false)
+                .bojiScrollBounce()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    // MARK: 完整当日 ⋯ 菜单（位于横线下方右侧 32×32pt 圆形液态玻璃钮，补齐全部 7 项实用操作）
+
+    private var dayOverflowMenu: some View {
+        Menu {
+            // 1. 调整与场次（进行中时保护排期不被误删改）
+            if !entries.isEmpty && !isPast && !hasOngoingWorkout {
+                Button { onAdjustDay() } label: { Label("调整动作与组数", systemImage: "pencil") }
+                if canPartialSelect {
+                    Button { onPartialWorkout() } label: { Label("只练其中几个", systemImage: "checklist") }
+                }
+            }
+            if isCompletedDay {
+                Button { onModifyCompleted() } label: { Label("重新编辑已完成训练", systemImage: "square.and.pencil") }
+            }
+            if liveSessions.count >= 2 {
+                Picker("切换当天场次", selection: sessionSelection) {
+                    ForEach(liveSessions) { session in
+                        Text("\(sessionClock(session.id)) 场次").tag(session.id)
+                    }
+                }
+            }
+
+            // 2. 排期与休息（进行中时隐藏换日期与改休息日）
+            if !entries.isEmpty && !isPast && !hasOngoingWorkout {
+                Section {
+                    Button { onMove() } label: { Label("换到别的日子", systemImage: "calendar") }
+                    if canEditRest {
+                        Button { onRest() } label: { Label("改为休息日", systemImage: "moon.zzz") }
+                        if hasShiftableFollowingDays {
+                            Button { onShiftFromDay() } label: { Label("休息，后面往后推一天", systemImage: "arrow.right.to.line") }
+                        }
+                    }
+                }
+            }
+            if dayState == .futurePlanned,
+               AdvanceRules217.canMove(day),
+               AdvanceRules217.canReceiveToday(store.state) {
+                Button { onAdvanceToToday(date) } label: { Label("提前到今天练", systemImage: "arrow.uturn.left") }
+            }
+
+            // 3. 复用、补记与导入
+            Section {
+                if hasRecordsOrPlan {
+                    Button { onSaveAsPack() } label: { Label("存为我的训练包", systemImage: "square.and.arrow.down") }
+                }
+                if !isPast, let onAddExtraWorkout, !entries.isEmpty {
+                    Button { onAddExtraWorkout() } label: { Label("再新增一场训练", systemImage: "plus.circle") }
+                }
+                if isPast {
+                    Button { onBackfill(isCompletedDay) } label: { Label(isCompletedDay ? "再补记一场" : "补记这天训练", systemImage: "clock.arrow.circlepath") }
+                }
+                Button { onOpenCardio() } label: { Label("跑步与有氧", systemImage: "figure.run") }
+                if !ClubDates.isFuture(date) {
+                    Button { onImportHealth() } label: { Label("从 Apple 健康导入其他运动", systemImage: "figure.outdoor.cycle") }
+                }
+            }
+
+            // 4. 危险操作：删除今日 / 这天训练
+            if canDeleteTraining {
+                Section {
+                    Button(role: .destructive) {
+                        onRequestDelete()
+                    } label: {
+                        Label(isToday ? "删除今日训练" : "删除这天训练", systemImage: "trash")
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(BojiColor.textPrimary)
+                .frame(width: 32, height: 32)
+                .bojiControlGlass(in: Circle(), interactive: true)
+        }
+        .accessibilityLabel("更多当天训练操作")
+        .accessibilityIdentifier("training-day-more")
+    }
+
+    // MARK: 排版 A：空日 / 休息日丰满无框节律面板（告别空洞大白板）
+
+    private var emptyOrRestDaySection: some View {
+        let iconName: String = dayState == .restDay ? "moon.stars.fill" : (isPast ? "clock.arrow.circlepath" : "figure.mind.and.body")
+        let iconTint: Color = dayState == .restDay ? Color(red: 0.42, green: 0.48, blue: 0.86) : BojiColor.timerAccent
+        let headline: String = dayState == .restDay
+            ? "主动恢复日"
+            : (isPast ? "这天未记录训练" : (isToday ? "今天留白，随时开练" : "这天暂无训练安排"))
+        let detail: String = dayState == .restDay
+            ? "让肌群与神经系统充分修复，保持良好睡眠与蛋白摄入"
+            : (isPast ? "点右下角 + 可补记力量、有氧或导入健康运动" : "点右下角 + 自由挑动作、选训练包或开始跑步有氧")
+        let rhythm = weekRhythmStats
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(iconTint.opacity(0.12))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: iconName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(iconTint)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(headline)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(BojiColor.textSecondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 2)
+
+            if !isPast, let next = nextUpcomingPlannedDay {
+                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+
+                let canAdvance = isToday && AdvanceRules217.canMove(store.log(for: next.date)) && AdvanceRules217.canReceiveToday(store.state)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("下一练  \(ClubDates.label(next.date, format: "M月d日 EEEE"))")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(BojiColor.textSecondary)
+                        Text("\(next.focus)  \(next.count) 个动作")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Button {
+                        BojiHaptics.selection()
+                        if canAdvance {
+                            onAdvanceToToday(next.date)
+                        } else {
+                            selectDate(next.date)
+                        }
+                    } label: {
+                        Text(canAdvance ? "提前今天" : "查看")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(BojiColor.timerAccent)
+                            .padding(.horizontal, 11)
+                            .frame(height: 28)
+                            .bojiControlGlass(in: Capsule(), interactive: true)
+                    }
+                    .buttonStyle(.bojiTap)
+                }
+                .padding(.trailing, 62)
+            } else {
+                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("本周训练节律")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(BojiColor.textSecondary)
+                        Spacer()
+                        Text("已练 \(rhythm.trained) / \(rhythm.target) 天" + (rhythm.totalSets > 0 ? "  \(rhythm.totalSets) 组" : ""))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(BojiColor.textPrimary)
+                    }
+                    GeometryReader { g in
+                        let ratio = min(1.0, Double(rhythm.trained) / Double(max(1, rhythm.target)))
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.08))
+                            if ratio > 0 {
+                                Capsule()
+                                    .fill(rhythm.trained >= rhythm.target ? BojiColor.emerald : BojiColor.timerAccent)
+                                    .frame(width: max(6, g.size.width * CGFloat(ratio)))
+                            }
+                        }
+                    }
+                    .frame(height: 5)
+                }
+                .padding(.trailing, 62)
+            }
+
+            if !ClubDates.isFuture(date) {
+                BojiExternalWorkoutRows(date: date, asCard: false)
+            }
+        }
+        .padding(.bottom, 62)
+        .clipped()
+    }
+
+    // MARK: 排版 B：1–2 个动作短练日（根据剩余高度自适应舒展 / 紧致行高，绝不硬截断，并保留健康导入运动）
+
+    private var shortDayRichSection: some View {
+        let rhythm = weekRhythmStats
+        return GeometryReader { geo in
+            let usable = max(60, geo.size.height - 62)
+            let spaciousRowsHeight = CGFloat(entries.count) * 54
+            let compactRowsHeight = CGFloat(entries.count) * 41
+            let useSpacious = usable >= spaciousRowsHeight + 38
+            let showFooter = usable >= (useSpacious ? spaciousRowsHeight : compactRowsHeight) + 32
+
+            VStack(alignment: .leading, spacing: 0) {
+                exerciseRows(items: entries, showAll: true, spacious: useSpacious)
+
+                if !ClubDates.isFuture(date) {
+                    BojiExternalWorkoutRows(date: date, asCard: false)
+                        .padding(.top, 4)
+                }
+
+                if showFooter {
+                    Rectangle()
+                        .fill(BojiColor.editorialHairline)
+                        .frame(height: 0.5)
+                        .padding(.top, 6)
+
+                    HStack(spacing: 10) {
+                        if !isPast, let next = nextUpcomingPlannedDay {
+                            Text("下一练 \(ClubDates.label(next.date, format: "M月d日")) \(next.focus)")
+                                .font(.caption)
+                                .foregroundStyle(BojiColor.textSecondary)
+                                .lineLimit(1)
+                        } else {
+                            Text("本周已练 \(rhythm.trained)/\(rhythm.target) 天")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(BojiColor.textSecondary)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.top, 8)
+                    .padding(.trailing, 64)
+                }
+            }
+            .padding(.bottom, 62)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
+        }
+    }
+
+    // MARK: 排版 C：3+ 动作固定单屏自适应预览（4A 展开全部即折周历）
+
     private var compactFixedExercisePreview: some View {
         GeometryReader { geo in
-            let avail = max(44, geo.size.height)
+            let usableHeight = max(44, geo.size.height - 56)
             let rowUnit: CGFloat = 41
-            let fitAllCount = max(1, Int(floor(avail / rowUnit)))
+            let fitAllCount = max(1, Int(floor(usableHeight / rowUnit)))
             let limit: Int = entries.count <= fitAllCount
                 ? entries.count
-                : max(1, min(4, Int(floor(max(rowUnit, avail - 26) / rowUnit))))
+                : max(1, min(4, Int(floor(max(rowUnit, usableHeight - 28) / rowUnit))))
             let shown = Array(entries.prefix(limit))
 
             VStack(alignment: .leading, spacing: 0) {
-                exerciseRows(items: shown, showAll: entries.count <= limit)
+                exerciseRows(items: shown, showAll: entries.count <= limit, spacious: false)
 
                 if entries.count > limit {
                     Button {
@@ -2586,7 +2895,7 @@ struct BojiTrainingDayContent222: View {
     }
 
     @ViewBuilder
-    private func exerciseRows(items: [Exercise], showAll: Bool) -> some View {
+    private func exerciseRows(items: [Exercise], showAll: Bool, spacious: Bool) -> some View {
         let nextActiveIdx = entries.firstIndex { $0.sets.contains { !$0.validCompletion } }
         ForEach(Array(items.enumerated()), id: \.element.id) { idx, ex in
             let done = ex.sets.filter(\.validCompletion).count
@@ -2625,13 +2934,23 @@ struct BojiTrainingDayContent222: View {
                         prevCompleted: prevCompleted
                     )
 
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(ex.displayName)
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(BojiColor.textPrimary)
-                            .lineLimit(1)
+                    VStack(alignment: .leading, spacing: spacious ? 3 : 1) {
+                        HStack(spacing: 6) {
+                            Text(ex.displayName)
+                                .font(.system(size: spacious ? 15.5 : 14.5, weight: .semibold))
+                                .foregroundStyle(BojiColor.textPrimary)
+                                .lineLimit(1)
+                            if spacious, !ex.muscle.isEmpty {
+                                Text(ex.muscle)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(BojiColor.textSecondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                            }
+                        }
                         Text(BojiTrainingEditorialHero220.exerciseDoseLine(ex))
-                            .font(.system(size: 11.5).monospacedDigit())
+                            .font(.system(size: spacious ? 12.5 : 11.5).monospacedDigit())
                             .foregroundStyle(BojiColor.textSecondary)
                             .lineLimit(1)
                     }
@@ -2647,7 +2966,7 @@ struct BojiTrainingDayContent222: View {
                             .foregroundStyle(BojiColor.textTertiary.opacity(0.75))
                     }
                 }
-                .frame(minHeight: 40)
+                .frame(minHeight: spacious ? 54 : 40)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -2662,20 +2981,27 @@ struct BojiTrainingDayContent222: View {
     }
 }
 
-// MARK: - 训练页底部靠右悬浮双键液态玻璃栏（紧贴文字长度的曜石黑主钮 + 智能新增圆钮）
+// MARK: - 训练页唯一右下角「+」液态玻璃按钮 & 原位滑出半屏启动卡（Apple 原生形变交互）
 
-struct BojiTrainingFloatingDock222: View {
+struct BojiTrainingLaunchMorphHost224: View {
     let date: Date
+    @Binding var isPresented: Bool
     let openWorkout: () -> Void
-    let openPlanCreation: () -> Void
-    let onOpenSummary: () -> Void
-    let onAddExtraWorkout: (() -> Void)?
-    let onBackfill: (Bool) -> Void
-    let onAdjustDay: () -> Void
+    let onOpenFreeLibrary: () -> Void
     let onOpenCardio: () -> Void
+    let onOpenPacks: () -> Void
+    let onOpenMyPlans: () -> Void
+    let onOpenSummary: () -> Void
+    let onBackfill: (Bool) -> Void
+    let onAddExtraWorkout: (() -> Void)?
+    let onImportHealth: () -> Void
     let resumeOvernight: (() -> Void)?
 
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var launchMorphNS
+    @State private var dragOffsetY: CGFloat = 0
 
     private var day: DayLog { store.log(for: date) }
     private var dayState: PlanDayState { store.calendarDay217(date).status }
@@ -2711,132 +3037,395 @@ struct BojiTrainingFloatingDock222: View {
         )
     }
 
-    private var primaryTitle: String {
-        if hasEndedUnconfirmed { return "确认训练" }
-        if isResume { return "继续训练" }
-        if isCompletedDay { return "查看总结" }
-        if isPast { return "补记这天" }
-        if entries.isEmpty { return isToday ? "开始训练" : "安排训练" }
-        return (dayState == .futurePlanned || ClubDates.isFuture(date)) ? "查看安排" : "开始训练"
+    private var cardDateTitle: String {
+        if isToday { return "今天  \(ClubDates.label(date, format: "M月d日"))" }
+        return ClubDates.label(date, format: "M月d日 EEEE")
     }
 
-    private var addActionAccessibilityLabel: String {
-        if isResume { return "继续当前训练" }
-        if isPast { return isCompletedDay ? "再补记一场训练" : "补记这天训练" }
-        if isCompletedDay { return "再新增一场训练" }
-        if !entries.isEmpty { return "调整或添加动作" }
-        return "新增训练"
+    private var plannedSummaryLine: String {
+        let totalSets = entries.reduce(0) { $0 + $1.sets.count }
+        let estMin = max(15, totalSets * 3)
+        let focus = PlanWeekCard.primaryFocusLabel(for: date, state: dayState, exercises: entries)
+        let prefix = (!focus.isEmpty && focus != "训练") ? "\(focus)  " : ""
+        return "\(prefix)\(entries.count) 个动作  \(totalSets) 组  约 \(estMin) 分钟"
+    }
+
+    private func closeCard(then action: (() -> Void)? = nil) {
+        withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.86)) {
+            isPresented = false
+            dragOffsetY = 0
+        }
+        if let action {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                action()
+            }
+        }
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
+        GeometryReader { hostGeo in
+            let maxCardHeight = max(280, hostGeo.size.height * 0.74)
+            ZStack(alignment: .bottomTrailing) {
+                // 柔雾遮罩：轻点卡片上方空白处立刻缩回右下角 + 圆钮
+                if isPresented {
+                    ZStack {
+                        Rectangle()
+                            .fill(.ultraThinMaterial)
+                            .opacity(0.62)
+                        Color.black.opacity(0.18)
+                    }
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        BojiHaptics.tick()
+                        closeCard()
+                    }
+                    .transition(.opacity)
+                    .accessibilityLabel("关闭启动面板")
+                }
 
-            HStack(spacing: 8) {
-                // 1. 主按钮：紧贴文字长度的曜石黑液态玻璃胶囊（深色模式自动霜白玻璃）
+                if isPresented {
+                    halfScreenLaunchCard(maxCardHeight: maxCardHeight)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                        .offset(y: max(-14, dragOffsetY))
+                        .gesture(
+                            DragGesture(minimumDistance: 8)
+                                .onChanged { value in
+                                    let dy = value.translation.height
+                                    dragOffsetY = dy > 0 ? dy : dy * 0.16
+                                }
+                                .onEnded { value in
+                                    if value.predictedEndTranslation.height > 90 || dragOffsetY > 75 {
+                                        BojiHaptics.tick()
+                                        closeCard()
+                                    } else {
+                                        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                            dragOffsetY = 0
+                                        }
+                                    }
+                                }
+                        )
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .transition(.opacity)
+                        .zIndex(2)
+                } else {
+                    // 唯一底部按钮：右下角 52×52pt 曜石黑液态玻璃 + 圆钮（进行中时带呼吸绿点）
+                    Button {
+                        BojiHaptics.selection()
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.42, dampingFraction: 0.84)) {
+                            isPresented = true
+                        }
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 21, weight: .semibold))
+                                .foregroundStyle(BojiColor.invertedInk)
+                                .frame(width: 52, height: 52)
+                                .bojiProminentGlass(in: Circle(), interactive: true)
+                                .matchedGeometryEffect(id: "training-plus-morph", in: launchMorphNS)
+
+                            if isResume {
+                                Circle()
+                                    .fill(BojiColor.emerald)
+                                    .frame(width: 10, height: 10)
+                                    .overlay(Circle().stroke(BojiColor.editorialCanvas, lineWidth: 2))
+                                    .offset(x: -2, y: 2)
+                            }
+                        }
+                    }
+                    .buttonStyle(.bojiTap)
+                    .transition(.opacity)
+                    .padding(.trailing, 18)
+                    .padding(.bottom, 12)
+                    .accessibilityLabel(isResume ? "继续或新增训练" : (isPast ? "补记这天训练" : "开始或新增训练"))
+                    .accessibilityIdentifier("training-primary-cta")
+                    .zIndex(1)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        }
+    }
+
+    private func halfScreenLaunchCard(maxCardHeight: CGFloat) -> some View {
+        let cardShape = RoundedRectangle(cornerRadius: 32, style: .continuous)
+        return VStack(alignment: .leading, spacing: 14) {
+            // 顶部拖动手柄 + 日期标题 + 关闭圆钮（固定在卡顶，随时可下拉收起）
+            VStack(spacing: 8) {
+                Capsule(style: .continuous)
+                    .fill(BojiColor.textTertiary.opacity(0.36))
+                    .frame(width: 36, height: 4)
+                    .padding(.top, 10)
+
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isPast ? "补记训练" : (isResume ? "训练进行中" : "开始训练"))
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Text(cardDateTitle)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(BojiColor.textSecondary)
+                    }
+                    Spacer()
+                    Button {
+                        BojiHaptics.tick()
+                        closeCard()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(BojiColor.textSecondary)
+                            .frame(width: 30, height: 30)
+                            .bojiControlGlass(in: Circle(), interactive: true)
+                    }
+                    .buttonStyle(.bojiTap)
+                    .accessibilityLabel("关闭")
+                }
+            }
+
+            // 常规屏直接自然撑开，超大字体 / 小屏自动切换为内部可滚不越界
+            ViewThatFits(in: .vertical) {
+                launchCardBodyContent
+                ScrollView(.vertical, showsIndicators: false) {
+                    launchCardBodyContent
+                }
+                .bojiScrollBounce()
+                .frame(maxHeight: max(180, maxCardHeight - 96))
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 18)
+        .frame(maxWidth: min(ClubUI.contentWidth, 460))
+        .background {
+            ZStack {
+                Color.clear
+                    .clubFloatingGlass(in: cardShape)
+                cardShape
+                    .fill(BojiColor.editorialCanvas.opacity(scheme == .dark ? 0.84 : 0.90))
+            }
+            .matchedGeometryEffect(id: "training-plus-morph", in: launchMorphNS)
+        }
+        .clipShape(cardShape)
+        .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.16), radius: 28, y: 8)
+    }
+
+    private var launchCardBodyContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // 首行情景主操作（今日有计划 / 进行中 / 已完成 / 过去补记）
+            launchHeroBlock
+
+            // 2×2 原生液态玻璃快启宫格
+            launchOptionsGrid
+
+            if !ClubDates.isFuture(date) {
+                Rectangle().fill(BojiColor.editorialHairline).frame(height: 0.5)
                 Button {
                     BojiHaptics.tick()
-                    triggerPrimary()
+                    closeCard { onImportHealth() }
                 } label: {
-                    HStack(spacing: 6) {
-                        if isResume {
-                            Circle()
-                                .fill(BojiColor.emerald)
-                                .frame(width: 7, height: 7)
-                        } else {
-                            Image(systemName: primarySymbol)
-                                .font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 10) {
+                        Image(systemName: "figure.outdoor.cycle")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(BojiColor.emerald)
+                        Text("从 Apple 健康导入其他运动")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(BojiColor.textPrimary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(BojiColor.textTertiary)
+                    }
+                    .frame(height: 36)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.bojiTap)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var launchHeroBlock: some View {
+        if hasEndedUnconfirmed || isResume {
+            Button {
+                BojiHaptics.tick()
+                closeCard {
+                    if isToday, let resumeOvernight {
+                        resumeOvernight()
+                    } else {
+                        if let s = unfinishedSession, s.id != day.activeWorkoutSessionID {
+                            _ = store.selectWorkoutSession(s.id, on: date)
                         }
-                        Text(primaryTitle)
-                            .font(.system(size: 15, weight: .semibold))
+                        openWorkout()
+                    }
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(BojiColor.emerald)
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(hasEndedUnconfirmed ? "确认并保存训练" : "继续当前训练")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text(plannedSummaryLine)
+                            .font(.caption)
+                            .opacity(0.76)
+                    }
+                    Spacer()
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 14, weight: .bold))
+                }
+                .foregroundStyle(BojiColor.invertedInk)
+                .padding(.horizontal, 18)
+                .frame(height: 58)
+                .frame(maxWidth: .infinity)
+                .bojiProminentGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
+            }
+            .buttonStyle(.bojiTap)
+        } else if isToday && !entries.isEmpty && !isCompletedDay {
+            Button {
+                BojiHaptics.tick()
+                closeCard { openWorkout() }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 15, weight: .bold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("开始今日训练")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text(plannedSummaryLine)
+                            .font(.caption)
+                            .opacity(0.76)
                             .lineLimit(1)
                     }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .bold))
+                        .opacity(0.8)
+                }
+                .foregroundStyle(BojiColor.invertedInk)
+                .padding(.horizontal, 18)
+                .frame(height: 58)
+                .frame(maxWidth: .infinity)
+                .bojiProminentGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
+            }
+            .buttonStyle(.bojiTap)
+        } else if isCompletedDay && !isPast {
+            HStack(spacing: 10) {
+                Button {
+                    BojiHaptics.tick()
+                    closeCard { onAddExtraWorkout?() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13.5, weight: .bold))
+                        Text("再新增一场")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
                     .foregroundStyle(BojiColor.invertedInk)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 18)
-                    .frame(height: 44)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
                     .bojiProminentGlass(in: Capsule(), interactive: true)
                 }
                 .buttonStyle(.bojiTap)
-                .accessibilityIdentifier("training-primary-cta")
 
-                // 2. 智能新增圆钮（轻点按场景新增/补记/调整，长按快捷选有氧与自由开练）
                 Button {
                     BojiHaptics.tick()
-                    triggerAddWorkout()
+                    closeCard { onOpenSummary() }
                 } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 16.5, weight: .semibold))
-                        .foregroundStyle(BojiColor.textPrimary)
-                        .frame(width: 44, height: 44)
-                        .bojiControlGlass(in: Circle(), interactive: true)
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.text")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("看总结")
+                            .font(.system(size: 14.5, weight: .semibold))
+                    }
+                    .foregroundStyle(BojiColor.textPrimary)
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                    .bojiControlGlass(in: Capsule(), interactive: true)
                 }
                 .buttonStyle(.bojiTap)
-                .contextMenu {
-                    Button { openPlanCreation() } label: { Label("自由开练 / 安排训练", systemImage: "bolt.fill") }
-                    Button { onOpenCardio() } label: { Label("跑步与有氧", systemImage: "figure.run") }
-                    if !entries.isEmpty && !isPast {
-                        Button { onAdjustDay() } label: { Label("调整动作与组数", systemImage: "slider.horizontal.3") }
+            }
+        } else if isPast {
+            Button {
+                BojiHaptics.tick()
+                closeCard { onBackfill(isCompletedDay) }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text(isCompletedDay ? "再补记一场力量训练" : "补记这天力量训练")
+                        .font(.system(size: 15.5, weight: .semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12.5, weight: .bold))
+                }
+                .foregroundStyle(BojiColor.invertedInk)
+                .padding(.horizontal, 18)
+                .frame(height: 50)
+                .frame(maxWidth: .infinity)
+                .bojiProminentGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
+            }
+            .buttonStyle(.bojiTap)
+        }
+    }
+
+    @ViewBuilder
+    private var launchOptionsGrid: some View {
+        if isPast {
+            HStack(spacing: 10) {
+                launchTile(symbol: "figure.run", title: "补记跑步与有氧", subtitle: "户外跑与室内器械", tint: BojiColor.emerald) {
+                    closeCard { onOpenCardio() }
+                }
+                launchTile(symbol: "square.stack.3d.up", title: "套用训练包补记", subtitle: "选择常用模板", tint: BojiColor.timerAccent) {
+                    closeCard { onOpenPacks() }
+                }
+            }
+        } else {
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    launchTile(symbol: "dumbbell.fill", title: "自由力量训练", subtitle: "从动作库挑动作", tint: BojiColor.textPrimary) {
+                        closeCard { onOpenFreeLibrary() }
+                    }
+                    launchTile(symbol: "figure.run", title: "跑步与有氧", subtitle: "户外跑与器械", tint: BojiColor.emerald) {
+                        closeCard { onOpenCardio() }
                     }
                 }
-                .accessibilityLabel(addActionAccessibilityLabel)
-                .accessibilityIdentifier("training-dock-add")
+                HStack(spacing: 10) {
+                    launchTile(symbol: "square.stack.3d.up", title: "常用训练包", subtitle: "套用精选或自建", tint: BojiColor.timerAccent) {
+                        closeCard { onOpenPacks() }
+                    }
+                    launchTile(symbol: "calendar.badge.plus", title: "制定周期计划", subtitle: "AI 生成与周计划板", tint: BojiColor.aiViolet) {
+                        closeCard { onOpenMyPlans() }
+                    }
+                }
             }
-            .clubGlassGroup(spacing: 8)
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .frame(maxWidth: ClubUI.contentWidth)
-        .frame(maxWidth: .infinity)
-    }
-
-    private var primarySymbol: String {
-        if hasEndedUnconfirmed { return "checkmark.circle.fill" }
-        if isCompletedDay { return "doc.text" }
-        if isPast { return "plus" }
-        if entries.isEmpty { return "bolt.fill" }
-        return (dayState == .futurePlanned || ClubDates.isFuture(date)) ? "calendar" : "play.fill"
-    }
-
-    private func triggerPrimary() {
-        if isToday, let resumeOvernight {
-            resumeOvernight()
-        } else if hasOngoingWorkout {
-            if let s = unfinishedSession, s.id != day.activeWorkoutSessionID {
-                _ = store.selectWorkoutSession(s.id, on: date)
-            }
-            openWorkout()
-        } else if isCompletedDay {
-            onOpenSummary()
-        } else if isPast {
-            onBackfill(false)
-        } else if entries.isEmpty {
-            openPlanCreation()
-        } else if dayState == .futurePlanned || ClubDates.isFuture(date) {
-            onAdjustDay()
-        } else {
-            openWorkout()
         }
     }
 
-    private func triggerAddWorkout() {
-        if isToday, let resumeOvernight {
-            resumeOvernight()
-        } else if hasOngoingWorkout {
-            if let s = unfinishedSession, s.id != day.activeWorkoutSessionID {
-                _ = store.selectWorkoutSession(s.id, on: date)
+    private func launchTile(symbol: String, title: String, subtitle: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button {
+            BojiHaptics.tick()
+            action()
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(BojiColor.textPrimary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(BojiColor.textSecondary)
+                        .lineLimit(1)
+                }
             }
-            openWorkout()
-        } else if isPast {
-            onBackfill(isCompletedDay)
-        } else if isCompletedDay, let onAddExtraWorkout {
-            onAddExtraWorkout()
-        } else if !entries.isEmpty {
-            onAdjustDay()
-        } else {
-            openPlanCreation()
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .bojiControlGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
         }
+        .buttonStyle(.bojiTap)
     }
 }
 
@@ -3258,8 +3847,8 @@ struct BojiBodyRecoverySummaryCard220: View {
         let rhrReading = B183MetricTile.reading(.rhr, date: date, insights: insights, health: health)
         let rhrVal: String = {
             if let r = rhrReading { return "\(r.value) 次/分" }
-            if let m = healthDay?.restingHeartRate { return "\(Int(m.value.rounded())) 次/分" }
-            if let m = healthDay?.steps { return "\(Int(m.value.rounded()).formatted(.number.grouping(.automatic))) 步" }
+            if let v = healthDay?.restingHeartRate?.value { return "\(Int(v.rounded())) 次/分" }
+            if let v = healthDay?.steps?.value { return "\(Int(v.rounded()).formatted(.number.grouping(.automatic))) 步" }
             return "—"
         }()
         let showingStepsFallback = rhrReading == nil && healthDay?.restingHeartRate?.value == nil && (healthDay?.steps?.value ?? 0) > 0
@@ -3497,16 +4086,16 @@ struct BojiAllHealthMetricsPage220: View {
     private var dailyMovementHighlightsCard: some View {
         let dayHealth = health.summary(for: date) ?? store.log(for: date).health
         let stepsStr: String = {
-            guard let m = dayHealth?.steps else { return "—" }
-            return "\(Int(m.value.rounded()).formatted(.number.grouping(.automatic))) 步"
+            guard let v = dayHealth?.steps?.value else { return "—" }
+            return "\(Int(v.rounded()).formatted(.number.grouping(.automatic))) 步"
         }()
         let distStr: String = {
-            guard let m = dayHealth?.distanceKM else { return "—" }
-            return String(format: "%.2f 公里", m.value)
+            guard let v = dayHealth?.distanceKM?.value else { return "—" }
+            return String(format: "%.2f 公里", v)
         }()
         let flightsStr: String = {
-            guard let m = dayHealth?.flightsClimbed else { return "—" }
-            return "\(Int(m.value.rounded())) 层"
+            guard let v = dayHealth?.flightsClimbed?.value else { return "—" }
+            return "\(Int(v.rounded())) 层"
         }()
 
         return VStack(alignment: .leading, spacing: 0) {
