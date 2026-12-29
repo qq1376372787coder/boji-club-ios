@@ -204,7 +204,36 @@ if [[ "$HAS_VERSION_OVERRIDE" == "1" ]]; then
   archive_cmd+=("${versionOverride[@]}")
 fi
 
+# ---------------------------------------------------------------- SPM 依赖预取
+# GitHub 的 macOS runner 网络不稳定时，SPM 克隆依赖会失败：
+#   curl: (56) Recv failure / Could not clone / Could not resolve package dependencies
+# 这种错误往往在 archive 跑到一半才冒出来，编译的几分钟全白跑。
+# 这里在 archive 之前先单独把依赖拉下来并重试，失败再退回让 archive 自己解析。
+# 注意：不传 -derivedDataPath，跟 archive 用同一个默认 DerivedData，解析结果才能复用。
+SPM_RESOLVE_ATTEMPTS="${SPM_RESOLVE_ATTEMPTS:-3}"
+resolve_packages_with_retry() {
+  local i=1
+  while [[ $i -le $SPM_RESOLVE_ATTEMPTS ]]; do
+    log "解析 SPM 依赖（第 $i/$SPM_RESOLVE_ATTEMPTS 次）"
+    if xcodebuild "${PROJECT_ARGS[@]}" -scheme "$SCHEME" -resolvePackageDependencies 2>&1 | tee "$LOG_DIR/resolve.log"; then
+      log "SPM 依赖解析完成"
+      return 0
+    fi
+    warn "SPM 依赖解析失败（第 $i/$SPM_RESOLVE_ATTEMPTS 次），日志: $LOG_DIR/resolve.log"
+    i=$((i + 1))
+    if [[ $i -le $SPM_RESOLVE_ATTEMPTS ]]; then
+      sleep 15
+    fi
+  done
+  warn "SPM 依赖多次解析失败，仍继续尝试归档"
+  return 0
+}
+resolve_packages_with_retry
+
 SIGN_VARIANTS=("manual-style" "manual-style-no-id" "sdk-identity" "identity" "no-identity")
+
+# 依赖下载类网络故障的特征串（命中才重试，避免把真正的编译错误重试一遍）
+NETWORK_ERR_RE="Could not resolve package dependencies|Could not clone|Could not load package|couldn.t be downloaded|curl: \(56\)|Recv failure|Connection reset|TLS handshake|error: RPC failed"
 
 ARCHIVE_OK=0
 ARCHIVE_VARIANT=""
@@ -213,16 +242,29 @@ for variant in "${SIGN_VARIANTS[@]}"; do
   apply_signing_variant "$variant"
   rm -rf "$ARCHIVE_PATH"
   ARCHIVE_VARIANT="$variant"
-  log "archive（签名变体 ${variant}）: scheme=$SCHEME build=$BUILD_NUMBER"
-  if "${archive_cmd[@]}" 2>&1 | tee "$LOG_DIR/archive.log"; then
-    ARCHIVE_OK=1
+  attempt=0
+  max_attempts=2
+  while :; do
+    attempt=$((attempt + 1))
+    log "archive（签名变体 ${variant}，第 ${attempt}/${max_attempts} 次）: scheme=$SCHEME build=$BUILD_NUMBER"
+    if "${archive_cmd[@]}" 2>&1 | tee "$LOG_DIR/archive.log"; then
+      ARCHIVE_OK=1
+      break
+    fi
+    if grep -qE "conflicting provisioning settings|Terminating app due to uncaught exception|requires a development team|requires a provisioning profile|No signing certificate|Your team has no devices|Provisioning profile .* doesn.t" "$LOG_DIR/archive.log"; then
+      warn "签名变体 ${variant} 失败，换下一种变体重试"
+      break
+    fi
+    if [[ $attempt -lt $max_attempts ]] && grep -qE "$NETWORK_ERR_RE" "$LOG_DIR/archive.log"; then
+      warn "归档失败原因是依赖网络抖动，重新解析 SPM 依赖后重试变体 ${variant}"
+      resolve_packages_with_retry
+      continue
+    fi
+    break
+  done
+  if [[ "$ARCHIVE_OK" == "1" ]]; then
     break
   fi
-  if grep -qE "conflicting provisioning settings|Terminating app due to uncaught exception|requires a development team|requires a provisioning profile|No signing certificate|Your team has no devices|Provisioning profile .* doesn.t" "$LOG_DIR/archive.log"; then
-    warn "签名变体 ${variant} 失败，换下一种变体重试"
-    continue
-  fi
-  break
 done
 [[ "$ARCHIVE_OK" == "1" ]] || die "archive 失败（日志: $LOG_DIR/archive.log）"
 
