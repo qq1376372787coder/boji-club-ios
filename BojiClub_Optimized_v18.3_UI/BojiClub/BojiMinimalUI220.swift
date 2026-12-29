@@ -339,7 +339,7 @@ struct BojiHomeMorphDeckHost220: View {
                         .padding(.top, 12)
                         .padding(.bottom, 12)
                     }
-                    .scrollBounceBehavior(.basedOnSize)
+                    .bojiScrollBounce()
                     .opacity(contentAlpha)
                     .offset(y: contentLift)
 
@@ -2536,7 +2536,7 @@ struct BojiTrainingDayContent222: View {
                         }
                         .padding(.bottom, 8)
                     }
-                    .scrollBounceBehavior(.basedOnSize)
+                    .bojiScrollBounce()
                 }
             } else if !ClubDates.isFuture(date) {
                 BojiExternalWorkoutRows(date: date, asCard: false)
